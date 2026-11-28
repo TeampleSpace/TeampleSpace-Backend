@@ -230,6 +230,11 @@ class AuthIntegrationTests {
 		}
 	}
 
+	@Test void errorResponseDeclaresUtf8() throws Exception {
+		var response=new Browser().send(get("/v1/auth/oauth/google/authorize").param("returnTo","https://evil.example"),null);
+		assertThat(response.getContentType()).isEqualTo("application/json;charset=UTF-8");
+	}
+
 	@Test void oauthStateIsBoundToBrowserAndCannotBeReused() throws Exception {
 		var browser=new Browser();var other=new Browser();String[] state={null};
 		when(oauth.authorizationUrl(anyString(),anyString(),anyString(),anyString(),anyString())).thenAnswer(invocation->{state[0]=invocation.getArgument(1);return "https://accounts.google.com/test";});
