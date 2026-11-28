@@ -82,7 +82,9 @@ public class OAuthService {
 
 	public String safeReturnTo(String value) {
 		if(value==null || value.isBlank()) return "/";
-		if(!value.matches("/(?:|account|projects(?:/[a-zA-Z0-9-]+(?:/(?:settings|members|materials))?)?|invite/[A-Za-z0-9_-]{20,128})")) throw new ApiException(ErrorCode.INVALID_RETURN_TO);
+		// 추적용 쿼리와 해시는 버리고 경로만 검사
+		value=value.split("[?#]",2)[0];
+		if(!value.matches("/(?:|account|projects(?:/[a-zA-Z0-9-]+(?:/(?:settings|members|materials|design|outline|slides(?:/[a-zA-Z0-9-]+)?))?)?|invite/[A-Za-z0-9_-]{20,128})")) throw new ApiException(ErrorCode.INVALID_RETURN_TO);
 		return value;
 	}
 }
