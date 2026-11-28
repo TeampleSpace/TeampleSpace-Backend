@@ -1,5 +1,6 @@
 package com.teamplespace.platform.web;
 
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -75,7 +76,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 		body.put("error", error);
 		body.put("requestId",
 				String.valueOf(request.getAttribute(RequestIdFilter.ATTRIBUTE, RequestAttributes.SCOPE_REQUEST)));
-		return ResponseEntity.status(status).headers(headers).contentType(MediaType.APPLICATION_JSON).body(body);
+		return ResponseEntity.status(status).headers(headers).contentType(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8)).body(body);
 	}
 
 }
