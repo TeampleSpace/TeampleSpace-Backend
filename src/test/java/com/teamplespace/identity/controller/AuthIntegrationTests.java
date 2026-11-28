@@ -225,7 +225,7 @@ class AuthIntegrationTests {
 
 	@Test void unsafeOAuthReturnToIsRejected() throws Exception {
 		var browser=new Browser();
-		for(String target:new String[]{"https://evil.example","//evil.example","/\\evil","/%2f%2fevil","/account?next=https://evil.example"}) {
+		for(String target:new String[]{"https://evil.example","//evil.example","/\\evil","/%2f%2fevil","/settings?x=1","/projects/a/b"}) {
 			assertCode(browser.send(get("/v1/auth/oauth/google/authorize").param("returnTo",target),null),422,"INVALID_RETURN_TO");
 		}
 	}
@@ -233,6 +233,15 @@ class AuthIntegrationTests {
 	@Test void errorResponseDeclaresUtf8() throws Exception {
 		var response=new Browser().send(get("/v1/auth/oauth/google/authorize").param("returnTo","https://evil.example"),null);
 		assertThat(response.getContentType()).isEqualTo("application/json;charset=UTF-8");
+	}
+
+	@Test void oauthReturnToDropsQueryAndKeepsPath() throws Exception {
+		var browser=new Browser();String[] state={null};
+		when(oauth.authorizationUrl(anyString(),anyString(),anyString(),anyString(),anyString())).thenAnswer(invocation->{state[0]=invocation.getArgument(1);return "https://accounts.google.com/test";});
+		when(oauth.exchange(anyString(),anyString(),anyString(),anyString(),anyString())).thenReturn(new OAuthGateway.Identity(UUID.randomUUID().toString(),browser.email));
+		assertThat(browser.send(get("/v1/auth/oauth/google/authorize").param("returnTo","/projects/p-1/slides/s-1?fbclid=x#top"),null).getStatus()).isEqualTo(302);
+		var success=browser.send(get("/v1/auth/oauth/google/callback").param("state",state[0]).param("code","test"),null);
+		assertThat(success.getHeader("Location")).endsWith("/onboarding?returnTo=/projects/p-1/slides/s-1");
 	}
 
 	@Test void oauthStateIsBoundToBrowserAndCannotBeReused() throws Exception {
