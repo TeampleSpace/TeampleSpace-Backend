@@ -5,6 +5,12 @@
 
 지금의 기준 커밋은 `1784978`이다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-02 AI 자료 조사로 저장한 자료 구분
+
+- `MaterialSummary`와 `Material`에 `createdFrom`을 추가했다. `direct`는 직접 추가한 자료, `research`는 AI 자료 조사 결과를 저장한 메모다. 기존 자료는 모두 `direct`다
+- `MemoMaterialRequest`에 선택 항목 `createdFrom`을 추가했다. 생략하면 `direct`이고 다른 값은 `VALIDATION_FAILED`다
+- 자료 목록의 `kind` 필터에 `research`를 받고 `counts.research`를 추가했다. `memo` 필터와 개수에서는 `research` 자료가 빠진다
+
 ## 2026-11-28 링크 자료의 AI 분석 정리 요청 거절
 
 - 링크 자료의 `POST /v1/materials/{materialId}/summary-jobs`는 `MATERIAL_STATE_CONFLICT`로 거절한다. 대기 중이던 링크 자료의 분석 정리 작업은 제공자를 부르지 않고 `JOB_INPUT_STALE`로 끝난다

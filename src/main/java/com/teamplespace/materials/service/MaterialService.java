@@ -36,7 +36,7 @@ import tools.jackson.databind.node.ObjectNode;
 @Service
 public class MaterialService {
 
-	public record MemoRequest(String title, String markdown) {
+	public record MemoRequest(String title, String markdown, String createdFrom) {
 	}
 
 	public record LinkRequest(String url, String title, String description) {
@@ -65,6 +65,11 @@ public class MaterialService {
 	static final int NOTE_MAX = 20_000;
 
 	private static final Set<String> KINDS = Set.of("file", "link", "memo");
+
+	// 목록 필터와 개수의 유형. research는 AI 자료 조사로 저장한 메모다
+	private static final List<String> TABS = List.of("file", "link", "memo", "research");
+
+	private static final String TAB = "CASE WHEN m.created_from = 'research' THEN 'research' ELSE m.kind END";
 
 	private static final Set<String> STATES = Set.of("processing", "ready", "failed");
 
@@ -106,12 +111,12 @@ public class MaterialService {
 		access.requireMember(projectId, actor);
 		int size = limit == null ? 30 : limit;
 		String search = query == null ? "" : query.strip();
-		if (size < 1 || size > 100 || search.length() > TITLE_MAX || (kind != null && !KINDS.contains(kind))
+		if (size < 1 || size > 100 || search.length() > TITLE_MAX || (kind != null && !TABS.contains(kind))
 				|| (status != null && !STATES.contains(status))) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED);
 		}
 		StringBuilder sql = new StringBuilder("""
-				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.title, m.state, m.version,
+				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.created_from, m.title, m.state, m.version,
 				       r.page_count, BIN_TO_UUID(m.created_by) AS created_by, u.display_name AS creator_name,
 				       m.created_at, m.updated_at
 				FROM materials m
@@ -124,7 +129,7 @@ public class MaterialService {
 		params.put("project", projectId.toString());
 		params.put("search", search);
 		if (kind != null) {
-			sql.append(" AND m.kind = :kind");
+			sql.append(" AND " + TAB + " = :kind");
 			params.put("kind", kind);
 		}
 		if (status != null) {
@@ -150,11 +155,11 @@ public class MaterialService {
 		List<Map<String, Object>> rows = jdbc.sql(sql.toString()).params(params).query((rs, row) -> summary(rs)).list();
 
 		Map<String, Object> counts = new LinkedHashMap<>();
-		KINDS.forEach(name -> counts.put(name, 0));
-		jdbc.sql("""
-				SELECT kind, COUNT(*) AS total FROM materials
+		TABS.forEach(name -> counts.put(name, 0));
+		jdbc.sql("SELECT " + TAB + """
+				 AS kind, COUNT(*) AS total FROM materials m
 				WHERE project_id = UUID_TO_BIN(:project) AND deleted_at IS NULL AND (:search = '' OR LOCATE(:search, title) > 0)
-				GROUP BY kind
+				GROUP BY 1
 				""")
 			.param("project", projectId.toString())
 			.param("search", search)
@@ -162,7 +167,7 @@ public class MaterialService {
 			.list();
 		Map<String, Object> orderedCounts = new LinkedHashMap<>();
 		orderedCounts.put("all", counts.values().stream().mapToInt(value -> (int) value).sum());
-		for (String name : List.of("file", "link", "memo")) {
+		for (String name : TABS) {
 			orderedCounts.put(name, counts.get(name));
 		}
 
@@ -185,12 +190,17 @@ public class MaterialService {
 		access.requireMember(projectId, actor);
 		String title = title(input.title(), true);
 		String markdown = text(input.markdown(), "markdown", MARKDOWN_MAX, true);
+		String createdFrom = input.createdFrom() == null ? "direct" : input.createdFrom();
+		if (!createdFrom.equals("direct") && !createdFrom.equals("research")) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "createdFrom", "INVALID_CREATED_FROM", "자료를 만든 방법을 확인해 주세요.");
+		}
 		var key = key(actor, "/v1/projects/" + projectId + "/materials/memo", keyValue);
 		var stored = idempotency.findOrClaim(key, CanonicalJson.sha256(json.valueToTree(input)));
 		if (stored.isPresent()) {
 			return read(stored.get().body());
 		}
 		UUID id = insert(projectId, actor, "memo", title, null, "ready", null);
+		jdbc.sql("UPDATE materials SET created_from = ? WHERE id = UUID_TO_BIN(?)").params(createdFrom, id.toString()).update();
 		addMemoRevision(new Row(id, projectId, actor, "memo", title, "ready", null, 1, false), actor, markdown);
 		event(projectId, "material.updated", actor, id);
 		Map<String, Object> result = new LinkedHashMap<>();
@@ -565,7 +575,7 @@ public class MaterialService {
 	// contracts/schemas/stage-2.schema.json의 Material
 	Map<String, Object> view(UUID actor, UUID materialId) {
 		return jdbc.sql("""
-				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.title, m.description,
+				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.created_from, m.title, m.description,
 				       m.state, m.version, m.source_url, BIN_TO_UUID(m.created_by) AS created_by,
 				       u.display_name AS creator_name, m.created_at, m.updated_at,
 				       BIN_TO_UUID(r.id) AS revision_id, r.revision_no, r.page_count, r.summary, r.analysis, r.excerpt, r.excerpt_page,
@@ -625,6 +635,7 @@ public class MaterialService {
 		material.put("id", rs.getString("id"));
 		material.put("projectId", rs.getString("project_id"));
 		material.put("kind", rs.getString("kind"));
+		material.put("createdFrom", rs.getString("created_from"));
 		material.put("title", rs.getString("title"));
 		material.put("status", rs.getString("state"));
 		material.put("version", rs.getLong("version"));
