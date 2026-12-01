@@ -111,6 +111,32 @@ class MaterialHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void researchMemoIsCountedAndFilteredApartFromMemos() throws Exception {
+		Browser owner = signup("조사 자료 구분");
+		String projectId = createProject(owner, "조사 자료 구분 " + UUID.randomUUID());
+		String path = "/projects/" + projectId + "/materials/memo";
+		memo(owner, projectId, "직접 쓴 메모", "본문");
+		JsonNode research = owner.post(path, Map.of("title", "조사 결과", "markdown", "정리", "createdFrom", "research"), 201)
+			.get("material");
+		assertMatches(S + "Material", research);
+		assertThat(research.get("createdFrom").asString()).isEqualTo("research");
+		owner.post(path, Map.of("title", "잘못된 값", "markdown", "", "createdFrom", "upload"), 422);
+
+		String base = "/projects/" + projectId + "/materials";
+		JsonNode all = owner.get(base);
+		assertMatches(S + "MaterialList", all);
+		assertThat(all.get("counts").get("all").asInt()).isEqualTo(2);
+		assertThat(all.get("counts").get("memo").asInt()).isEqualTo(1);
+		assertThat(all.get("counts").get("research").asInt()).isEqualTo(1);
+		JsonNode memos = owner.get(base + "?kind=memo");
+		assertThat(memos.get("items").size()).isEqualTo(1);
+		assertThat(memos.get("items").get(0).get("createdFrom").asString()).isEqualTo("direct");
+		JsonNode researched = owner.get(base + "?kind=research");
+		assertThat(researched.get("items").size()).isEqualTo(1);
+		assertThat(researched.get("items").get(0).get("id").asString()).isEqualTo(research.get("id").asString());
+	}
+
+	@Test
 	void listSearchesFiltersCountsAndPagesNewestFirst() throws Exception {
 		Browser owner = signup("목록 소유자");
 		String projectId = createProject(owner, "목록 " + UUID.randomUUID());
