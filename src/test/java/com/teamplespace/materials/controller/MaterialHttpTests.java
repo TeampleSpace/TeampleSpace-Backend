@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 import com.teamplespace.contracts.ContractSchemas;
+import com.teamplespace.platform.json.CanonicalJson;
 import com.teamplespace.support.HttpIntegrationSupport;
 
 import tools.jackson.databind.JsonNode;
@@ -134,6 +135,14 @@ class MaterialHttpTests extends HttpIntegrationSupport {
 		JsonNode researched = owner.get(base + "?kind=research");
 		assertThat(researched.get("items").size()).isEqualTo(1);
 		assertThat(researched.get("items").get(0).get("id").asString()).isEqualTo(research.get("id").asString());
+		// 항목이 생기기 전에 저장된 멱등 기록도 같은 본문의 재시도를 그대로 받는다
+		Map<String, Object> legacy = Map.of("title", "배포 전 메모", "markdown", "본문");
+		String key = UUID.randomUUID().toString();
+		JsonNode first = owner.request("POST", path, legacy, 201, key);
+		jdbc.sql("UPDATE idempotency_records SET request_hash = ? WHERE request_hash IS NOT NULL AND response_body LIKE ?")
+			.params(CanonicalJson.sha256(json.valueToTree(legacy)), "%" + first.get("material").get("id").asString() + "%")
+			.update();
+		assertThat(owner.request("POST", path, legacy, 201, key)).isEqualTo(first);
 	}
 
 	@Test
