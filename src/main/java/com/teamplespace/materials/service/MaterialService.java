@@ -195,7 +195,12 @@ public class MaterialService {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "createdFrom", "INVALID_CREATED_FROM", "자료를 만든 방법을 확인해 주세요.");
 		}
 		var key = key(actor, "/v1/projects/" + projectId + "/materials/memo", keyValue);
-		var stored = idempotency.findOrClaim(key, CanonicalJson.sha256(json.valueToTree(input)));
+		// createdFrom을 생략한 요청은 항목이 생기기 전과 같은 해시로 비교한다
+		var hashed = (ObjectNode) json.valueToTree(input);
+		if (input.createdFrom() == null) {
+			hashed.remove("createdFrom");
+		}
+		var stored = idempotency.findOrClaim(key, CanonicalJson.sha256(hashed));
 		if (stored.isPresent()) {
 			return read(stored.get().body());
 		}
