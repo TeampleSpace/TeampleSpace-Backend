@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 import com.teamplespace.contracts.ContractSchemas;
+import com.teamplespace.platform.json.CanonicalJson;
 import com.teamplespace.support.HttpIntegrationSupport;
 
 import tools.jackson.databind.JsonNode;
@@ -108,6 +109,40 @@ class MaterialHttpTests extends HttpIntegrationSupport {
 		JsonNode empty = memo(owner, projectId, "빈 메모", "");
 		assertThat(empty.get("currentRevision").get("excerpt").isNull()).isTrue();
 		assertThat(owner.get("/projects/" + projectId + "/materials").get("items").size()).isEqualTo(1);
+	}
+
+	@Test
+	void researchMemoIsCountedAndFilteredApartFromMemos() throws Exception {
+		Browser owner = signup("조사 자료 구분");
+		String projectId = createProject(owner, "조사 자료 구분 " + UUID.randomUUID());
+		String path = "/projects/" + projectId + "/materials/memo";
+		memo(owner, projectId, "직접 쓴 메모", "본문");
+		JsonNode research = owner.post(path, Map.of("title", "조사 결과", "markdown", "정리", "createdFrom", "research"), 201)
+			.get("material");
+		assertMatches(S + "Material", research);
+		assertThat(research.get("createdFrom").asString()).isEqualTo("research");
+		owner.post(path, Map.of("title", "잘못된 값", "markdown", "", "createdFrom", "upload"), 422);
+
+		String base = "/projects/" + projectId + "/materials";
+		JsonNode all = owner.get(base);
+		assertMatches(S + "MaterialList", all);
+		assertThat(all.get("counts").get("all").asInt()).isEqualTo(2);
+		assertThat(all.get("counts").get("memo").asInt()).isEqualTo(1);
+		assertThat(all.get("counts").get("research").asInt()).isEqualTo(1);
+		JsonNode memos = owner.get(base + "?kind=memo");
+		assertThat(memos.get("items").size()).isEqualTo(1);
+		assertThat(memos.get("items").get(0).get("createdFrom").asString()).isEqualTo("direct");
+		JsonNode researched = owner.get(base + "?kind=research");
+		assertThat(researched.get("items").size()).isEqualTo(1);
+		assertThat(researched.get("items").get(0).get("id").asString()).isEqualTo(research.get("id").asString());
+		// 항목이 생기기 전에 저장된 멱등 기록도 같은 본문의 재시도를 그대로 받는다
+		Map<String, Object> legacy = Map.of("title", "배포 전 메모", "markdown", "본문");
+		String key = UUID.randomUUID().toString();
+		JsonNode first = owner.request("POST", path, legacy, 201, key);
+		jdbc.sql("UPDATE idempotency_records SET request_hash = ? WHERE request_hash IS NOT NULL AND response_body LIKE ?")
+			.params(CanonicalJson.sha256(json.valueToTree(legacy)), "%" + first.get("material").get("id").asString() + "%")
+			.update();
+		assertThat(owner.request("POST", path, legacy, 201, key)).isEqualTo(first);
 	}
 
 	@Test

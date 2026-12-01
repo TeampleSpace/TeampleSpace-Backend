@@ -4,6 +4,7 @@
       "id": "0193a000-0000-7000-8000-0000000000b1",
       "projectId": "0193a000-0000-7000-8000-000000000001",
       "kind": "file",
+      "createdFrom": "direct",
       "title": "교내 일회용품 조사.pdf",
       "status": "ready",
       "version": 2,
@@ -19,6 +20,7 @@
       "id": "0193a000-0000-7000-8000-0000000000b2",
       "projectId": "0193a000-0000-7000-8000-000000000001",
       "kind": "link",
+      "createdFrom": "direct",
       "title": "example.com",
       "status": "processing",
       "version": 1,
@@ -34,6 +36,7 @@
       "id": "0193a000-0000-7000-8000-0000000000b3",
       "projectId": "0193a000-0000-7000-8000-000000000001",
       "kind": "memo",
+      "createdFrom": "direct",
       "title": "다회용컵 사용 인터뷰",
       "status": "ready",
       "version": 1,
@@ -51,6 +54,7 @@
     "all": 3,
     "file": 1,
     "link": 1,
-    "memo": 1
+    "memo": 1,
+    "research": 0
   }
 }
