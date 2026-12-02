@@ -92,6 +92,7 @@ public class OpenAiResearchClient {
 		var request = responses.structuredRequest(pinnedModel, RULES,
 				json.writeValueAsString(json.createObjectNode().put("topic", topic)), 6000, "material_research", SCHEMA);
 		request.putArray("tools").addObject().put("type", "web_search");
+		request.put("tool_choice", "required");
 		request.putArray("include").add("web_search_call.action.sources");
 		try {
 			JsonNode response = responses.response(endpoint, apiKey, request, Duration.ofSeconds(150));

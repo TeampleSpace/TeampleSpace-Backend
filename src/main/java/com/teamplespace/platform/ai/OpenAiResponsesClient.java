@@ -120,7 +120,8 @@ public class OpenAiResponsesClient {
 	public JsonNode output(JsonNode response) {
 		if (response != null && "completed".equals(response.path("status").asString(""))) {
 			for (JsonNode message : response.path("output")) {
-				if ("message".equals(message.path("type").asString(""))) {
+				if ("message".equals(message.path("type").asString(""))
+						&& !"commentary".equals(message.path("phase").asString(""))) {
 					for (JsonNode part : message.path("content")) {
 						if ("output_text".equals(part.path("type").asString("")) && part.path("text").isString()) {
 							return json.readTree(part.path("text").asString());

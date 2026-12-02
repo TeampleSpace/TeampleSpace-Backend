@@ -96,6 +96,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		assertThat(sent.path("store").asBoolean()).isFalse();
 		assertThat(sent.path("model").asString()).isEqualTo("research-test-model");
 		assertThat(sent.path("tools").get(0).path("type").asString()).isEqualTo("web_search");
+		assertThat(sent.path("tool_choice").asString()).isEqualTo("required");
 		assertThat(json.readTree(sent.path("input").asString()).path("topic").asString()).isEqualTo("대학생 AI 활용");
 
 		JsonNode done = member.get(jobPath(queued));
@@ -181,11 +182,13 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 			sources.addObject().put("title", "다른 프로토콜").put("url", "http://example.org/guide");
 			var response = PROVIDER_JSON.createObjectNode().put("status", "completed");
 			var items = response.putArray("output");
+			items.addObject().put("type", "message").put("phase", "commentary").putArray("content").addObject()
+				.put("type", "output_text").put("text", "자료의 출처를 확인하겠습니다.");
 			if (searched.get()) {
 				items.addObject().put("type", "web_search_call").putObject("action").putArray("sources")
 					.addObject().put("type", "url").put("url", "https://example.com/survey?utm_source=openai");
 			}
-			var content = items.addObject().put("type", "message").putArray("content").addObject()
+			var content = items.addObject().put("type", "message").put("phase", "final_answer").putArray("content").addObject()
 				.put("type", "output_text").put("text", PROVIDER_JSON.writeValueAsString(output));
 			if (searched.get()) {
 				content.putArray("annotations").addObject().put("type", "url_citation").put("url", "https://example.org/guide");
