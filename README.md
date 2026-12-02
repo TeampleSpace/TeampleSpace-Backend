@@ -102,6 +102,21 @@ set -a && source .env && set +a
 기본 계정 값은 로컬 전용이다. 배포 환경에서는 반드시 환경변수로 실제 값을 넣고 저장소에 커밋하지 않는다.
 마이그레이션 계정을 서버 계정과 분리하려면 Spring Boot 기본 설정인 `SPRING_FLYWAY_USER`, `SPRING_FLYWAY_PASSWORD`를 사용한다.
 
+### AI 기능 설정
+
+홈 개발 서버는 `deploy/api.env`에서 공통 `OPENAI_API_KEY`와 아래 기능별 설정을 읽는다. 사용할 기능의 활성화 값을 `true`로 지정하고 해당 프로젝트 키로 호출할 수 있는 모델 이름을 넣는다.
+
+| 기능 | 활성화 설정 | 모델 설정 |
+| --- | --- | --- |
+| 자료 요약 | `MATERIAL_SUMMARY_AI_ENABLED` | `MATERIAL_SUMMARY_AI_MODEL` |
+| 발표 구성 생성 | `OUTLINE_AI_ENABLED` | `OUTLINE_AI_MODEL` |
+| 발표 자료 생성, 슬라이드 수정 | `PRESENTATION_AI_ENABLED` | `PRESENTATION_AI_MODEL` |
+| 웹 자료 조사 | `MATERIAL_RESEARCH_AI_ENABLED` | `MATERIAL_RESEARCH_AI_MODEL` |
+
+웹 자료 조사 모델은 Responses API의 `web_search` 도구와 구조화된 출력을 함께 지원해야 한다. 설정을 바꾼 뒤 위 홈 개발 서버 배포 명령으로 현재 이미지를 다시 적용한다.
+
+`GET /v1/capabilities`는 활성화 설정과 키, 모델 이름의 입력 여부를 확인한다. 만료된 키도 입력된 값으로 인식하므로 전용 검증 프로젝트에서 실제 요청을 실행해 작업 완료를 확인한다. 자료 조사는 결과 본문과 검색 출처까지 확인한다.
+
 ## 프로젝트 구조
 
 소스는 `src/main/java/com/teamplespace` 아래에 기능별 패키지로 나누고, 기능 패키지 안은 계층별 하위 패키지로 나눈다. 실행 진입점은 `TeampleSpaceApplication` 하나다.
@@ -178,7 +193,7 @@ set -a && source .env && set +a
 ## PDF 업로드와 분석
 
 - 업로드 준비, 파일 전송, 자료 등록, 분석을 나눠 처리한다. 등록할 때 실제 크기, 체크섬, PDF 시작 표시를 검사하고 통과한 파일만 바뀌지 않는 위치로 복사해 확정한다
-- 분석 작업은 PDFBox로 쪽수와 쪽별 본문을 추출해 새 개정과 본문 조각으로 저장한다. 요약 모델이 정해지지 않아 요약은 비워 둔다
+- 분석 작업은 PDFBox로 쪽수와 쪽별 본문을 추출해 새 개정과 본문 조각으로 저장한다. 자료 요약은 사용자가 별도로 요청하면 실행한다
 - 분석이 실패하면 보관한 원본으로 다시 시도한다. 파일을 다시 올리지 않는다
 - 파일 저장소 제공자가 정해지지 않아 `STORAGE_ROOT` 폴더에 보관하고 서버가 서명한 주소로 주고받는다
 - 원문 주소는 5분 동안 유효하다. 서버가 파일을 직접 내려 주므로 요청마다 세션과 프로젝트 참여 여부, 자료 삭제 여부를 다시 확인한다
@@ -208,7 +223,6 @@ set -a && source .env && set +a
 - 배포 환경과 운영 MySQL
 - 파일 저장소
 - 메일 발송, 소셜 로그인 제공자
-- AI 모델 제공자
 
 ## 인증과 계정
 
