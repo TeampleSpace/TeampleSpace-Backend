@@ -33,7 +33,7 @@ public enum ErrorCode {
 	INVALID_CURSOR(422, false, "목록을 처음부터 다시 불러와 주세요."),
 	MATERIAL_DELETED(410, false, "삭제된 자료예요."),
 	MATERIAL_STATE_CONFLICT(409, false, "자료 상태를 다시 확인해 주세요."),
-	UPLOAD_TYPE_NOT_ALLOWED(415, false, "PDF 파일만 올릴 수 있어요."),
+	UPLOAD_TYPE_NOT_ALLOWED(415, false, "지원하지 않는 파일 형식이에요."),
 	UPLOAD_TOO_LARGE(413, false, "파일이 허용 크기를 넘었어요."),
 	UPLOAD_EXPIRED(410, false, "업로드 시간이 지났어요. 파일을 다시 올려 주세요."),
 	UPLOAD_INCOMPLETE(409, false, "파일 전송이 끝나지 않았어요."),

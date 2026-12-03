@@ -7,6 +7,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.opc.PackageAccess;
+import org.apache.poi.openxml4j.exceptions.InvalidFormatException;
+import org.apache.poi.sl.extractor.SlideShowExtractor;
+import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xwpf.extractor.XWPFWordExtractor;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -77,7 +84,7 @@ public class MaterialAnalysis implements JobHandler {
 	@Override
 	public Object execute(Job job) {
 		Map<String, Object> source = jdbc.sql("""
-				SELECT m.kind, m.deleted_at, m.source_url, BIN_TO_UUID(f.id) AS file_id, f.bucket_key, f.checksum
+				SELECT m.kind, m.deleted_at, m.source_url, BIN_TO_UUID(f.id) AS file_id, f.bucket_key, f.checksum, f.mime_type
 				FROM materials m LEFT JOIN file_objects f ON f.id = m.source_file_id
 				WHERE m.id = UUID_TO_BIN(?)
 				""").param(job.targetId().toString()).query().listOfRows().stream().findFirst().orElse(null);
@@ -85,8 +92,16 @@ public class MaterialAnalysis implements JobHandler {
 			throw JobFailure.targetGone();
 		}
 		if (source.get("kind").equals("file")) {
-			return pdf(UUID.fromString((String) source.get("file_id")), (String) source.get("bucket_key"),
-					(byte[]) source.get("checksum"));
+			UUID id = UUID.fromString((String) source.get("file_id"));
+			String key = (String) source.get("bucket_key");
+			byte[] checksum = (byte[]) source.get("checksum");
+			MaterialFileType type = MaterialFileType.fromMime((String) source.get("mime_type"));
+			if (type == null) throw unreadable();
+			return switch (type) {
+				case PDF -> pdf(id, key, checksum);
+				case DOCX, PPTX -> office(id, key, checksum, type);
+				case JPEG, PNG, DOC, PPT -> new Analysis(id, checksum, null, "", List.of(), "original-1", null, null);
+			};
 		}
 		if (source.get("kind").equals("link")) {
 			LinkFetcher.Page page = links.fetch((String) source.get("source_url"));
@@ -156,6 +171,48 @@ public class MaterialAnalysis implements JobHandler {
 	@Override
 	public void settle(Job job, String status) {
 		materials.markFailed(job.targetId());
+	}
+
+	Analysis office(UUID id, String key, byte[] checksum, MaterialFileType type) {
+		List<Chunk> chunks = new ArrayList<>();
+		StringBuilder all = new StringBuilder();
+		Integer pages = null;
+		try (OPCPackage pkg = OPCPackage.open(storage.path(key).toFile(), PackageAccess.READ)) {
+			if (type == MaterialFileType.DOCX) {
+				try (var document = new XWPFDocument(pkg); var extractor = new XWPFWordExtractor(document)) {
+					appendOfficeText(extractor.getText(), null, all, chunks);
+				}
+			} else {
+				try (var show = new XMLSlideShow(pkg)) {
+					var extractor = new SlideShowExtractor<>(show);
+					var slides = show.getSlides();
+					pages = slides.isEmpty() ? null : slides.size();
+					for (int i = 0; i < Math.min(slides.size(), MAX_PAGES) && all.length() < MAX_TEXT_CHARS; i++) {
+						appendOfficeText(extractor.getText(slides.get(i)), i + 1, all, chunks);
+					}
+				}
+			}
+			return new Analysis(id, checksum, pages, all.toString(), chunks, "poi-6", null, null);
+		} catch (java.nio.file.NoSuchFileException | java.io.FileNotFoundException ex) {
+			throw new JobFailure("ANALYSIS_FAILED", "자료를 분석하지 못했어요.", true);
+		} catch (IOException | InvalidFormatException | RuntimeException ex) {
+			throw unreadable();
+		}
+	}
+
+	private static void appendOfficeText(String input, Integer page, StringBuilder all, List<Chunk> chunks) {
+		String text = clean(input);
+		if (text.isEmpty()) return;
+		if (!all.isEmpty()) {
+			if (all.length() + 2 >= MAX_TEXT_CHARS) return;
+			all.append("\n\n");
+		}
+		int end = Math.min(text.length(), MAX_TEXT_CHARS - all.length());
+		if (end <= 0) return;
+		all.append(text, 0, end);
+		for (int start = 0; start < end; start += CHUNK_CHARS) {
+			chunks.add(new Chunk(text.substring(start, Math.min(end, start + CHUNK_CHARS)), page));
+		}
 	}
 
 	// 쪽마다 본문을 뽑는다. 글이 없는 스캔 문서도 쪽수는 저장한다

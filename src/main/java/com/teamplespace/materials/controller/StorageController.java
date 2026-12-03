@@ -47,10 +47,12 @@ public class StorageController {
 	@GetMapping("/files/{token}")
 	ResponseEntity<Resource> file(@PathVariable String token, HttpServletRequest request) {
 		StoredFile file = uploads.file(auth.requireOnboarded(request).userId(), token);
+		var disposition = file.mimeType().equals("application/pdf") || file.mimeType().startsWith("image/")
+				? ContentDisposition.inline() : ContentDisposition.attachment();
 		return ResponseEntity.ok()
 			.contentType(MediaType.parseMediaType(file.mimeType()))
 			.header(HttpHeaders.CONTENT_DISPOSITION,
-					ContentDisposition.inline().filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
+					disposition.filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
 			.body(new FileSystemResource(file.path()));
 	}
 
