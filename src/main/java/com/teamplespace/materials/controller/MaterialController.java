@@ -20,6 +20,7 @@ import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.materials.service.MaterialComments;
 import com.teamplespace.materials.service.MaterialComments.CommentRequest;
 import com.teamplespace.materials.service.MaterialResearch;
+import com.teamplespace.materials.service.ResearchApplications;
 import com.teamplespace.materials.service.MaterialService.DeleteRequest;
 import com.teamplespace.materials.service.MaterialService.LinkRequest;
 import com.teamplespace.materials.service.MaterialService.MemoRequest;
@@ -47,10 +48,12 @@ public class MaterialController {
 
 	private final MaterialComments comments;
 	private final MaterialResearch research;
+	private final ResearchApplications applications;
 	private final AuthService auth;
 
 	public MaterialController(MaterialService materials, UploadService uploads, MaterialSummary summaries,
-			MaterialComments comments, MaterialResearch research, AuthService auth) {
+			MaterialComments comments, MaterialResearch research, ResearchApplications applications, AuthService auth) {
+		this.applications = applications;
 		this.research = research;
 		this.materials = materials;
 		this.uploads = uploads;
@@ -93,6 +96,12 @@ public class MaterialController {
 	ResponseEntity<JsonNode> research(@PathVariable UUID projectId, @RequestBody JsonNode input,
 			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {
 		return ResponseEntity.accepted().body(research.create(actor(request), projectId, key, input));
+	}
+
+	@PostMapping("/projects/{projectId}/research-jobs/{jobId}/apply")
+	Map<String, Object> applyResearch(@PathVariable UUID projectId, @PathVariable UUID jobId,
+			@RequestBody JsonNode input, HttpServletRequest request) {
+		return applications.apply(actor(request), projectId, jobId, input);
 	}
 
 	@GetMapping("/projects/{projectId}/materials")

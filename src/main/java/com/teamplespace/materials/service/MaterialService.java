@@ -42,7 +42,7 @@ public class MaterialService {
 	public record LinkRequest(String url, String title, String description) {
 	}
 
-	public record PatchRequest(Long expectedVersion, String title, String description, String markdown) {
+	public record PatchRequest(Long expectedVersion, String title, String description, String markdown, Long expectedMemoEpoch) {
 	}
 
 	public record DeleteRequest(Long expectedVersion) {
@@ -53,7 +53,7 @@ public class MaterialService {
 
 	// 잠근 자료의 현재 상태
 	record Row(UUID id, UUID projectId, UUID createdBy, String kind, String title, String state, UUID currentRevisionId,
-			long version, boolean deleted) {
+			long version, boolean deleted, long memoEpoch) {
 	}
 
 	static final int TITLE_MAX = 255;
@@ -116,7 +116,7 @@ public class MaterialService {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED);
 		}
 		StringBuilder sql = new StringBuilder("""
-				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.created_from, m.title, m.state, m.version,
+				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.created_from, m.memo_epoch, m.title, m.state, m.version,
 				       r.page_count, BIN_TO_UUID(m.created_by) AS created_by, u.display_name AS creator_name,
 				       m.created_at, m.updated_at
 				FROM materials m
@@ -204,15 +204,20 @@ public class MaterialService {
 		if (stored.isPresent()) {
 			return read(stored.get().body());
 		}
-		UUID id = insert(projectId, actor, "memo", title, null, "ready", null);
-		jdbc.sql("UPDATE materials SET created_from = ? WHERE id = UUID_TO_BIN(?)").params(createdFrom, id.toString()).update();
-		addMemoRevision(new Row(id, projectId, actor, "memo", title, "ready", null, 1, false), actor, markdown);
-		event(projectId, "material.updated", actor, id);
+		UUID id = insertMemo(actor, projectId, title, markdown, createdFrom);
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("material", view(actor, id));
 		result.put("job", null);
 		idempotency.complete(key, true, 201, json.writeValueAsString(result), id);
 		return result;
+	}
+
+	UUID insertMemo(UUID actor, UUID projectId, String title, String markdown, String createdFrom) {
+		UUID id = insert(projectId, actor, "memo", title, null, "ready", null);
+		jdbc.sql("UPDATE materials SET created_from = ? WHERE id = UUID_TO_BIN(?)").params(createdFrom, id.toString()).update();
+		addMemoRevision(new Row(id, projectId, actor, "memo", title, "ready", null, 1, false, 0), actor, markdown);
+		event(projectId, "material.updated", actor, id);
+		return id;
 	}
 
 	// 주소 형식만 확인해 등록하고 수집은 분석 작업이 한다. 실패해도 주소와 설명은 자료에 남는다
@@ -245,6 +250,9 @@ public class MaterialService {
 		}
 		if (input.markdown() != null && !row.kind().equals("memo")) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "markdown", "NOT_ALLOWED", "마크다운 자료만 본문을 바꿀 수 있어요.");
+		}
+		if (input.markdown() != null && row.memoEpoch() != (input.expectedMemoEpoch() == null ? 0 : input.expectedMemoEpoch())) {
+			throw ApiException.conflict("memoEpoch", row.memoEpoch());
 		}
 		if (input.title() != null) {
 			jdbc.sql("UPDATE materials SET title = ? WHERE id = UUID_TO_BIN(?)")
@@ -501,7 +509,7 @@ public class MaterialService {
 	Row find(UUID materialId, boolean lock) {
 		return jdbc.sql("""
 				SELECT BIN_TO_UUID(id) AS id, BIN_TO_UUID(project_id) AS project_id, BIN_TO_UUID(created_by) AS created_by,
-				       kind, title, state, BIN_TO_UUID(current_revision_id) AS current_revision_id, version, deleted_at
+				       kind, title, state, BIN_TO_UUID(current_revision_id) AS current_revision_id, version, deleted_at, memo_epoch
 				FROM materials WHERE id = UUID_TO_BIN(?)
 				""" + (lock ? " FOR UPDATE" : ""))
 			.param(materialId.toString())
@@ -510,7 +518,7 @@ public class MaterialService {
 					rs.getString("state"),
 					rs.getString("current_revision_id") == null ? null
 							: UUID.fromString(rs.getString("current_revision_id")),
-					rs.getLong("version"), rs.getObject("deleted_at") != null))
+					rs.getLong("version"), rs.getObject("deleted_at") != null, rs.getLong("memo_epoch")))
 			.optional()
 			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
 	}
@@ -580,7 +588,7 @@ public class MaterialService {
 	// contracts/schemas/stage-2.schema.json의 Material
 	Map<String, Object> view(UUID actor, UUID materialId) {
 		return jdbc.sql("""
-				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.created_from, m.title, m.description,
+				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.created_from, m.memo_epoch, m.title, m.description,
 				       m.state, m.version, m.source_url, BIN_TO_UUID(m.created_by) AS created_by,
 				       u.display_name AS creator_name, m.created_at, m.updated_at,
 				       BIN_TO_UUID(r.id) AS revision_id, r.revision_no, r.page_count, r.summary, r.analysis, r.excerpt, r.excerpt_page,
@@ -641,6 +649,7 @@ public class MaterialService {
 		material.put("projectId", rs.getString("project_id"));
 		material.put("kind", rs.getString("kind"));
 		material.put("createdFrom", rs.getString("created_from"));
+		if ("memo".equals(rs.getString("kind"))) material.put("memoEpoch", rs.getLong("memo_epoch"));
 		material.put("title", rs.getString("title"));
 		material.put("status", rs.getString("state"));
 		material.put("version", rs.getLong("version"));

@@ -188,6 +188,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 변경 묶음 이벤트의 `payload`는 `changeId`와 `groupState`다
 - `presence.updated`는 일시적인 커서 표시라 SSE `id` 없이 오고 다시 받을 수 있다고 보장하지 않는다. `data`는 `PresenceUpdated` 형식으로 나를 뺀 팀원의 현재 커서 전체 목록이며, 목록이 바뀔 때만 온다. 목록에 없는 팀원의 커서는 지운다
 - `viewers.updated`는 팀원이 지금 보는 탭 표시라 SSE `id` 없이 온다. `data`는 `ViewersUpdated` 형식으로 나를 뺀 팀원의 탭 전체 목록이며, 목록이 바뀔 때만 온다. 다시 연결하면 빈 목록에서 시작한다. 목록에 없는 팀원은 프로젝트 화면을 떠난 것이다
+- `memo.reset`은 기존 메모에 조사가 반영되면 materialId와 새 epoch를 보낸다. 클라이언트는 원문과 새 epoch의 조각으로 공유 문서를 다시 연다
 - `memo.updated`는 메모 공유 편집의 변경 조각이라 SSE `id` 없이 바로 넘긴다. `data`는 `MemoUpdated` 형식이다. 조각은 순서와 중복에 상관없이 적용해도 같은 결과이고, 받은 `seq`가 아는 순번보다 2 이상 크거나 다시 연결했으면 조각 목록 경로로 놓친 조각을 읽는다
 - `memo.awareness`는 메모 편집기의 커서와 선택 영역 상태라 SSE `id` 없이 바로 넘기고 다시 받을 수 있다고 보장하지 않는다. `data`는 `MemoAwareness` 형식이다. 받는 쪽은 처음 보는 팀원의 상태를 받으면 자기 상태를 한 번 다시 보내 새로 들어온 팀원도 커서를 보게 한다
 
@@ -242,7 +243,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 프로젝트 작업 목록 | `GET /v1/projects/{projectId}/jobs` | `JobList` | 필터와 커서 페이지, 프로젝트 권한 확인 구현 | 2단계 |
 | 작업 조회 | `GET /v1/jobs/{jobId}` | `Job` | 구현. 임대 선점과 내부 재시도, 시험이 있다 | 2단계 |
 | 작업 취소 | `POST /v1/jobs/{jobId}/cancel` | `Job` | 구현. 요청자와 소유자만 취소하고 완료와의 경합 시험이 있다 | 2단계 |
-| AI 자료 조사 | `POST /v1/projects/{projectId}/research-jobs` | `MaterialResearchJobRequest`, `Job`, `MaterialResearchResult` | 구현. 웹 검색으로 정리한 글과 확인한 출처를 작업 결과에 담는다. 자료로 저장하지 않는다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.materialResearch`가 false다 | 2단계 |
+| AI 자료 조사 | `POST /v1/projects/{projectId}/research-jobs` | `MaterialResearchJobRequest`, `Job`, `MaterialResearchResult` | 구현. 웹 검색으로 정리한 글과 확인한 출처를 작업 결과에 담는다. 새 결과를 한 번만 저장하거나 지정한 자료에 자동 반영한다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.materialResearch`가 false다 | 2단계 |
 | 자료 목록 | `GET /v1/projects/{projectId}/materials` | `MaterialList` | 검색, 필터, 유형별 개수, 커서 페이지 구현. `kind=research`는 AI 자료 조사로 저장한 메모만 돌려준다 | 2단계 |
 | 자료 상세 | `GET /v1/materials/{materialId}` | `Material` | 구현 | 2단계 |
 | 자료 이름과 본문 변경 | `PATCH /v1/materials/{materialId}` | `MaterialPatchRequest`, `Material` | 버전 비교 저장과 마크다운 개정 추가 구현 | 2단계 |

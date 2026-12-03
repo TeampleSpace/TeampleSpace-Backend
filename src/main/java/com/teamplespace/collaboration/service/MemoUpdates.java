@@ -22,7 +22,7 @@ public class MemoUpdates {
 	public record Update(long seq, String data) {
 	}
 
-	public record Appended(UUID projectId, long seq) {
+	public record Appended(UUID projectId, long seq, long epoch) {
 	}
 
 	// 한 조각과 압축한 덩어리의 최대 크기
@@ -48,58 +48,65 @@ public class MemoUpdates {
 	@Transactional(readOnly = true)
 	public Map<String, Object> after(Actor actor, UUID materialId, long after) {
 		memo(actor, materialId, false);
+		long epoch = epoch(materialId);
 		List<Update> updates = jdbc.sql("""
-				SELECT seq, data FROM memo_updates WHERE material_id = UUID_TO_BIN(:material) AND seq > :after
+				SELECT seq, data FROM memo_updates WHERE material_id = UUID_TO_BIN(:material) AND epoch = :epoch AND seq > :after
 				ORDER BY seq LIMIT :limit
 				""")
 			.param("material", materialId.toString())
+			.param("epoch", epoch)
 			.param("after", after)
 			.param("limit", PAGE + 1)
 			.query((rs, row) -> new Update(rs.getLong("seq"), Base64.getEncoder().encodeToString(rs.getBytes("data"))))
 			.list();
 		boolean more = updates.size() > PAGE;
-		return Map.of("updates", more ? updates.subList(0, PAGE) : updates, "hasMore", more);
+		return Map.of("epoch", epoch, "updates", more ? updates.subList(0, PAGE) : updates, "hasMore", more);
 	}
 
 	// 처음 조각은 아직 아무 조각도 없을 때만 받는다. 여러 명이 동시에 처음 열어도 한 사람의 초기 내용만 남는다
 	@Transactional
-	public Appended append(Actor actor, UUID materialId, String data, boolean initial) {
+	public Appended append(Actor actor, UUID materialId, String data, boolean initial, Long expectedEpoch) {
 		UUID projectId = memo(actor, materialId, true);
 		byte[] bytes = decode(data, UPDATE_MAX);
-		long latest = latest(materialId);
+		long epoch = requireEpoch(materialId, expectedEpoch);
+		long latest = latest(materialId, epoch);
 		if (initial && latest > 0) {
 			throw new ApiException(ErrorCode.MATERIAL_STATE_CONFLICT);
 		}
 		long seq = latest + 1;
 		jdbc.sql("""
-				INSERT INTO memo_updates (material_id, seq, data, created_by)
-				VALUES (UUID_TO_BIN(:material), :seq, :data, UUID_TO_BIN(:actor))
+				INSERT INTO memo_updates (material_id, epoch, seq, data, created_by)
+				VALUES (UUID_TO_BIN(:material), :epoch, :seq, :data, UUID_TO_BIN(:actor))
 				""")
 			.param("material", materialId.toString())
+			.param("epoch", epoch)
 			.param("seq", seq)
 			.param("data", bytes)
 			.param("actor", actor.userId().toString())
 			.update();
-		return new Appended(projectId, seq);
+		return new Appended(projectId, seq, epoch);
 	}
 
 	// upTo까지의 조각을 그 내용을 모두 담은 한 덩어리로 바꾼다
 	@Transactional
-	public void compact(Actor actor, UUID materialId, long upTo, String data) {
+	public void compact(Actor actor, UUID materialId, long upTo, String data, Long expectedEpoch) {
 		memo(actor, materialId, true);
 		byte[] bytes = decode(data, COMPACT_MAX);
-		if (upTo < 1 || upTo > latest(materialId)) {
+		long epoch = requireEpoch(materialId, expectedEpoch);
+		if (upTo < 1 || upTo > latest(materialId, epoch)) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "upTo", "INVALID", "압축할 순번을 확인해 주세요.");
 		}
-		jdbc.sql("DELETE FROM memo_updates WHERE material_id = UUID_TO_BIN(:material) AND seq <= :upTo")
+		jdbc.sql("DELETE FROM memo_updates WHERE material_id = UUID_TO_BIN(:material) AND epoch = :epoch AND seq <= :upTo")
 			.param("material", materialId.toString())
+			.param("epoch", epoch)
 			.param("upTo", upTo)
 			.update();
 		jdbc.sql("""
-				INSERT INTO memo_updates (material_id, seq, data, created_by)
-				VALUES (UUID_TO_BIN(:material), :seq, :data, UUID_TO_BIN(:actor))
+				INSERT INTO memo_updates (material_id, epoch, seq, data, created_by)
+				VALUES (UUID_TO_BIN(:material), :epoch, :seq, :data, UUID_TO_BIN(:actor))
 				""")
 			.param("material", materialId.toString())
+			.param("epoch", epoch)
 			.param("seq", upTo)
 			.param("data", bytes)
 			.param("actor", actor.userId().toString())
@@ -127,8 +134,22 @@ public class MemoUpdates {
 		return projectId;
 	}
 
-	private long latest(UUID materialId) {
-		return jdbc.sql("SELECT COALESCE(MAX(seq), 0) FROM memo_updates WHERE material_id = UUID_TO_BIN(:material)")
+	private long epoch(UUID materialId) {
+		return jdbc.sql("SELECT memo_epoch FROM materials WHERE id = UUID_TO_BIN(?)")
+			.param(materialId.toString()).query(Long.class).single();
+	}
+
+	private long requireEpoch(UUID materialId, Long expected) {
+		long current = epoch(materialId);
+		if (current != (expected == null ? 0 : expected)) {
+			throw ApiException.conflict("memoEpoch", current);
+		}
+		return current;
+	}
+
+	public long latest(UUID materialId, long epoch) {
+		return jdbc.sql("SELECT COALESCE(MAX(seq), 0) FROM memo_updates WHERE material_id = UUID_TO_BIN(:material) AND epoch = :epoch")
+			.param("epoch", epoch)
 			.param("material", materialId.toString())
 			.query(Long.class)
 			.single();

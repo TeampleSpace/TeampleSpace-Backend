@@ -74,14 +74,19 @@
 | 요청 | 본문 | 성공 응답 |
 | --- | --- | --- |
 | POST /v1/projects/{projectId}/research-jobs | MaterialResearchJobRequest | 202 Job |
+| POST /v1/projects/{projectId}/research-jobs/{jobId}/apply | 새 자료 저장은 title, 이미 반영한 작업은 빈 객체 | 200 { material } |
 
 - `featureFlags.materialResearch`가 true일 때 활성 팀원이 요청할 수 있다. 기본값은 비활성이며 이때 새 요청은 `SERVICE_UNAVAILABLE`이다
 - `Idempotency-Key`가 필요하다. 같은 키와 본문을 재전송하면 먼저 등록한 작업을 돌려준다. 주제는 앞뒤 공백을 뺀 1자 이상 200자 이하이고 그 밖에는 `VALIDATION_FAILED`다
 - 사용자마다 한 시간에 20번까지 요청할 수 있다. 넘으면 `RATE_LIMITED`와 `Retry-After`다
 - `type`은 `material_research`, `targetType`은 `project`, `targetId`는 프로젝트 식별자다. 작업 상세와 취소에는 기존 작업 API를 사용한다
-- 제공자에게 주제만 보내고 웹 검색 도구를 켠다. 저장 옵션은 끈다. 프로젝트 자료는 보내지 않는다
+- 새 조사는 제공자에게 주제만 보낸다. 준비된 기존 자료를 선택하면 materialId와 operation을 함께 보낸다. append, revise, organize는 각각 추가, 수정, 정리다. 선택한 자료의 개정과 편집 본문을 고정하고 제공자에게 전달한다. 웹 검색 도구를 켜고 저장 옵션은 끈다
+- 작업 목록과 상세의 research에 주제, 작업 방식, 선택한 자료의 식별자, 종류와 이름이 담긴다. 반영 결과는 appliedMaterialId로 확인한다
 - 성공하면 `resultRef`에 `MaterialResearchResult`가 담긴다. 출처는 검색 도구가 실제로 연 주소와 인용 주소에 있는 것만 남기고, 하나도 없으면 `JOB_RESEARCH_INVALID_RESULT`로 끝난다
-- 조사 결과는 자료로 저장하지 않는다. 팀원이 확인한 뒤 메모 자료 추가 경로로 저장한다. 실행과 반영 전에 요청자의 접근 권한을 다시 확인한다
+- 새 조사 결과는 서버에 보관하고 팀원이 제목을 정해 apply로 한 번만 저장한다. 중복 요청은 기존 자료를 돌려준다
+- 기존 자료를 지정하면 완료 트랜잭션에서 개정과 작업을 함께 저장한다. 파일과 링크의 원본은 보존하고 팀 메모를 바꾼다. 다른 팀원이 먼저 수정했으면 결과를 보관하고 research.applicationConflict를 true로 내려준다
+- 공동 편집 중인 메모는 저장된 원문과 편집기의 본문이 일치할 때 expectedVersion, expectedMemoEpoch와 expectedMemoSeq를 보낸다. 등록 시와 완료 시 각각 버전을 비교한다
+- 메모 본문을 갱신하면 협업 조각의 epoch가 증가한다. memo.reset 신호와 조각 목록에 새 epoch가 담긴다. 편집기는 현재 본문으로 다시 시작하고 새 epoch를 조각 추가와 압축에 전달한다. 메모 자료의 memoEpoch를 본문 변경 PATCH의 expectedMemoEpoch에도 전달한다. 이전 epoch의 입력은 VERSION_CONFLICT다
 
 ## PDF 추가
 
