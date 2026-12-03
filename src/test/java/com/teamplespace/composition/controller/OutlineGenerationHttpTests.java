@@ -119,6 +119,7 @@ class OutlineGenerationHttpTests extends HttpIntegrationSupport {
 		assertThat(succeeded.get("resultRef").get("outlineVersion").asLong()).isEqualTo(2);
 		JsonNode saved = owner.get(outline);
 		assertThat(saved.get("version").asLong()).isEqualTo(2);
+		assertThat(saved.path("items").get(0).path("summary").asString()).isEqualTo("생성한 발표 내용\n\n자세한 설명\n원문에 있는 예시와 결과");
 		assertThat(saved.get("items").get(0).get("sourceRefs").get(0).get("revisionId"))
 			.isEqualTo(material.get("currentRevision").get("id"));
 		assertThat(member.request("POST", path, input, 202, key)).isEqualTo(queued);
@@ -280,12 +281,12 @@ class OutlineGenerationHttpTests extends HttpIntegrationSupport {
 			if (request.get("text").get("format").get("name").asString().equals("presentation_outline_extension")) {
 				// 새 항목을 맨 앞에 두고 첫 기존 항목에 근거를 붙인다. 두 번째 기존 항목은 일부러 빼서 남는지 본다
 				var items = output.putArray("items");
-				items.addObject().put("existing", 0).put("title", "생성한 새 항목").put("summary", "새 자료 내용")
+				items.addObject().put("existing", 0).put("title", "생성한 새 항목").put("summary", "새 자료 내용").put("details", "새 자료의 작동 원리")
 					.putArray("sourceNumbers").add(1);
 				items.addObject().put("existing", 1).put("title", "").put("summary", "").putArray("sourceNumbers").add(1);
 			}
 			else {
-				output.putArray("items").addObject().put("title", "생성한 제목").put("summary", "생성한 발표 내용")
+				output.putArray("items").addObject().put("title", "생성한 제목").put("summary", "생성한 발표 내용").put("details", "원문에 있는 예시와 결과")
 					.putArray("sourceNumbers").add(sourceNumber.get());
 			}
 			var response = PROVIDER_JSON.createObjectNode().put("status", "completed");
