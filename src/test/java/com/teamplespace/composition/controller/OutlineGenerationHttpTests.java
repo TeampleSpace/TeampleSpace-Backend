@@ -67,6 +67,22 @@ class OutlineGenerationHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void queuedInputFromThePreviousVersionStopsBeforeReadingItsSources() throws Exception {
+		Browser owner = signup("이전 구성 검증");
+		String project = createProject(owner, "이전 작업");
+		String source = memo(owner, project, "선택 자료").get("id").asString();
+		JsonNode job = owner.post("/projects/" + project + "/outline-jobs", Map.of("expectedVersion", 1, "sourceIds", List.of(source)), 202);
+		jdbc.sql("""
+				UPDATE jobs SET input_snapshot = JSON_REMOVE(
+				    JSON_SET(input_snapshot, '$.input.promptVersion', 'outline-v1'), '$.input.sources[0].noteVersion')
+				WHERE id = UUID_TO_BIN(?)
+				""").param(job.get("id").asString()).update();
+		jobs.run(claim(job));
+		assertFailure(owner, job, "JOB_INPUT_STALE");
+		assertThat(calls.get()).isZero();
+	}
+
+	@Test
 	void registersOnceRetriesAndPublishesOnlyPinnedEvidence() throws Exception {
 		Browser owner = signup("구성 생성 소유자");
 		Browser member = signup("구성 생성 팀원");

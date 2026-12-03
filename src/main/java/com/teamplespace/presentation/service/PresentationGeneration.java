@@ -277,11 +277,11 @@ public class PresentationGeneration implements JobHandler {
 	}
 
 	private Input input(JobQueue.Job job) {
-		Input result = json.treeToValue(job.input().get("input"), Input.class);
-		if (result.snapshot().schemaVersion() != SCHEMA_VERSION || !PROMPT_VERSION.equals(result.promptVersion())) {
+		JsonNode raw = job.input().path("input");
+		if (!PROMPT_VERSION.equals(raw.path("promptVersion").asString("")) || raw.path("snapshot").path("schemaVersion").asInt(0) != SCHEMA_VERSION) {
 			throw stale();
 		}
-		return result;
+		return json.treeToValue(raw, Input.class);
 	}
 
 	// 요청 뒤에 권한이나 입력이 바뀌었으면 만들지 않는다

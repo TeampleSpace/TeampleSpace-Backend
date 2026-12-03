@@ -76,6 +76,24 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void queuedInputFromThePreviousVersionStopsBeforeReadingItsSources() throws Exception {
+		Browser owner = signup("이전 구성 검증");
+		String project = createProject(owner, "이전 작업");
+		String source = memo(owner, project, "선택 자료");
+		saveOutline(owner, project, 1, source);
+		saveTemplate(owner, project, 1, owner.get("/templates").get("items").get(0));
+		JsonNode job = owner.post("/projects/" + project + "/presentation-jobs", request(2, 2, source), 202);
+		jdbc.sql("""
+				UPDATE jobs SET input_snapshot = JSON_REMOVE(
+				    JSON_SET(input_snapshot, '$.input.promptVersion', 'presentation-v6'), '$.input.snapshot.sources[0].noteVersion')
+				WHERE id = UUID_TO_BIN(?)
+				""").param(job.get("id").asString()).update();
+		jobs.run(claim(job));
+		assertFailure(owner, job, "JOB_INPUT_STALE");
+		assertThat(calls.get()).isZero();
+	}
+
+	@Test
 	void generatesOneDocumentFromPinnedOutlineDesignAndSources() throws Exception {
 		Browser owner = signup("발표 생성 소유자");
 		Browser member = signup("발표 생성 팀원");

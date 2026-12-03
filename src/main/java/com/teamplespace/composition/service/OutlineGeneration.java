@@ -190,11 +190,11 @@ public class OutlineGeneration implements JobHandler {
 	}
 
 	private Input input(JobQueue.Job job) {
-		Input result = json.treeToValue(job.input().get("input"), Input.class);
-		if (result.schemaVersion() != SCHEMA_VERSION || !PROMPT_VERSION.equals(result.promptVersion())) {
+		JsonNode raw = job.input().path("input");
+		if (!PROMPT_VERSION.equals(raw.path("promptVersion").asString("")) || raw.path("schemaVersion").asInt(0) != SCHEMA_VERSION) {
 			throw stale();
 		}
-		return result;
+		return json.treeToValue(raw, Input.class);
 	}
 
 	private List<Evidence> current(JobQueue.Job job, Input input, boolean withText) {
