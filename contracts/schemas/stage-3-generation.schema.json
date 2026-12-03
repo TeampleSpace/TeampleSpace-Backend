@@ -13,12 +13,13 @@
     "PinnedMaterial": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["materialId", "materialVersion", "revisionId", "sourceVersion"],
+      "required": ["materialId", "materialVersion", "revisionId", "sourceVersion", "noteVersion"],
       "properties": {
         "materialId": { "$ref": "api.schema.json#/$defs/Uuid" },
         "materialVersion": { "$ref": "api.schema.json#/$defs/Version" },
         "revisionId": { "$ref": "api.schema.json#/$defs/Uuid" },
-        "sourceVersion": { "$ref": "api.schema.json#/$defs/Version" }
+        "sourceVersion": { "$ref": "api.schema.json#/$defs/Version" },
+        "noteVersion": { "type": "integer", "minimum": 0 }
       }
     },
     "OutlineJobRequest": {
@@ -47,7 +48,7 @@
         "instructions": { "type": "string", "maxLength": 1000 },
         "model": { "type": "string", "minLength": 1 },
         "schemaVersion": { "const": 1 },
-        "promptVersion": { "const": "outline-v1" },
+        "promptVersion": { "const": "outline-v2" },
         "mode": { "enum": ["replace", "extend"] }
       }
     },
@@ -101,7 +102,7 @@
       "properties": {
         "snapshot": { "$ref": "#/$defs/PresentationGenerationSnapshot" },
         "model": { "type": "string", "minLength": 1 },
-        "promptVersion": { "const": "presentation-v6" }
+        "promptVersion": { "const": "presentation-v7" }
       }
     },
     "PresentationJobResult": {
