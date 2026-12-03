@@ -55,10 +55,10 @@ class ResearchApplicationsTests {
 		when(materials.note(actor, material)).thenReturn(Map.of("version", 3L));
 		var result = json.createObjectNode().put("markdown", "구체적인 근거 [1]");
 		result.putArray("sources").addObject().put("title", "출처").put("url", "https://example.org");
-		String block = ResearchApplications.markdown(result);
+		String expected = "append".equals(operation) ? "기존 메모\n\n" + ResearchApplications.markdown(result)
+				: result.get("markdown").asString();
 		applications.publish(job, result);
-		verify(materials).saveNote(actor, material, new MaterialService.NoteRequest(3L,
-				"append".equals(operation) ? "기존 메모\n\n" + block : block));
+		verify(materials).saveNote(actor, material, new MaterialService.NoteRequest(3L, expected));
 		assertThat(result.path("appliedMaterialId").asString()).isEqualTo(material.toString());
 
 		clearInvocations(materials);

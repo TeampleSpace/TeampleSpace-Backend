@@ -230,7 +230,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		owner.request("PUT", note, Map.of("expectedVersion", 1, "markdown", "팀원이 고친 본문"), 200);
 		jobs.run(claim(job));
 		JsonNode context = json.readTree(providerRequest.get().get("input").asString()).get("material");
-		assertThat(context.get("editable").asString()).isEqualTo("팀 메모 초안");
+		assertThat(context.get("blocks").get(0).asString()).isEqualTo("팀 메모 초안");
 		assertThat(context.get("source").asString()).isEqualTo("링크 원문");
 		assertThat(owner.get(jobPath(job)).path("research").path("applicationConflict").asBoolean()).isTrue();
 		assertThat(owner.get(note).get("markdown").asString()).isEqualTo("팀원이 고친 본문");
@@ -239,6 +239,25 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		member.post(path + "/" + job.get("id").asString() + "/apply", Map.of(), 200);
 		assertThat(owner.get(note).get("markdown").asString()).contains("https://example.com/survey");
 		assertThat(owner.get("/materials/" + id + "/source").path("link").path("text").asString()).isEqualTo("링크 원문");
+	}
+
+	@Test
+	void revisingALongMemoPersistsTheEntireReconstructedDocument() throws Exception {
+		Browser owner = signup("긴 메모 소유자");
+		String project = createProject(owner, "긴 자료 수정");
+		String original = "첫 문장 [7]\n".repeat(1700) + "마지막 사례";
+		String id = owner.post("/projects/" + project + "/materials/memo",
+				Map.of("title", "발표 근거", "markdown", original), 201).path("material").get("id").asString();
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode job = owner.post(path, Map.of("topic", "근거 표시", "operation", "revise", "materialId", id), 202);
+		jobs.run(claim(job));
+		JsonNode updated = owner.get(jobPath(job));
+		assertThat(updated.path("research").path("appliedMaterialId").asString()).isEqualTo(id);
+		JsonNode result = updated.get("resultRef");
+		assertThat(result.path("markdown").asString()).isEqualTo("## 조사한 근거 [1](<https://example.com/survey>)\n\n" + original);
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchResult", result.toString())).isEmpty();
+		assertThat(owner.get("/materials/" + id + "/source").path("markdown").asString()).contains(original);
+		assertThat(providerRequest.get().path("max_output_tokens").asInt()).isEqualTo(12000);
 	}
 
 	private JobQueue.Claim claim(JsonNode job) {
@@ -275,6 +294,11 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 				return;
 			}
 			var output = PROVIDER_JSON.createObjectNode().put("markdown", "## 현황\n- 과제 조사에 많이 쓴다 [1] [2]\n- 가이드가 있다 [4] [6]");
+			if (providerRequest.get().path("text").path("format").path("schema").path("properties").has("edits")) {
+				output.remove("markdown");
+				output.putArray("edits").addObject().put("block", 0).put("before", "").put("after", "## 조사한 근거 [1]\n\n");
+				output.putArray("order");
+			}
 			var sources = output.putArray("sources");
 			sources.addObject().put("title", "대학생 AI 이용 조사").put("url", "https://example.com/survey");
 			sources.addObject().put("title", "만든 주소").put("url", "https://invented.example/page");

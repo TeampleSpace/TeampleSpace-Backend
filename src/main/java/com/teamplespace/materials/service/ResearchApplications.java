@@ -193,10 +193,12 @@ public class ResearchApplications {
 			result.put("applicationConflict", true);
 			return;
 		}
-		String previous = target.memoBody() ? revision(target) : target.note();
-		String block = markdown(result);
-		String value = "append".equals(target.operation()) && !previous.isBlank()
-				? previous.stripTrailing() + "\n\n" + block : block;
+		String value = result.get("markdown").asString();
+		if ("append".equals(target.operation())) {
+			String previous = target.memoBody() ? revision(target) : target.note();
+			String block = markdown(result);
+			value = previous.isBlank() ? block : previous.stripTrailing() + "\n\n" + block;
+		}
 		if (value.length() > (target.memoBody() ? MaterialService.MARKDOWN_MAX : MaterialService.NOTE_MAX)) {
 			result.put("applicationConflict", true);
 			return;
