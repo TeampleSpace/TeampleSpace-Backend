@@ -50,10 +50,10 @@
 
 ### 원문
 
-- 파일 자료는 `file.url`로 원본 PDF를 받는다. 주소는 5분 동안 유효하고 발급할 때마다 권한을 다시 확인한다
+- 파일 자료는 `file.url`로 원본 파일을 받는다. 주소는 5분 동안 유효하고 발급할 때마다 권한을 다시 확인한다
 - 주소가 만료되면 원문 조회를 다시 요청해 새 주소를 받는다. 주소는 저장하지 않는다
 - 서버가 파일을 직접 내려 줄 때는 원문 주소 요청에서도 세션과 프로젝트 참여 여부를 확인한다. 만료됐거나 잘못된 주소는 `FILE_URL_EXPIRED`다
-- `file.pageCount`가 실제 쪽수다. 이전과 다음 이동은 이 값으로 정한다
+- `file.pageCount`가 실제 쪽수다. 쪽수를 알 수 없는 문서와 이미지는 null이다. DOCX와 PPTX의 추출 본문은 file.text에 담는다
 - 마크다운 자료는 `markdown`, 링크 자료는 `link`의 주소, 제목, 추출 본문을 돌려준다
 - `revisionId`를 주면 그 자료의 해당 개정을, 없으면 현재 개정을 돌려준다
 
@@ -61,7 +61,7 @@
 
 - `featureFlags.materialSummary`가 true일 때 활성 팀원이 직접 요청할 수 있다. 기본값은 비활성이며 이때 새 요청은 `SERVICE_UNAVAILABLE`이다
 - `Idempotency-Key`와 `expectedRevisionId`가 필요하다. 같은 키와 본문을 재전송하면 먼저 등록한 작업을 돌려준다. 같은 개정의 새 요청이 이미 처리 중이면 `REQUEST_IN_PROGRESS`다
-- 링크 자료는 분석 정리를 요청할 수 없고 `MATERIAL_STATE_CONFLICT`다. 링크는 본문을 읽지 못하는 경우가 많아 PDF와 메모 자료만 받는다. 이미 대기 중이던 링크 자료의 작업은 제공자를 부르지 않고 `JOB_INPUT_STALE`로 끝난다. 기존 링크 자료에 남은 분석 결과는 지우지 않는다
+- 링크 자료는 분석 정리를 요청할 수 없고 `MATERIAL_STATE_CONFLICT`다. 링크는 본문을 읽지 못하는 경우가 많아 파일과 메모 자료만 받는다. 이미 대기 중이던 링크 자료의 작업은 제공자를 부르지 않고 `JOB_INPUT_STALE`로 끝난다. 기존 링크 자료에 남은 분석 결과는 지우지 않는다
 - 원문 개정이 바뀌었거나 자료가 준비되지 않았거나 현재 개정에 분석 정리가 있으면 `MATERIAL_STATE_CONFLICT`다. 이전 요약 문장만 있고 `analysis`가 null인 개정은 다시 요청할 수 있다. 추출한 본문이 비어 있으면 `VALIDATION_FAILED`다
 - `type`과 `targetType`은 `material_summary`, `targetId`는 현재 원문 개정 식별자다. 자료 상세의 `summaryJob`에서 현재 개정의 최신 분석 작업을 확인한다. 경로와 작업 유형 이름은 기존 요약 이름을 유지한다. 작업 상세와 취소에는 기존 작업 API를 사용한다
 - 제공자에게 요청한 자료의 제목과 정리한 본문 최대 20000자를 보내고 저장 옵션을 끈다. 원문 분석 작업과 원문 보기는 이 제공자를 호출하지 않는다
@@ -89,7 +89,7 @@
 - 공동 편집 중인 메모는 저장된 원문과 편집기의 본문이 일치할 때 expectedVersion, expectedMemoEpoch와 expectedMemoSeq를 보낸다. 등록 시와 완료 시 각각 버전을 비교한다
 - 메모 본문을 갱신하면 협업 조각의 epoch가 증가한다. memo.reset 신호와 조각 목록에 새 epoch가 담긴다. 편집기는 현재 본문으로 다시 시작하고 새 epoch를 조각 추가와 압축에 전달한다. 메모 자료의 memoEpoch를 본문 변경 PATCH의 expectedMemoEpoch에도 전달한다. 이전 epoch의 입력은 VERSION_CONFLICT다
 
-## PDF 추가
+## 파일 추가
 
 | 단계 | 요청 | 본문 | 성공 응답 |
 | --- | --- | --- | --- |
@@ -98,10 +98,11 @@
 | 자료 등록 | POST /v1/projects/{projectId}/materials/file | FileMaterialRequest | 201 MaterialCreated |
 | 분석 | GET /v1/jobs/{jobId} | 없음 | Job |
 
+- PDF는 기존 material_pdf 종류를 유지한다. PPT, PPTX, DOC, DOCX, PNG, JPEG는 material_file과 해당 MIME을 보낸다. 이미지와 구형 DOC, PPT는 원본을 보관하고 자동으로 본문을 추출하지 않는다
 - 업로드 준비는 형식과 크기를 기능 지원 정보의 `uploadTypes`로 검사한다. 맞지 않으면 `UPLOAD_TYPE_NOT_ALLOWED`, `UPLOAD_TOO_LARGE`다
 - 전송 주소는 10분 동안 유효하다. 전송 요청에는 `uploadHeaders`만 싣고 CSRF 헤더는 싣지 않는다
 - 등록 전에는 같은 전송 주소로 파일을 다시 보낼 수 있다. 등록한 뒤의 전송은 거절한다
-- 자료 등록은 준비한 사용자와 프로젝트가 같은지 확인하고 실제 크기, 체크섬, PDF 형식을 검사한다. 통과한 파일만 바뀌지 않는 원본으로 보관한다
+- 자료 등록은 준비한 사용자와 프로젝트가 같은지 확인하고 실제 크기, 체크섬, 파일 형식을 검사한다. 통과한 파일만 바뀌지 않는 원본으로 보관한다
 - 검사를 통과하지 못하면 `UPLOAD_REJECTED`이고 그 업로드는 다시 쓸 수 없다. 전송이 끝나지 않았으면 `UPLOAD_INCOMPLETE`, 준비가 만료됐으면 `UPLOAD_EXPIRED`, 이미 등록했으면 `UPLOAD_ALREADY_USED`다
 - 자료 등록은 `Idempotency-Key`가 필수다. 응답을 받지 못했으면 같은 키와 본문으로 다시 보낸다. 자료와 작업은 한 번만 만들어진다
 - 업로드 준비와 파일 전송의 실패는 업로드 실패, 등록 뒤 작업의 실패는 분석 실패다. 분석 실패는 `POST /v1/materials/{materialId}/reprocess`로 다시 시도한다
@@ -213,5 +214,5 @@
 | --- | --- |
 | 파일 저장소 | 제공자가 정해지지 않아 서버의 지정 폴더에 보관하고 서버가 서명한 주소로 주고받는다. 저장 위치는 환경변수로 바꾼다 |
 | 요약 모델 | `MATERIAL_SUMMARY_AI_ENABLED`, `MATERIAL_SUMMARY_AI_MODEL`, `OPENAI_API_KEY`를 구성한다. 요약 요청이 완료되기 전에는 `summary`가 null이다 |
-| PDF 크기 제한 | 20MB는 검증용 기본값이다. 환경변수로 바꾸고 기능 지원 정보로 알린다 |
-| 파일 검사 | 크기, 체크섬, PDF 형식만 검사한다. 악성 파일 검사와 파서 격리 실행은 운영 구성을 정할 때 추가한다 |
+| 자료 파일 크기 제한 | 20MB는 검증용 기본값이다. 환경변수로 바꾸고 기능 지원 정보로 알린다 |
+| 파일 검사 | 크기, 체크섬과 실제 형식을 확인한다. 악성 파일 검사와 파서 격리 실행은 운영 구성을 정할 때 추가한다 |

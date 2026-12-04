@@ -35,8 +35,9 @@ dependencies {
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 	testImplementation 'com.networknt:json-schema-validator:3.0.9'
-	// 파일 출력 실험용. 내보내기 기능을 만들 때 운영 의존성으로 옮길지 정한다
-	testImplementation 'org.apache.poi:poi-ooxml:6.0.0'
+	// Office 문서의 본문과 원본 형식 확인
+	implementation 'org.apache.poi:poi-ooxml:6.0.0'
+	implementation 'org.apache.poi:poi-scratchpad:6.0.0'
 }
 
 tasks.named('test') {

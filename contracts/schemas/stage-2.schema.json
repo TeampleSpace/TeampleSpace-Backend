@@ -510,7 +510,7 @@
       "additionalProperties": false,
       "required": ["kind", "fileName", "mimeType", "sizeBytes", "checksumSha256"],
       "properties": {
-        "kind": { "description": "기능 지원 정보의 uploadTypes에 있는 값", "const": "material_pdf" },
+        "kind": { "description": "기능 지원 정보의 uploadTypes에 있는 값", "enum": ["material_pdf", "material_file"] },
         "fileName": { "type": "string", "minLength": 1, "maxLength": 255 },
         "mimeType": { "type": "string", "minLength": 1, "maxLength": 127 },
         "sizeBytes": { "type": "integer", "minimum": 1 },
@@ -638,7 +638,8 @@
                 "mimeType": { "type": "string" },
                 "fileName": { "type": "string" },
                 "sizeBytes": { "type": "integer", "minimum": 1 },
-                "pageCount": { "type": "integer", "minimum": 1 }
+                "pageCount": { "$ref": "#/$defs/PageCount" },
+                "text": { "type": ["string", "null"] }
               }
             }
           ]
