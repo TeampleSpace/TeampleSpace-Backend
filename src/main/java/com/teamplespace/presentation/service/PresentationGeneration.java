@@ -60,10 +60,11 @@ public class PresentationGeneration implements JobHandler {
 	private static final Logger log = LoggerFactory.getLogger(PresentationGeneration.class);
 	static final String TYPE = "presentation_generation";
 	private static final int SCHEMA_VERSION = 1;
-	private static final String PROMPT_VERSION = "presentation-v7";
+	private static final String PROMPT_VERSION = "presentation-v8";
+	private static final String PREVIOUS_PROMPT = "presentation-v7";
 	private static final Set<String> REQUEST_FIELDS = Set.of("outlineVersion", "designVersion", "sourceIds");
 	private static final Set<String> CLOSING_FIELDS = Set.of("layout", "title", "message", "figure", "points");
-	private static final Set<String> SLIDE_FIELDS = Set.of("item", "sourceNumbers", "layout", "title", "message", "figure", "points");
+	private static final Set<String> SLIDE_FIELDS = Set.of("item", "sourceNumbers", "stackTrace", "layout", "title", "message", "figure", "points");
 	private static final Pattern COLOR = Pattern.compile("#[0-9A-Fa-f]{6}");
 	private static final Pattern LEADING_MARK = Pattern.compile("^[-*]\\s+");
 	private static final String FONT = "Pretendard";
@@ -213,15 +214,28 @@ public class PresentationGeneration implements JobHandler {
 			source.write(sources.addObject(), index + 1);
 		}
 
-		JsonNode generated = provider.generate(input.model(), json.writeValueAsString(prompt));
+		JsonNode generated = provider.generate(input.model(), json.writeValueAsString(prompt), PROMPT_VERSION.equals(input.promptVersion()));
 		Deck deck = parseResult(generated, itemCount);
-		List<String> sourceLines = new ArrayList<>();
+		List<SlideLayouts.SlideSource> slideSources = new ArrayList<>();
 		for (int index = 0; index < deck.slides().size(); index++) {
 			OutlineService.Item item = outline.items().get(deck.items().get(index) - 1);
-			sourceLines.add(citations(generated.path("slides").get(index).path("sourceNumbers"), item, evidence));
+			JsonNode result = generated.path("slides").get(index);
+			JsonNode used = result.path("sourceNumbers");
+			String line = citations(used, item, evidence);
+			List<StackTrace.Step> steps = List.of();
+			if (used.size() == 1) {
+				Evidence source = evidence.get(used.get(0).asInt() - 1);
+				Section section = deck.slides().get(index);
+				JsonNode trace = result.path("stackTrace");
+				steps = StackTrace.resolve(section, trace, source.text());
+				if (steps.isEmpty() && !source.note().isBlank()) {
+					steps = StackTrace.resolve(section, trace, source.note());
+				}
+			}
+			slideSources.add(new SlideLayouts.SlideSource(line, steps));
 		}
 		try {
-			List<Slide> slides = SlideLayouts.buildSlides(json, deck, theme(design, deck.style(), template), sourceLines);
+			List<Slide> slides = SlideLayouts.buildSlides(json, deck, theme(design, deck.style(), template), slideSources);
 			slides.forEach(slide -> slide.elements()
 				.forEach(element -> ElementRules.check(element.type(), element.content(), element.style(), null)));
 			return slides;
@@ -278,7 +292,7 @@ public class PresentationGeneration implements JobHandler {
 
 	private Input input(JobQueue.Job job) {
 		JsonNode raw = job.input().path("input");
-		if (!PROMPT_VERSION.equals(raw.path("promptVersion").asString("")) || raw.path("snapshot").path("schemaVersion").asInt(0) != SCHEMA_VERSION) {
+		if (!Set.of(PROMPT_VERSION, PREVIOUS_PROMPT).contains(raw.path("promptVersion").asString("")) || raw.path("snapshot").path("schemaVersion").asInt(0) != SCHEMA_VERSION) {
 			throw stale();
 		}
 		return json.treeToValue(raw, Input.class);
