@@ -10,6 +10,7 @@ import com.teamplespace.platform.ai.OpenAiResponsesClient;
 import com.teamplespace.processing.service.JobFailure;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 // 발표 문서의 글과 추천 배치만 받는다. 좌표와 색은 서버가 디자인 설정으로 정한다
 @Component
@@ -53,6 +54,13 @@ public class OpenAiPresentationClient {
 			슬라이드마다 실제 사용한 자료 번호를 sourceNumbers에 넣으세요. 팀의 구성 설명만 썼으면 빈 배열입니다. 자료에 없는 수치나 사실을 지어내지 마세요.
 			민감한 계정 정보나 원문 전체를 결과에 복사하지 마세요.
 			""";
+	private static final String TRACE_RULES = """
+			빈 스택에서 시작해 실제 값을 넣고 꺼낸 실습을 설명할 때는 일반 단계 카드 대신 stackTrace를 작성하세요. 다른 언어와 표현도 자료가 확인한 연산으로 해석하세요.
+			이 장은 layout을 process로 고르고 출처 하나를 연결하세요. 초기 상태가 비었다는 원문을 initialQuote로 그대로 인용하고 point와 같은 순서로 operations를 작성하세요.
+			각 연산의 quote는 같은 자료에서 실제 동작과 값을 확인할 수 있는 연속 원문입니다. 순서대로 골라 중간 변경을 생략하거나 문구를 고치지 마세요.
+			push의 values에는 넣은 순서대로 실제 원소 값을 문자열로 넣고 pop이나 peek에는 반환한 값 하나를 넣으세요. 빈 상태에서 반환값이 없었다면 빈 배열입니다.
+			각 head는 "push A, B", "pop B", "peek A"처럼 동작과 실제 값을 쓰고 body에 결과를 풀어 주세요. 일반 절차나 단순 비교, 초기 상태나 순서가 불분명한 사례에서는 stackTrace를 null로 두세요.
+			""";
 	private static final String SCHEMA = """
 			{
 			  "type":"object",
@@ -69,10 +77,11 @@ public class OpenAiPresentationClient {
 			    "slide":{
 			      "type":"object",
 			      "additionalProperties":false,
-			      "required":["item","sourceNumbers","layout","title","message","figure","points"],
+			      "required":["item","sourceNumbers","stackTrace","layout","title","message","figure","points"],
 			      "properties":{
 			        "item":{"type":"integer"},
 			        "sourceNumbers":{"type":"array","items":{"type":"integer"}},
+			        "stackTrace":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/trace"}]},
 			        "layout":{"type":"string","enum":["cards","list","process","compare","statement","chart","array","stack","chain"]},
 			        "title":{"type":"string"},
 			        "message":{"type":"string"},
@@ -91,6 +100,13 @@ public class OpenAiPresentationClient {
 			        "figure":{"type":"string"},
 			        "points":{"type":"array","items":{"$ref":"#/$defs/point"}}
 			      }
+			    },
+			    "trace":{
+			      "type":"object","additionalProperties":false,"required":["initialQuote","operations"],
+			      "properties":{"initialQuote":{"type":"string"},"operations":{"type":"array","items":{
+			        "type":"object","additionalProperties":false,"required":["operation","values","quote"],
+			        "properties":{"operation":{"type":"string","enum":["push","pop","peek"]},"values":{"type":"array","items":{"type":"string"}},"quote":{"type":"string"}}
+			      }}}
 			    },
 			    "point":{
 			      "type":"object",
@@ -134,11 +150,20 @@ public class OpenAiPresentationClient {
 		return model;
 	}
 
-	public JsonNode generate(String pinnedModel, String input) {
+	public JsonNode generate(String pinnedModel, String input, boolean withTrace) {
 		if (!enabled) {
 			throw unavailable(false);
 		}
-		var request = responses.structuredRequest(pinnedModel, RULES, input, OUTPUT_TOKENS, "presentation_slides", SCHEMA);
+		var request = responses.structuredRequest(pinnedModel, withTrace ? RULES + TRACE_RULES : RULES, input, OUTPUT_TOKENS, "presentation_slides", SCHEMA);
+		if (!withTrace) {
+			ObjectNode definitions = (ObjectNode) request.at("/text/format/schema/$defs");
+			definitions.remove("trace");
+			ObjectNode slide = (ObjectNode) definitions.get("slide");
+			ObjectNode properties = (ObjectNode) slide.get("properties");
+			properties.remove("stackTrace");
+			var required = slide.putArray("required");
+			properties.propertyNames().forEach(required::add);
+		}
 		try {
 			return responses.generate(endpoint, apiKey, request, RESPONSE_TIMEOUT);
 		}

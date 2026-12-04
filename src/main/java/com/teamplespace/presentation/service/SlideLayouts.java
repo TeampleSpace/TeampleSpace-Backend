@@ -46,6 +46,9 @@ final class SlideLayouts {
 	record Element(String type, int x, int y, int width, int height, ObjectNode content, ObjectNode style) {
 	}
 
+	record SlideSource(String line, List<StackTrace.Step> steps) {
+	}
+
 	record Slide(String layout, List<Element> elements) {
 	}
 
@@ -193,10 +196,10 @@ final class SlideLayouts {
 
 	// sources는 구성 항목마다 출처 문구이고 없으면 null이다
 	static List<Slide> build(ObjectMapper json, Deck deck, Theme theme, List<String> sources) {
-		return buildSlides(json, deck, theme, deck.items().stream().map(item -> sources.get(item - 1)).toList());
+		return buildSlides(json, deck, theme, deck.items().stream().map(item -> new SlideSource(sources.get(item - 1), List.of())).toList());
 	}
 
-	static List<Slide> buildSlides(ObjectMapper json, Deck deck, Theme theme, List<String> sourceLines) {
+	static List<Slide> buildSlides(ObjectMapper json, Deck deck, Theme theme, List<SlideSource> sources) {
 		Design design = switch (theme.style()) {
 			case "editorial" -> new Editorial();
 			case "pop" -> new Pop();
@@ -232,7 +235,7 @@ final class SlideLayouts {
 		String previous = null;
 		for (int index = 0; index < deck.slides().size(); index++) {
 			int item = deck.items().get(index);
-			Slide slide = design.content(deck.slides().get(index), item, sourceLines.get(index), slides.size() + 1,
+			Slide slide = design.content(deck.slides().get(index), item, sources.get(index), slides.size() + 1,
 					previous);
 			previous = slide.layout();
 			slides.add(slide);
@@ -366,7 +369,17 @@ final class SlideLayouts {
 
 		abstract void footer(String source, int page);
 
-		Slide content(Section s, int no, String source, int page, String previous) {
+		Slide content(Section s, int no, SlideSource source, int page, String previous) {
+			if (!source.steps().isEmpty()) {
+				begin();
+				if (stackStates(s, source.steps())) {
+					footer(source.line(), page);
+					return finish("stack");
+				}
+			}
+			if ("stack".equals(s.layout()) && StackTrace.operationLabels(s)) {
+				s = new Section("process", s.title(), s.message(), s.figure(), s.points());
+			}
 			for (String layout : candidates(s, previous)) {
 				begin();
 				boolean fits = switch (layout) {
@@ -385,13 +398,13 @@ final class SlideLayouts {
 					default -> list(s, no);
 				};
 				if (fits) {
-					footer(source, page);
+					footer(source.line(), page);
 					return finish(layout);
 				}
 			}
 			begin();
 			plainList(s, no);
-			footer(source, page);
+			footer(source.line(), page);
 			return finish("list");
 		}
 
@@ -436,6 +449,50 @@ final class SlideLayouts {
 				}
 			}
 			return new Fit(14, lines(text, width, 14, false, false));
+		}
+
+		private boolean stackStates(Section section, List<StackTrace.Step> steps) {
+			int top = evidenceHeader(section);
+			int gap = 20;
+			int column = (1152 - gap * (steps.size() - 1)) / steps.size();
+			int depth = steps.stream().mapToInt(step -> step.bottomToTop().size()).max().orElse(1);
+			int headingHeight = 0;
+			int detailHeight = 0;
+			for (Point point : section.points()) {
+				headingHeight = Math.max(headingHeight, fit(point.head(), column, 23, 16, 2, 700, false).height(1.3));
+				detailHeight = Math.max(detailHeight, rowBody(point.body(), column, 150).height(1.4));
+			}
+			int blockTop = top + headingHeight + 22;
+			int baseline = BOTTOM - detailHeight - 22;
+			int cell = Math.min(54, (baseline - blockTop) / Math.max(1, depth));
+			if (cell < 32) {
+				return false;
+			}
+			for (int i = 0; i < steps.size(); i++) {
+				int x = 64 + i * (column + gap);
+				Point point = section.points().get(i);
+				tx(x, top, column, point.head(), 23, 16, 2, 700, t.ink(), "center", 1.3);
+				List<String> values = steps.get(i).bottomToTop();
+				if (values.isEmpty()) {
+					tx(x, baseline - 28, column, "빈 스택", 18, 16, 1, 600, t.body(), "center", 1.3);
+				}
+				for (int j = 0; j < values.size(); j++) {
+					int y = baseline - (j + 1) * cell;
+					boolean isTop = j == values.size() - 1;
+					box(x + 10, y, column - 20, cell, isTop ? t.accent() : t.surface(), 0, t.accent(), 2);
+					String color = isTop ? t.onAccent() : t.ink();
+					int labelWidth = isTop ? 56 : 0;
+					if (isTop) {
+						tx(x + 16, y + (cell - 18) / 2, labelWidth, "TOP", 15, 13, 1, 700, color, "left", 1.2);
+					}
+					tx(x + 16 + labelWidth, y + (cell - 23) / 2, column - 32 - labelWidth,
+							values.get(j), 19, 14, 1, 700, color, "center", 1.2);
+				}
+				rect(x + 6, baseline, column - 12, 3, t.accent());
+				Fit body = rowBody(point.body(), column, 150);
+				put(x, baseline + 17, column, point.body(), body, 400, t.body(), "left", 1.4, false);
+			}
+			return true;
 		}
 
 		private boolean diagram(Section s) {
