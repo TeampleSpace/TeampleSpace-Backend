@@ -338,7 +338,8 @@ public class MaterialService {
 				file.put("mimeType", rs.getString("mime_type"));
 				file.put("fileName", rs.getString("original_name"));
 				file.put("sizeBytes", rs.getLong("size_bytes"));
-				file.put("pageCount", rs.getInt("page_count"));
+				file.put("pageCount", rs.getObject("page_count"));
+				if (!"application/pdf".equals(rs.getString("mime_type"))) file.put("text", rs.getString("extracted_text"));
 			}
 			source.put("file", file);
 			source.put("markdown", row.kind().equals("memo") ? rs.getString("markdown") : null);

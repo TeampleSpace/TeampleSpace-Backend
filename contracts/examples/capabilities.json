@@ -8,7 +8,13 @@
     { "provider": "google", "enabled": false, "reauthEnabled": false }
   ],
   "uploadTypes": [
-    { "kind": "material_pdf", "mimeType": "application/pdf", "maxBytes": 20971520 }
+    { "kind": "material_pdf", "mimeType": "application/pdf", "maxBytes": 20971520 },
+    { "kind": "material_file", "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation", "maxBytes": 20971520 },
+    { "kind": "material_file", "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "maxBytes": 20971520 },
+    { "kind": "material_file", "mimeType": "application/vnd.ms-powerpoint", "maxBytes": 20971520 },
+    { "kind": "material_file", "mimeType": "application/msword", "maxBytes": 20971520 },
+    { "kind": "material_file", "mimeType": "image/png", "maxBytes": 20971520 },
+    { "kind": "material_file", "mimeType": "image/jpeg", "maxBytes": 20971520 }
   ],
   "formats": [],
   "fonts": [],

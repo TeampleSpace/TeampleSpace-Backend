@@ -1,7 +1,6 @@
 package com.teamplespace.materials.service;
 
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -33,7 +32,7 @@ import com.teamplespace.workspace.service.ProjectAccess;
 
 import tools.jackson.databind.ObjectMapper;
 
-// PDF 업로드 준비, 파일 전송, 검사 뒤 자료 등록, 원문 파일 내려 주기
+// 자료 업로드 준비, 파일 전송, 검사 뒤 자료 등록, 원문 파일 내려 주기
 @Service
 public class UploadService {
 
@@ -50,12 +49,6 @@ public class UploadService {
 	private record Upload(UUID id, UUID userId, String name, String mime, long size, byte[] checksum, String stagingKey,
 			String state, LocalDateTime expiresAt) {
 	}
-
-	public static final String PDF_KIND = "material_pdf";
-
-	public static final String PDF_MIME = "application/pdf";
-
-	private static final byte[] PDF_SIGNATURE = "%PDF-".getBytes(StandardCharsets.US_ASCII);
 
 	private final JdbcClient jdbc;
 
@@ -97,7 +90,7 @@ public class UploadService {
 	@Transactional
 	public Map<String, Object> prepare(UUID actor, UUID projectId, UploadRequest input) {
 		access.requireMember(projectId, actor);
-		if (!PDF_KIND.equals(input.kind())) {
+		if (!"material_pdf".equals(input.kind()) && !"material_file".equals(input.kind())) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "kind", "NOT_ALLOWED", "올릴 수 없는 종류예요.");
 		}
 		String name = input.fileName() == null ? "" : input.fileName().replace('\\', '/');
@@ -105,8 +98,9 @@ public class UploadService {
 		if (name.isEmpty() || name.length() > MaterialService.TITLE_MAX) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "fileName", "INVALID", "파일 이름을 확인해 주세요.");
 		}
-		if (!PDF_MIME.equals(input.mimeType())) {
-			throw ApiException.field(ErrorCode.UPLOAD_TYPE_NOT_ALLOWED, "file", "TYPE_NOT_ALLOWED", "PDF 파일만 올릴 수 있어요.");
+		MaterialFileType type = MaterialFileType.fromMime(input.mimeType());
+		if (type == null || !type.kind().equals(input.kind()) || !type.acceptsName(name)) {
+			throw ApiException.field(ErrorCode.UPLOAD_TYPE_NOT_ALLOWED, "file", "TYPE_NOT_ALLOWED", "지원하지 않는 파일 형식이에요.");
 		}
 		if (input.sizeBytes() == null || input.sizeBytes() < 1) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "sizeBytes", "INVALID", "빈 파일은 올릴 수 없어요.");
@@ -125,7 +119,7 @@ public class UploadService {
 				                     staging_key, state, expires_at)
 				VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, ?, 'prepared', ?)
 				""")
-			.params(id.toString(), projectId.toString(), actor.toString(), PDF_KIND, name, PDF_MIME, input.sizeBytes(),
+			.params(id.toString(), projectId.toString(), actor.toString(), type.kind(), name, type.mime, input.sizeBytes(),
 					HexFormat.of().parseHex(input.checksumSha256()), "staging/" + id,
 					LocalDateTime.ofInstant(expiresAt, ZoneOffset.UTC))
 			.update();
@@ -133,7 +127,7 @@ public class UploadService {
 		ticket.put("uploadId", id.toString());
 		ticket.put("uploadUrl", "/v1/storage/uploads/" + storage.sign("upload", id, expiresAt));
 		ticket.put("uploadMethod", "PUT");
-		ticket.put("uploadHeaders", Map.of("Content-Type", PDF_MIME));
+		ticket.put("uploadHeaders", Map.of("Content-Type", type.mime));
 		ticket.put("expiresAt", expiresAt);
 		return ticket;
 	}
@@ -179,7 +173,8 @@ public class UploadService {
 				throw new ApiException(ErrorCode.UPLOAD_INCOMPLETE);
 			}
 			UUID fileId = UUID.randomUUID();
-			String finalKey = "files/" + projectId + "/" + fileId + ".pdf";
+			MaterialFileType type = MaterialFileType.fromMime(upload.mime());
+			String finalKey = "files/" + projectId + "/" + fileId + "." + type.extension;
 			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 				@Override
 				public void afterCompletion(int completion) {
@@ -188,7 +183,7 @@ public class UploadService {
 				}
 			});
 			storage.promote(upload.stagingKey(), finalKey);
-			String reason = inspect(upload, finalKey);
+			String reason = inspect(upload, finalKey, type);
 			if (reason != null) {
 				storage.delete(finalKey);
 				jdbc.sql("UPDATE uploads SET state = 'rejected' WHERE id = UUID_TO_BIN(?)")
@@ -202,7 +197,7 @@ public class UploadService {
 					                          verified_at)
 					VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, 'ready', UTC_TIMESTAMP(6))
 					""")
-				.params(fileId.toString(), projectId.toString(), PDF_KIND, finalKey, upload.checksum(), PDF_MIME,
+				.params(fileId.toString(), projectId.toString(), type.kind(), finalKey, upload.checksum(), type.mime,
 						upload.size())
 				.update();
 			jdbc.sql("""
@@ -265,29 +260,24 @@ public class UploadService {
 		}
 	}
 
-	// 실제 크기, 체크섬, PDF 시작 표시를 확인한다. 통과하면 null
-	private String inspect(Upload upload, String finalKey) {
+	// 등록하기 전에 실제 파일 내용과 전송 정보를 대조한다
+	private String inspect(Upload upload, String finalKey, MaterialFileType type) {
 		if (storage.size(finalKey) != upload.size()) {
 			return "SIZE_MISMATCH";
 		}
 		if (!Arrays.equals(storage.sha256(finalKey), upload.checksum())) {
 			return "CHECKSUM_MISMATCH";
 		}
-		// PDF는 앞쪽 1024바이트 안에 시작 표시가 있다
-		byte[] head = storage.head(finalKey, 1024);
-		for (int start = 0; start + PDF_SIGNATURE.length <= head.length; start++) {
-			if (Arrays.equals(head, start, start + PDF_SIGNATURE.length, PDF_SIGNATURE, 0, PDF_SIGNATURE.length)) {
-				return null;
-			}
-		}
-		return "NOT_PDF";
+		if (type.matches(storage.path(finalKey))) return null;
+		return type == MaterialFileType.PDF ? "NOT_PDF" : "TYPE_MISMATCH";
 	}
 
 	private static ApiException rejected(String reason) {
 		String message = switch (reason) {
 			case "SIZE_MISMATCH" -> "전송한 파일의 크기가 처음 선택한 파일과 달라요.";
 			case "CHECKSUM_MISMATCH" -> "전송한 파일이 처음 선택한 파일과 달라요.";
-			default -> "PDF 파일이 아니에요.";
+			case "NOT_PDF" -> "PDF 파일이 아니에요.";
+			default -> "파일 내용이 선택한 형식과 달라요.";
 		};
 		return ApiException.field(ErrorCode.UPLOAD_REJECTED, "file", reason, message);
 	}
@@ -297,7 +287,7 @@ public class UploadService {
 			throw new ApiException(ErrorCode.UPLOAD_ALREADY_USED);
 		}
 		if (upload.state().equals("rejected")) {
-			throw rejected("NOT_PDF");
+			throw rejected("application/pdf".equals(upload.mime()) ? "NOT_PDF" : "TYPE_MISMATCH");
 		}
 		if (upload.state().equals("expired") || !upload.expiresAt().isAfter(LocalDateTime.now(clock))) {
 			throw new ApiException(ErrorCode.UPLOAD_EXPIRED);
