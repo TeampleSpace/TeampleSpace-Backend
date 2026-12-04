@@ -72,6 +72,8 @@
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/Version" }
         },
+        "memoSeq": { "type": "integer", "minimum": 0 },
+        "memoEpoch": { "type": "integer", "minimum": 0 },
         "noteVersion": {
           "description": "자료 팀 메모의 현재 버전. 아직 쓰지 않은 메모는 0이다",
           "type": "integer",
@@ -383,6 +385,7 @@
         "presence.updated",
         "viewers.updated",
         "memo.updated",
+        "memo.reset",
         "memo.awareness"
       ]
     },
@@ -447,6 +450,7 @@
       "additionalProperties": false,
       "required": ["data"],
       "properties": {
+        "epoch": { "type": "integer", "minimum": 0 },
         "data": { "type": "string", "minLength": 1 },
         "initial": { "type": "boolean" }
       }
@@ -463,6 +467,7 @@
       "additionalProperties": false,
       "required": ["updates", "hasMore"],
       "properties": {
+        "epoch": { "type": "integer", "minimum": 0 },
         "updates": {
           "type": "array",
           "items": {
@@ -484,6 +489,7 @@
       "additionalProperties": false,
       "required": ["upTo", "data"],
       "properties": {
+        "epoch": { "type": "integer", "minimum": 0 },
         "upTo": { "type": "integer", "minimum": 1 },
         "data": { "type": "string", "minLength": 1 }
       }
@@ -494,6 +500,7 @@
       "additionalProperties": false,
       "required": ["materialId", "seq", "data"],
       "properties": {
+        "epoch": { "type": "integer", "minimum": 0 },
         "materialId": { "$ref": "#/$defs/Uuid" },
         "seq": { "type": "integer", "minimum": 1 },
         "data": { "type": "string", "minLength": 1 }
@@ -563,6 +570,20 @@
         "targetId": { "$ref": "#/$defs/Uuid" },
         "attempt": { "description": "내부 재시도마다 증가한다", "type": "integer", "minimum": 0 },
         "inputVersions": { "$ref": "#/$defs/CurrentVersions" },
+        "research": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["topic", "operation"],
+          "properties": {
+            "topic": { "type": "string" },
+            "operation": { "enum": ["new", "append", "revise", "organize"] },
+            "materialId": { "$ref": "#/$defs/Uuid" },
+            "materialTitle": { "type": "string" },
+            "materialKind": { "enum": ["memo", "link", "file"] },
+            "appliedMaterialId": { "$ref": "#/$defs/Uuid" },
+            "applicationConflict": { "type": "boolean" }
+          }
+        },
         "resultRef": { "type": ["object", "null"] },
         "error": {
           "anyOf": [

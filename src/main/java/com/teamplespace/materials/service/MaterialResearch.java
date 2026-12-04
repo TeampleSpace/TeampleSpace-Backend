@@ -20,7 +20,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-// 주제를 웹에서 조사해 정리한 글과 출처를 작업 결과로 돌려준다. 자료로 저장은 팀원이 결과를 보고 메모로 한다
+// 조사 결과를 보관하고 기존 자료에 요청한 변경을 함께 반영한다
 @Service
 public class MaterialResearch implements JobHandler {
 
@@ -39,9 +39,11 @@ public class MaterialResearch implements JobHandler {
 	private final IdempotencyStore idempotency;
 	private final AuthService auth;
 	private final OpenAiResearchClient provider;
+	private final ResearchApplications applications;
 
 	public MaterialResearch(ObjectMapper json, ProjectAccess access, JobQueue jobs, IdempotencyStore idempotency,
-			AuthService auth, OpenAiResearchClient provider) {
+			AuthService auth, OpenAiResearchClient provider, ResearchApplications applications) {
+		this.applications = applications;
 		this.json = json;
 		this.access = access;
 		this.jobs = jobs;
@@ -69,6 +71,10 @@ public class MaterialResearch implements JobHandler {
 		auth.rateLimit("research:" + actor, HOURLY_LIMIT, 3600);
 		var snapshot = json.createObjectNode();
 		snapshot.set("input", json.valueToTree(new Input(topic, provider.model(), PROMPT_VERSION)));
+		var target = applications.target(projectId, actor, body);
+		if (target != null) {
+			snapshot.set("target", json.valueToTree(target));
+		}
 		UUID jobId = jobs.register(projectId, actor, TYPE, "project", projectId, snapshot);
 		var response = json.valueToTree(jobs.get(actor, jobId));
 		idempotency.complete(key, true, 202, json.writeValueAsString(response), jobId);
@@ -84,7 +90,8 @@ public class MaterialResearch implements JobHandler {
 	public Object execute(JobQueue.Job job) {
 		Input input = input(job);
 		requireMember(job);
-		return provider.research(input.model(), input.topic());
+		var context = applications.context(job);
+		return provider.research(input.model(), input.topic(), context);
 	}
 
 	@Override
@@ -94,12 +101,13 @@ public class MaterialResearch implements JobHandler {
 		var result = (OpenAiResearchClient.Result) output;
 		var node = json.createObjectNode().put("type", TYPE).put("topic", input.topic()).put("markdown", result.markdown());
 		node.set("sources", json.valueToTree(result.sources()));
+		applications.publish(job, node);
 		return node;
 	}
 
 	@Override
 	public void settle(JobQueue.Job job, String status) {
-		// 조사 결과는 작업에만 남고 다른 대상의 상태를 바꾸지 않는다
+		// 완료 시점에만 대상 자료를 변경한다
 	}
 
 	private Input input(JobQueue.Job job) {
@@ -120,7 +128,7 @@ public class MaterialResearch implements JobHandler {
 	}
 
 	private static String topic(JsonNode body) {
-		if (body != null && body.isObject() && body.size() == 1 && body.path("topic").isString()) {
+		if (body != null && body.isObject() && body.path("topic").isString()) {
 			String topic = body.path("topic").asString().strip();
 			if (!topic.isEmpty() && topic.codePointCount(0, topic.length()) <= TOPIC_MAX) {
 				return topic;
