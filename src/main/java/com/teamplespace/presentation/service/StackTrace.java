@@ -45,28 +45,36 @@ final class StackTrace {
 		if (spec.isMissingNode() || spec.isNull()) {
 			return legacy(slide, text);
 		}
+		List<Step> observed = legacy(slide, text);
 		String start = normalize(spec.path("initialQuote").asString(""));
 		JsonNode nodes = spec.path("operations");
 		if (start.isEmpty() || start.length() > 360 || !EMPTY.matcher(start).find() || NOT_EMPTY.matcher(start).find()
-				|| !nodes.isArray() || nodes.size() != slide.points().size()) {
-			return List.of();
+				|| !nodes.isArray()) {
+			return observed;
 		}
 		List<Action> actions = new ArrayList<>();
 		for (JsonNode node : nodes) {
+			if (actions.size() == slide.points().size()) {
+				break;
+			}
 			JsonNode operands = node.path("values");
 			if (!operands.isArray() || operands.size() > 5) {
-				return List.of();
+				break;
 			}
 			List<String> values = new ArrayList<>();
 			for (JsonNode value : operands) {
 				if (!value.isString() || !OPERAND.matcher(value.asString()).matches()) {
-					return List.of();
+					break;
 				}
 				values.add(value.asString());
 			}
+			if (values.size() != operands.size()) {
+				break;
+			}
 			actions.add(new Action(node.path("operation").asString(""), values, normalize(node.path("quote").asString(""))));
 		}
-		return replay(slide, text, start, actions);
+		List<Step> quoted = replay(slide, text, start, actions);
+		return quoted.size() >= observed.size() ? quoted : observed;
 	}
 
 	static boolean operationLabels(Section slide) {
@@ -76,7 +84,7 @@ final class StackTrace {
 
 	private static List<Step> replay(Section slide, String text, String initialQuote, List<Action> actions) {
 		int initial = text.indexOf(initialQuote);
-		if (initial < 0 || !actions.getFirst().operation().equals("push")
+		if (actions.isEmpty() || initial < 0 || !actions.getFirst().operation().equals("push")
 				|| NOT_EMPTY.matcher(text.substring(Math.max(0, initial - 8), Math.min(text.length(), initial + initialQuote.length() + 8))).find()) {
 			return List.of();
 		}
@@ -87,22 +95,22 @@ final class StackTrace {
 			Action action = actions.get(i);
 			String quote = action.quote();
 			if (quote.isEmpty() || quote.length() > 360) {
-				return List.of();
+				break;
 			}
 			int position = text.indexOf(quote, i == 0 ? Math.max(0, initial - quote.length() + 1) : cursor);
 			// 인용 사이에 빠진 연산이나 생략 구간이 있으면 상태를 확정하지 않는다
 			if (position < 0 || !continuous(text, i == 0 ? initial : cursor, position)
 					|| !grounded(action, clause(text, position, quote.length())) || !apply(stack, action)) {
-				return List.of();
+				break;
 			}
 			Step step = new Step(action.operation(), List.copyOf(action.values()), List.copyOf(stack));
 			if (!agrees(slide.points().get(i), step) || !observations(quote, step)) {
-				return List.of();
+				break;
 			}
 			steps.add(step);
 			cursor = position + quote.length();
 		}
-		return steps;
+		return steps.size() >= 2 ? List.copyOf(steps) : List.of();
 	}
 
 	private static boolean continuous(String text, int priorEnd, int nextStart) {
@@ -202,10 +210,8 @@ final class StackTrace {
 	private static boolean agrees(Point point, Step step) {
 		String heading = point.head().toLowerCase(Locale.ROOT);
 		Matcher explicit = EXPLICIT_OP.matcher(heading);
-		while (explicit.find()) {
-			if (!explicit.group().equals(step.operation())) {
-				return false;
-			}
+		if (explicit.find() && (!explicit.group().equals(step.operation()) || explicit.find())) {
+			return false;
 		}
 		if (!verb(step.operation()).matcher(heading).find()) {
 			return false;
@@ -263,24 +269,28 @@ final class StackTrace {
 		for (int i = 0; i < slide.points().size(); i++) {
 			Matcher head = LEGACY_HEAD.matcher(slide.points().get(i).head());
 			if (!head.matches()) {
-				return List.of();
+				break;
 			}
 			List<String> values = List.of(head.group(2).split("\\s*,\\s*"));
 			String op = head.group(1).toLowerCase(Locale.ROOT);
 			if (i == 0) {
 				if (!op.equals("push") || !values.equals(initialValues)) {
-					return List.of();
+					break;
 				}
 				actions.add(new Action(op, values, start));
 				continue;
 			}
-			if (values.size() != 1 || !op.equals("pop")) {
-				return List.of();
+			if (values.size() != 1 || op.equals("push")) {
+				break;
 			}
-			Matcher reported = Pattern.compile("(?:^|(?<=[.])\\s+)((?:(?:첫|둘째|두\\s*번째|셋째)\\s*)?pop의 반환값은 "
-					+ Pattern.quote(values.getFirst()) + "(?:이며|이고|이다)[^.]*)(?=[.]|$)", Pattern.CASE_INSENSITIVE).matcher(text);
-			if (!reported.find(cursor) || reported.group(1).matches(".*(?:않|아니|아님).*")) {
-				return List.of();
+			String value = Pattern.quote(values.getFirst());
+			String observed = op.equals("peek")
+					? "peek(?:를 호출하면|하면) (?:남은 )?" + value + "(?:을|를) 확인"
+					: "(?:pop의 반환값은 " + value + "(?:이며|이고|이다)|pop하면 " + value + "(?:을|를) 반환)";
+			Matcher reported = Pattern.compile("(?:^|(?<=[.])\\s+)((?:(?:첫|둘째|두\\s*번째|셋째|다시)\\s*)?"
+					+ observed + "[^.]*)(?=[.]|$)", Pattern.CASE_INSENSITIVE).matcher(text);
+			if (!reported.find(cursor)) {
+				break;
 			}
 			actions.add(new Action(op, values, reported.group(1)));
 			cursor = reported.end();

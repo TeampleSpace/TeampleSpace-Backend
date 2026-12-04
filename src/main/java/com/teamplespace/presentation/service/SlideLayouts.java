@@ -454,7 +454,8 @@ final class SlideLayouts {
 		private boolean stackStates(Section section, List<StackTrace.Step> steps) {
 			int top = evidenceHeader(section);
 			int gap = 20;
-			int column = (1152 - gap * (steps.size() - 1)) / steps.size();
+			int count = section.points().size();
+			int column = (1152 - gap * (count - 1)) / count;
 			int depth = steps.stream().mapToInt(step -> step.bottomToTop().size()).max().orElse(1);
 			int headingHeight = 0;
 			int detailHeight = 0;
@@ -469,10 +470,15 @@ final class SlideLayouts {
 			}
 			int headingY = top + (diagramHeight - depth * cell) / 2;
 			int baseline = headingY + headingHeight + 22 + depth * cell;
-			for (int i = 0; i < steps.size(); i++) {
+			for (int i = 0; i < count; i++) {
 				int x = 64 + i * (column + gap);
 				Point point = section.points().get(i);
 				tx(x, headingY, column, point.head(), 23, 16, 2, 700, t.ink(), "center", 1.3);
+				if (i >= steps.size()) {
+					Fit body = rowBody(point.body(), column, 150);
+					put(x, headingY + headingHeight + 22, column, point.body(), body, 400, t.body(), "left", 1.4, false);
+					continue;
+				}
 				List<String> values = steps.get(i).bottomToTop();
 				if (values.isEmpty()) {
 					tx(x, baseline - 28, column, "빈 스택", 18, 16, 1, 600, t.body(), "center", 1.3);

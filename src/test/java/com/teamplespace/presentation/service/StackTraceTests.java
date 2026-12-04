@@ -2,6 +2,7 @@ package com.teamplespace.presentation.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -69,6 +70,39 @@ class StackTraceTests {
 	}
 
 	@Test
+	void keepsProvenStatesAndTheOriginalExplanationForACompoundLastPoint() {
+		String source = SOURCE + " peek를 호출하면 남은 10을 확인하지만 원소 수는 1 그대로다. 다시 pop하면 10을 반환하고 비어 있는 스택이 된다.";
+		var points = new ArrayList<>(SLIDE.points());
+		points.add(new Point("peek 10", "원소 수는 1로 유지", "1개 유지"));
+		points.add(new Point("pop 10, pop 없음", "10을 반환한 뒤 빈 상태의 pop은 반환값 없이 비어 있음을 알림", "빈 상태"));
+		var section = new Section("process", SLIDE.title(), SLIDE.message(), "", points);
+		var incomplete = spec("빈 정수 스택", "push:10,20,30:빈 정수 스택에 10, 20, 30을 이 순서로 push했다.",
+				"pop:99:pop의 반환값은 99이다.");
+		for (JsonNode spec : List.of(json.nullNode(), json.createObjectNode().path("missing"), incomplete)) {
+			var steps = StackTrace.resolve(section, spec, source);
+			assertThat(steps).extracting(StackTrace.Step::bottomToTop).containsExactly(
+					List.of("10", "20", "30"), List.of("10", "20"), List.of("10"), List.of("10"));
+			var deck = new Deck("스택", "", "data", List.of(section), section);
+			var theme = Theme.of("Pretendard", "Pretendard", SlideLayouts.custom("data", "#005EC8"));
+			var slide = SlideLayouts.buildSlides(json, deck, theme, List.of(new SlideSource("출처: 자료", steps))).get(1);
+			assertThat(slide.layout()).isEqualTo("stack");
+			var text = slide.elements().stream().filter(e -> e.type().equals("text"))
+					.map(e -> e.content().get("text").asString().replaceAll("\\s+", " ")).toList();
+			assertThat(text).contains(points.getLast().head(), points.getLast().body(), "출처: 자료");
+			assertThat(text).doesNotContain("빈 스택");
+			assertThat(text).filteredOn("TOP"::equals).hasSize(4);
+		}
+	}
+
+	@Test
+	void stopsTheDiagramAtTheFirstUnverifiedOperationInAnotherLanguage() {
+		var evidence = spec("empty stack", "push:A,A,B:Add A, A and B in that order.", "pop:B:Remove B.",
+				"peek:Z:Inspect Z.", "pop:A:Remove A.");
+		assertThat(StackTrace.resolve(points("process", "push A, A, B", "pop B", "peek Z", "pop A"), evidence, ENGLISH))
+				.extracting(StackTrace.Step::bottomToTop).containsExactly(List.of("A", "A", "B"), List.of("A", "A"));
+	}
+
+	@Test
 	void calculatesDuplicateValuesAndPeekFromQuotedOperationsInAnotherLanguage() {
 		var parsed = spec("empty stack", "push:A,A,B:Add A, A and B in that order.", "pop:B:Remove B.", "peek:A:Inspect A.",
 				"pop:A:Remove A.", "pop:A:Remove A.");
@@ -122,6 +156,6 @@ class StackTraceTests {
 		assertThat(StackTrace.resolve(SLIDE, missing, SOURCE.replace("빈 정수 스택", "기존 정수 스택"))).isEmpty();
 		assertThat(StackTrace.resolve(SLIDE, missing, SOURCE.replace("반환값은 30", "반환값은 31"))).isEmpty();
 		assertThat(StackTrace.resolve(SLIDE, missing, SOURCE.replace("top은 20", "top은 99"))).isEmpty();
-		assertThat(StackTrace.resolve(SLIDE, json.createObjectNode(), SOURCE)).isEmpty();
+		assertThat(StackTrace.resolve(SLIDE, json.createObjectNode(), SOURCE)).hasSize(3);
 	}
 }
