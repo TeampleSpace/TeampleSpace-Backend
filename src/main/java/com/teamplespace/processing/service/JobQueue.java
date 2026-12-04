@@ -573,11 +573,32 @@ public class JobQueue {
 			job.put("targetId", rs.getString("target_id"));
 		}
 		job.put("attempt", rs.getInt("attempt_no"));
-		JsonNode inputVersions = json.readTree(rs.getString("input")).get("inputVersions");
+		JsonNode snapshot = json.readTree(rs.getString("input"));
+		JsonNode inputVersions = snapshot.get("inputVersions");
 		if (inputVersions != null) {
 			job.put("inputVersions", inputVersions);
 		}
-		job.put("resultRef", rs.getString("result_ref") == null ? null : json.readTree(rs.getString("result_ref")));
+		JsonNode result = rs.getString("result_ref") == null ? null : json.readTree(rs.getString("result_ref"));
+		if ("material_research".equals(rs.getString("type"))) {
+			var research = json.createObjectNode().put("topic", snapshot.path("input").path("topic").asString());
+			JsonNode target = snapshot.path("target");
+			research.put("operation", target.path("operation").asString("new"));
+			if (target.isObject()) {
+				research.set("materialId", target.get("materialId"));
+				research.set("materialTitle", target.get("title"));
+				research.set("materialKind", target.get("kind"));
+			}
+			if (result instanceof ObjectNode object) {
+				for (String key : List.of("appliedMaterialId", "applicationConflict")) {
+					if (object.has(key)) {
+						research.set(key, object.get(key));
+						object.remove(key);
+					}
+				}
+			}
+			job.put("research", research);
+		}
+		job.put("resultRef", result);
 		job.put("error", rs.getString("error") == null ? null : json.readTree(rs.getString("error")));
 		job.put("cancelRequestedAt", instant(rs, "cancel_requested_at"));
 		job.put("createdAt", instant(rs, "created_at"));

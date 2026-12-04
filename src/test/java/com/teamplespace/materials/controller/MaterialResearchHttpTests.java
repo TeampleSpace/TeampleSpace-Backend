@@ -138,6 +138,128 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		assertThat(calls.get()).isEqualTo(1);
 	}
 
+	@Test
+	void membersReadQueuedResearchAndApplyItOnlyOnce() throws Exception {
+		Browser owner = signup("자료 반영 소유자");
+		Browser member = signup("자료 반영 팀원");
+		String project = createProject(owner, "자료 반영");
+		join(owner, member, project);
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode job = member.post(path, Map.of("topic", "연결 리스트"), 202);
+		String apply = path + "/" + job.get("id").asString() + "/apply";
+		JsonNode history = owner.get("/projects/" + project + "/jobs?type=material_research").path("items").get(0);
+		assertThat(history.path("research").path("topic").asString()).isEqualTo("연결 리스트");
+		owner.post(apply, Map.of("title", "연결 리스트"), 409);
+		jobs.run(claim(job));
+		JsonNode created = owner.post(apply, Map.of("title", "연결 리스트"), 200).path("material");
+		JsonNode again = member.post(apply, Map.of("title", "다른 이름"), 200).path("material");
+		assertThat(again.path("id")).isEqualTo(created.path("id"));
+		assertThat(owner.get(jobPath(job)).path("research").path("appliedMaterialId")).isEqualTo(created.path("id"));
+		assertThat(owner.get("/projects/" + project + "/materials").path("items")).hasSize(1);
+	}
+
+	@Test
+	void workerProtectsConcurrentEditsAndStartsANewMemoEpoch() throws Exception {
+		Browser owner = signup("기존 자료 소유자");
+		Browser member = signup("기존 자료 팀원");
+		String project = createProject(owner, "기존 자료 반영");
+		join(owner, member, project);
+		String otherProject = createProject(owner, "별도 프로젝트");
+		String path = "/projects/" + project + "/research-jobs";
+		String material = owner.post("/projects/" + project + "/materials/memo",
+				Map.of("title", "스택", "markdown", "기존 본문"), 201).path("material").path("id").asString();
+		var input = Map.of("topic", "스택 연산", "materialId", material, "operation", "append");
+		owner.post("/projects/" + otherProject + "/research-jobs", input, 404);
+		member.post(path, Map.of("topic", "시도", "materialId", material, "operation", "다른 작업"), 422);
+		JsonNode job = member.post(path, input, 202);
+		assertThat(job.path("research").path("materialKind").asString()).isEqualTo("memo");
+		assertThat(job.path("research").has("editable")).isFalse();
+		String changes = "/materials/" + material + "/memo-updates";
+		owner.post(changes, Map.of("data", "AAA="), 201);
+		jobs.run(claim(job));
+		JsonNode context = json.readTree(providerRequest.get().get("input").asString()).get("material");
+		assertThat(context.path("editable").asString()).isEqualTo("기존 본문");
+		assertThat(owner.get(jobPath(job)).path("research").path("applicationConflict").asBoolean()).isTrue();
+		assertThat(owner.get("/materials/" + material + "/source").path("markdown").asString()).isEqualTo("기존 본문");
+		member.post(path, input, 409);
+		var checked = Map.of("topic", "스택 연산", "materialId", material, "operation", "append",
+				"expectedVersion", 1, "expectedMemoSeq", 1, "expectedMemoEpoch", 0);
+		job = member.post(path, checked, 202);
+		jobs.run(claim(job));
+		assertThat(owner.get(jobPath(job)).path("research").path("appliedMaterialId").asString()).isEqualTo(material);
+		String apply = path + "/" + job.get("id").asString() + "/apply";
+		owner.post("/projects/" + otherProject + "/research-jobs/" + job.get("id").asString() + "/apply", Map.of(), 404);
+		JsonNode saved = owner.post(apply, Map.of(), 200).path("material");
+		assertThat(member.post(apply, Map.of(), 200).path("material").path("version")).isEqualTo(saved.path("version"));
+		assertThat(saved.path("memoEpoch").asLong()).isEqualTo(1);
+		owner.request("PATCH", "/materials/" + material, Map.of("expectedVersion", saved.get("version").asLong(),
+				"markdown", "예전 클라이언트의 내용"), 409);
+		JsonNode fresh = owner.get(changes);
+		assertThat(fresh.path("epoch").asLong()).isEqualTo(1);
+		assertThat(fresh.path("updates")).isEmpty();
+		assertThat(owner.post(changes, Map.of("epoch", 0, "data", "AAA="), 409)
+			.path("error").path("currentVersions").path("memoEpoch").asLong()).isEqualTo(1);
+		owner.post(changes, Map.of("data", "AAA="), 409);
+		owner.post(changes + "/compaction", Map.of("epoch", 0, "upTo", 1, "data", "AAA="), 409);
+		owner.post(changes, Map.of("epoch", 1, "initial", true, "data", "AAA="), 201);
+		assertThat(owner.get(changes).path("updates")).hasSize(1);
+		assertThat(owner.get("/materials/" + material + "/source").path("markdown").asString())
+			.startsWith("기존 본문\n\n> AI").contains("https://example.com/survey");
+	}
+
+	@Test
+	void organizingALinkUpdatesItsNoteAndKeepsConcurrentEdits() throws Exception {
+		Browser owner = signup("링크 조사 소유자");
+		Browser member = signup("링크 조사 팀원");
+		String project = createProject(owner, "링크 정리");
+		join(owner, member, project);
+		JsonNode memo = owner.post("/projects/" + project + "/materials/memo",
+				Map.of("title", "탐색 자료", "markdown", ""), 201).get("material");
+		String id = memo.get("id").asString();
+		String revision = memo.path("currentRevision").path("id").asString();
+		// 외부 접속 없이 수집이 끝난 링크의 원문을 구성한다
+		jdbc.sql("UPDATE materials SET kind = 'link', source_url = 'https://example.org' WHERE id = UUID_TO_BIN(?)")
+			.param(id).update();
+		jdbc.sql("UPDATE material_revisions SET markdown = NULL, extracted_text = '링크 원문' WHERE id = UUID_TO_BIN(?)")
+			.param(revision).update();
+		String path = "/projects/" + project + "/research-jobs";
+		String note = "/materials/" + id + "/note";
+		owner.request("PUT", note, Map.of("expectedVersion", 0, "markdown", "팀 메모 초안"), 200);
+		var input = Map.of("topic", "근거 정리", "operation", "organize", "materialId", id);
+		JsonNode job = member.post(path, input, 202);
+		owner.request("PUT", note, Map.of("expectedVersion", 1, "markdown", "팀원이 고친 본문"), 200);
+		jobs.run(claim(job));
+		JsonNode context = json.readTree(providerRequest.get().get("input").asString()).get("material");
+		assertThat(context.get("blocks").get(0).asString()).isEqualTo("팀 메모 초안");
+		assertThat(context.get("source").asString()).isEqualTo("링크 원문");
+		assertThat(owner.get(jobPath(job)).path("research").path("applicationConflict").asBoolean()).isTrue();
+		assertThat(owner.get(note).get("markdown").asString()).isEqualTo("팀원이 고친 본문");
+		job = member.post(path, input, 202);
+		jobs.run(claim(job));
+		member.post(path + "/" + job.get("id").asString() + "/apply", Map.of(), 200);
+		assertThat(owner.get(note).get("markdown").asString()).contains("https://example.com/survey");
+		assertThat(owner.get("/materials/" + id + "/source").path("link").path("text").asString()).isEqualTo("링크 원문");
+	}
+
+	@Test
+	void revisingALongMemoPersistsTheEntireReconstructedDocument() throws Exception {
+		Browser owner = signup("긴 메모 소유자");
+		String project = createProject(owner, "긴 자료 수정");
+		String original = "첫 문장 [7]\n".repeat(1700) + "마지막 사례";
+		String id = owner.post("/projects/" + project + "/materials/memo",
+				Map.of("title", "발표 근거", "markdown", original), 201).path("material").get("id").asString();
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode job = owner.post(path, Map.of("topic", "근거 표시", "operation", "revise", "materialId", id), 202);
+		jobs.run(claim(job));
+		JsonNode updated = owner.get(jobPath(job));
+		assertThat(updated.path("research").path("appliedMaterialId").asString()).isEqualTo(id);
+		JsonNode result = updated.get("resultRef");
+		assertThat(result.path("markdown").asString()).isEqualTo("## 조사한 근거 [1](<https://example.com/survey>)\n\n" + original);
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchResult", result.toString())).isEmpty();
+		assertThat(owner.get("/materials/" + id + "/source").path("markdown").asString()).contains(original);
+		assertThat(providerRequest.get().path("max_output_tokens").asInt()).isEqualTo(12000);
+	}
+
 	private JobQueue.Claim claim(JsonNode job) {
 		jdbc.sql("UPDATE jobs SET priority = 1 WHERE id = UUID_TO_BIN(?)")
 			.param(job.path("id").asString()).update();
@@ -172,6 +294,11 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 				return;
 			}
 			var output = PROVIDER_JSON.createObjectNode().put("markdown", "## 현황\n- 과제 조사에 많이 쓴다 [1] [2]\n- 가이드가 있다 [4] [6]");
+			if (providerRequest.get().path("text").path("format").path("schema").path("properties").has("edits")) {
+				output.remove("markdown");
+				output.putArray("edits").addObject().put("block", 0).put("before", "").put("after", "## 조사한 근거 {{research:1}}\n\n");
+				output.putArray("order");
+			}
 			var sources = output.putArray("sources");
 			sources.addObject().put("title", "대학생 AI 이용 조사").put("url", "https://example.com/survey");
 			sources.addObject().put("title", "만든 주소").put("url", "https://invented.example/page");

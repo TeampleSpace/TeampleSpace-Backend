@@ -24,10 +24,10 @@ import jakarta.servlet.http.HttpServletRequest;
 @RequestMapping("/v1/materials/{materialId}")
 public class MemoController {
 
-	record AppendRequest(String data, Boolean initial) {
+	record AppendRequest(String data, Boolean initial, Long epoch) {
 	}
 
-	record CompactRequest(Long upTo, String data) {
+	record CompactRequest(Long upTo, String data, Long epoch) {
 	}
 
 	record AwarenessRequest(String data) {
@@ -56,16 +56,16 @@ public class MemoController {
 	ResponseEntity<Map<String, Object>> append(@PathVariable UUID materialId, @RequestBody AppendRequest input,
 			HttpServletRequest request) {
 		MemoUpdates.Appended appended = updates.append(actor(request), materialId, input.data(),
-				Boolean.TRUE.equals(input.initial()));
+				Boolean.TRUE.equals(input.initial()), input.epoch());
 		signals.publish(appended.projectId(), "memo.updated",
-				Map.of("materialId", materialId.toString(), "seq", appended.seq(), "data", input.data()));
+				Map.of("materialId", materialId.toString(), "seq", appended.seq(), "epoch", appended.epoch(), "data", input.data()));
 		return ResponseEntity.status(201).body(Map.of("seq", appended.seq()));
 	}
 
 	@PostMapping("/memo-updates/compaction")
 	ResponseEntity<Void> compact(@PathVariable UUID materialId, @RequestBody CompactRequest input,
 			HttpServletRequest request) {
-		updates.compact(actor(request), materialId, input.upTo() == null ? 0 : input.upTo(), input.data());
+		updates.compact(actor(request), materialId, input.upTo() == null ? 0 : input.upTo(), input.data(), input.epoch());
 		return ResponseEntity.noContent().build();
 	}
 
