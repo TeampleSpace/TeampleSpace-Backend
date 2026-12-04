@@ -296,7 +296,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 			var output = PROVIDER_JSON.createObjectNode().put("markdown", "## 현황\n- 과제 조사에 많이 쓴다 [1] [2]\n- 가이드가 있다 [4] [6]");
 			if (providerRequest.get().path("text").path("format").path("schema").path("properties").has("edits")) {
 				output.remove("markdown");
-				output.putArray("edits").addObject().put("block", 0).put("before", "").put("after", "## 조사한 근거 [1]\n\n");
+				output.putArray("edits").addObject().put("block", 0).put("before", "").put("after", "## 조사한 근거 {{research:1}}\n\n");
 				output.putArray("order");
 			}
 			var sources = output.putArray("sources");

@@ -63,13 +63,14 @@ public class OpenAiResearchClient {
 			블록 처음에 소제목을 추가하려면 before를 빈 문자열로 쓰세요. 한 블록의 변경 범위가 겹치면 안 됩니다.
 			revise는 요청에 해당하는 부분을 수정하고 organize는 기존 사실, 근거, 사례를 보존하면서 순서와 소제목을 다듬으세요.
 			블록을 재배치할 때만 order에 모든 번호를 한 번씩 새 순서로 넣고 나머지는 빈 배열로 두세요.
-			새로 조사한 내용에만 [1] 같은 인용을 붙이고 sources에는 실제로 확인한 웹페이지 주소와 제목을 쓰세요.
+			새로 조사한 내용의 출처만 {{research:1}} 같은 번호 표식으로 적으세요. 기존 [1], [7]과 마크다운 링크는 그대로 두세요.
+			sources에는 이번에 실제로 확인한 웹페이지 주소와 제목을 쓰세요.
 			""";
 	static final int MARKDOWN_MAX = 8000;
 	static final int SOURCES_MAX = 10;
 	static final int TITLE_MAX = 200;
 	static final int URL_MAX = 2000;
-	private static final Pattern EDIT_CITATION = Pattern.compile("( ?)\\[(\\d{1,2})\\](?![\\(\\[])");
+	private static final Pattern EDIT_CITATION = Pattern.compile("\\{\\{research:(\\d{1,2})}}");
 	private static final Pattern CITATION = Pattern.compile("( ?)\\[(\\d{1,2})\\]");
 
 	private final ObjectMapper json;
@@ -202,8 +203,8 @@ public class OpenAiResearchClient {
 		Matcher matcher = EDIT_CITATION.matcher(edit);
 		StringBuilder linked = new StringBuilder();
 		while (matcher.find()) {
-			Integer number = numbers.get(Integer.parseInt(matcher.group(2)));
-			String link = number == null ? "" : matcher.group(1) + "[" + number + "](<" + sources.get(number - 1).url() + ">)";
+			Integer number = numbers.get(Integer.parseInt(matcher.group(1)));
+			String link = number == null ? "" : "[" + number + "](<" + sources.get(number - 1).url() + ">)";
 			matcher.appendReplacement(linked, Matcher.quoteReplacement(link));
 			if (linked.length() > 100_000) {
 				throw invalidResult();

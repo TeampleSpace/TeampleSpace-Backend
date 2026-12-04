@@ -48,6 +48,18 @@ class ResearchEditsTests {
 	}
 
 	@Test
+	void copiedCitationsAndLinksInsideEditedTextKeepTheirOriginalMeaning() {
+		String old = "기존 판단 [1] [7] [3](https://example.org/old)";
+		String updated = old.replace("판단", "근거") + " 새 연구 {{research:2}}";
+		ResearchEdits document = new ResearchEdits(old);
+		ObjectNode output = plan();
+		output.withArray("edits").addObject().put("block", 0).put("before", old).put("after", updated);
+		var source = new OpenAiResearchClient.Source("추가 조사", "https://example.org/new");
+		assertThat(document.apply(output, Map.of(2, 1), List.of(source))).isEqualTo(
+				"기존 근거 [1] [7] [3](https://example.org/old) 새 연구 [1](<https://example.org/new>)");
+	}
+
+	@Test
 	void incompleteOrderOrAmbiguousEditsCannotReplaceSource() {
 		ResearchEdits document = new ResearchEdits("이전\n".repeat(500) + "마지막");
 		ObjectNode output = plan();
