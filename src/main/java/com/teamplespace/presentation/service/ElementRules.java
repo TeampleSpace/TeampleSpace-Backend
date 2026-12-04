@@ -51,11 +51,18 @@ final class ElementRules {
 							&& Set.of("rect", "ellipse").contains(content.get("shape").asString()));
 				}
 				if (style != null) {
-					fields(style, SHAPE_STYLE, Set.of("cornerRadius"));
+					fields(style, SHAPE_STYLE, Set.of("cornerRadius", "gradient"));
 					require(style.get("fill").isNull() || color(style.get("fill")));
 					require(style.get("stroke").isNull() || color(style.get("stroke")));
 					require(notNegative(style.get("strokeWidth")));
 					require(!style.has("cornerRadius") || notNegative(style.get("cornerRadius")));
+					if (style.has("gradient")) {
+						JsonNode gradient = style.get("gradient");
+						fields(gradient, Set.of("startColor", "endColor", "angle"), Set.of());
+						require(color(gradient.get("startColor")) && color(gradient.get("endColor")));
+						JsonNode angle = gradient.get("angle");
+						require(notNegative(angle) && angle.decimalValue().compareTo(BigDecimal.valueOf(360)) <= 0);
+					}
 				}
 			}
 			default -> {

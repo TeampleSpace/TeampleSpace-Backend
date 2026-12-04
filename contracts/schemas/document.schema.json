@@ -179,7 +179,17 @@
         "fill": { "anyOf": [{ "$ref": "#/$defs/Color" }, { "type": "null" }] },
         "stroke": { "anyOf": [{ "$ref": "#/$defs/Color" }, { "type": "null" }] },
         "strokeWidth": { "type": "number", "minimum": 0 },
-        "cornerRadius": { "type": "number", "minimum": 0 }
+        "cornerRadius": { "type": "number", "minimum": 0 },
+        "gradient": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["startColor", "endColor", "angle"],
+          "properties": {
+            "startColor": { "$ref": "#/$defs/Color" },
+            "endColor": { "$ref": "#/$defs/Color" },
+            "angle": { "type": "number", "minimum": 0, "maximum": 360 }
+          }
+        }
       }
     },
     "ImageContent": {
