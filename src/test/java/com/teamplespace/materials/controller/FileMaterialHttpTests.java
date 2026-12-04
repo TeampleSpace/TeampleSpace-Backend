@@ -118,7 +118,7 @@ class FileMaterialHttpTests extends HttpIntegrationSupport {
 
 	private int put(Browser browser, JsonNode ticket, byte[] bytes) throws Exception {
 		// 전송에는 발급받은 헤더만 싣는다
-		return browser.raw("PUT", ticket.get("uploadUrl").asString(), bytes, Map.of("Content-Type", "application/pdf"))
+		return browser.raw("PUT", ticket.get("uploadUrl").asString(), bytes, Map.of("Content-Type", ticket.get("uploadHeaders").get("Content-Type").asString()))
 			.statusCode();
 	}
 
@@ -236,6 +236,53 @@ class FileMaterialHttpTests extends HttpIntegrationSupport {
 				""").param(id).query(String.class).list();
 		assertThat(chunks).hasSize(3);
 		assertThat(chunks.get(2)).startsWith("3:Survey page 3");
+	}
+
+	@Test
+	void officeSourcesReturnExtractedTextAndImagesReturnTheOriginal() throws Exception {
+		Browser owner = signup("자료 소유자");
+		String project = createProject(owner, "파일 자료 " + UUID.randomUUID());
+		byte[] docx;
+		try (var word = new org.apache.poi.xwpf.usermodel.XWPFDocument(); var out = new ByteArrayOutputStream()) {
+			word.createParagraph().createRun().setText("자료구조의 노드와 연결");
+			word.write(out);
+			docx = out.toByteArray();
+		}
+		String wordMime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+		JsonNode word = otherFile(owner, project, "연결 구조.docx", wordMime, docx);
+		assertThat(word.get("text").asString()).contains("자료구조의 노드와 연결");
+		assertThat(word.get("pageCount").isNull()).isTrue();
+
+		byte[] pptx;
+		try (var show = new org.apache.poi.xslf.usermodel.XMLSlideShow(); var out = new ByteArrayOutputStream()) {
+			show.createSlide().createTextBox().setText("첫 번째 슬라이드");
+			show.createSlide().createTextBox().setText("연결 리스트 삽입");
+			show.write(out);
+			pptx = out.toByteArray();
+		}
+		JsonNode slides = otherFile(owner, project, "수업.pptx",
+				"application/vnd.openxmlformats-officedocument.presentationml.presentation", pptx);
+		assertThat(slides.get("text").asString()).contains("첫 번째 슬라이드", "연결 리스트 삽입");
+		assertThat(slides.get("pageCount").asInt()).isEqualTo(2);
+
+		var out = new ByteArrayOutputStream();
+		javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+		JsonNode image = otherFile(owner, project, "그림.png", "image/png", out.toByteArray());
+		assertThat(image.get("text").asString()).isEmpty();
+		assertThat(owner.raw("GET", image.get("url").asString(), null, Map.of()).body()).isEqualTo(out.toByteArray());
+	}
+
+	private JsonNode otherFile(Browser owner, String project, String name, String mime, byte[] bytes) throws Exception {
+		var ticket = owner.request("POST", "/projects/" + project + "/uploads", Map.of(
+			"kind", "material_file", "fileName", name, "mimeType", mime, "sizeBytes", bytes.length,
+			"checksumSha256", sha256(bytes)), 201);
+		assertThat(ticket.get("uploadHeaders").get("Content-Type").asString()).isEqualTo(mime);
+		assertThat(put(owner, ticket, bytes)).isEqualTo(204);
+		var result = owner.post("/projects/" + project + "/materials/file", Map.of("uploadId", ticket.get("uploadId").asString()), 201);
+		runJobs();
+		var source = owner.get("/materials/" + result.get("material").get("id").asString() + "/source");
+		assertMatches(S + "MaterialSource", source);
+		return source.get("file");
 	}
 
 	@Test

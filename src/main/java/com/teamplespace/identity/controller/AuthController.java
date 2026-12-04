@@ -11,6 +11,7 @@ import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.identity.service.OAuthService;
 import com.teamplespace.materials.infra.OpenAiMaterialSummaryClient;
 import com.teamplespace.materials.infra.OpenAiResearchClient;
+import com.teamplespace.materials.service.MaterialFileType;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.web.RequestIdFilter;
@@ -49,7 +50,7 @@ public class AuthController {
 	Map<String,Object> capabilities() {
 		Map<String,Object> result=new LinkedHashMap<>();
 		result.put("configVersion","stage-2");result.put("policyRevision",settings.legalDocuments().isEmpty()?"unconfigured":settings.value("terms-version"));
-		result.put("uploadTypes",List.of(Map.of("kind","material_pdf","mimeType","application/pdf","maxBytes",pdfMaxBytes)));result.put("formats",List.of());result.put("fonts",List.of());
+		result.put("uploadTypes",MaterialFileType.capabilities(pdfMaxBytes));result.put("formats",List.of());result.put("fonts",List.of());
 		result.put("featureFlags",Map.of("billing",false,"aiRevision",presentationAi.available(),"restore",false,"accountLinking",false,"regeneration",false,"offlineDrafts",false,"outlineGeneration",outlineAi.available(),"materialSummary",summaryAi.available(),"presentationGeneration",presentationAi.available(),"materialResearch",researchAi.available()));
 		result.put("legalDocuments",settings.legalDocuments());result.put("idempotencyRetentionSeconds",86400);
 		result.put("listLimit",Map.of("default",30,"max",100));
