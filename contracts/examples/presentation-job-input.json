@@ -39,10 +39,11 @@
         "materialId": "10000000-0000-4000-8000-000000000003",
         "revisionId": "10000000-0000-4000-8000-000000000004",
         "sourceVersion": 1,
+        "noteVersion": 0,
         "materialVersion": 2
       }
     ]
   },
   "model": "configured-model",
-  "promptVersion": "presentation-v6"
+  "promptVersion": "presentation-v7"
 }

@@ -20,6 +20,9 @@ import com.teamplespace.collaboration.service.ProjectEvents;
 import com.teamplespace.composition.service.DesignService;
 import com.teamplespace.composition.service.OutlineInput;
 import com.teamplespace.composition.service.OutlineService;
+import com.teamplespace.materials.service.GenerationEvidence;
+import com.teamplespace.materials.service.GenerationEvidence.Evidence;
+import com.teamplespace.materials.service.GenerationEvidence.Source;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.idempotency.IdempotencyStore;
@@ -46,9 +49,6 @@ public class PresentationGeneration implements JobHandler {
 	public record Registration(int status, JsonNode body) {
 	}
 
-	record Source(UUID materialId, long materialVersion, UUID revisionId, long sourceVersion) {
-	}
-
 	// contracts의 PresentationGenerationSnapshot
 	record Snapshot(int schemaVersion, OutlineService.Outline outline, DesignService.Settings designSettings,
 			List<Source> sources) {
@@ -57,16 +57,13 @@ public class PresentationGeneration implements JobHandler {
 	record Input(Snapshot snapshot, String model, String promptVersion) {
 	}
 
-	private record Evidence(Source reference, String title, String text) {
-	}
-
 	private static final Logger log = LoggerFactory.getLogger(PresentationGeneration.class);
 	static final String TYPE = "presentation_generation";
 	private static final int SCHEMA_VERSION = 1;
-	private static final String PROMPT_VERSION = "presentation-v6";
+	private static final String PROMPT_VERSION = "presentation-v7";
 	private static final Set<String> REQUEST_FIELDS = Set.of("outlineVersion", "designVersion", "sourceIds");
 	private static final Set<String> CLOSING_FIELDS = Set.of("layout", "title", "message", "figure", "points");
-	private static final Set<String> SLIDE_FIELDS = Set.of("item", "layout", "title", "message", "figure", "points");
+	private static final Set<String> SLIDE_FIELDS = Set.of("item", "sourceNumbers", "layout", "title", "message", "figure", "points");
 	private static final Pattern COLOR = Pattern.compile("#[0-9A-Fa-f]{6}");
 	private static final Pattern LEADING_MARK = Pattern.compile("^[-*]\\s+");
 	private static final String FONT = "Pretendard";
@@ -76,6 +73,7 @@ public class PresentationGeneration implements JobHandler {
 	// 본문 슬라이드 수 상한. 구성 항목이 더 많으면 항목 수까지 받는다
 	public static final int CONTENT_SLIDES_MAX = 30;
 
+	private final GenerationEvidence evidenceStore;
 	private final JdbcClient jdbc;
 	private final ObjectMapper json;
 	private final ProjectAccess access;
@@ -86,9 +84,10 @@ public class PresentationGeneration implements JobHandler {
 	private final IdempotencyStore idempotency;
 	private final OpenAiPresentationClient provider;
 
-	public PresentationGeneration(JdbcClient jdbc, ObjectMapper json, ProjectAccess access, OutlineService outlines,
+	public PresentationGeneration(GenerationEvidence evidenceStore, JdbcClient jdbc, ObjectMapper json, ProjectAccess access, OutlineService outlines,
 			DesignService designs, JobQueue jobs, ProjectEvents events, IdempotencyStore idempotency,
 			OpenAiPresentationClient provider) {
+		this.evidenceStore = evidenceStore;
 		this.jdbc = jdbc;
 		this.json = json;
 		this.access = access;
@@ -139,7 +138,7 @@ public class PresentationGeneration implements JobHandler {
 		if (ids.isEmpty()) {
 			throw invalid("sourceIds", "발표에 사용할 자료를 하나 이상 선택해 주세요.");
 		}
-		List<Source> sources = readEvidence(projectId, ids, false).stream().map(Evidence::reference).toList();
+		List<Source> sources = evidenceStore.read(projectId, ids, false).stream().map(Evidence::reference).toList();
 		if (sources.size() != ids.size()) {
 			throw invalid("sourceIds", "같은 프로젝트에서 이용할 수 있는 자료를 선택해 주세요.");
 		}
@@ -190,32 +189,39 @@ public class PresentationGeneration implements JobHandler {
 		}
 
 		var prompt = json.createObjectNode();
-		JsonNode custom = input.snapshot().designSettings().custom();
+		DesignService.Settings design = input.snapshot().designSettings();
+		JsonNode template = "template".equals(design.mode()) ? template(design.templateId()) : null;
+		if (template != null) {
+			prompt.set("designReference", template.path("preview"));
+		}
+		JsonNode custom = design.custom();
 		prompt.put("guidelines", custom == null ? "" : custom.path("guidelines").asString(""));
 		int itemCount = outline.items().size();
 		prompt.put("maxSlides", Math.max(itemCount, CONTENT_SLIDES_MAX));
 		var items = prompt.putArray("items");
-		List<String> sourceLines = new ArrayList<>();
 		for (OutlineService.Item item : outline.items()) {
 			var entry = items.addObject().put("title", item.title()).put("summary", item.summary() == null ? "" : item.summary());
 			var linked = entry.putArray("sourceNumbers");
-			List<String> titles = new ArrayList<>();
 			for (OutlineService.SourceRef ref : item.sourceRefs()) {
 				int number = numbers.get(ref.materialId());
 				linked.add(number);
-				titles.add(evidence.get(number - 1).title());
 			}
-			sourceLines.add(sourceLine(titles));
 		}
 		var sources = prompt.putArray("sources");
 		for (int index = 0; index < evidence.size(); index++) {
 			Evidence source = evidence.get(index);
-			sources.addObject().put("number", index + 1).put("title", source.title()).put("text", source.text());
+			source.write(sources.addObject(), index + 1);
 		}
 
-		Deck deck = parseResult(provider.generate(input.model(), json.writeValueAsString(prompt)), itemCount);
+		JsonNode generated = provider.generate(input.model(), json.writeValueAsString(prompt));
+		Deck deck = parseResult(generated, itemCount);
+		List<String> sourceLines = new ArrayList<>();
+		for (int index = 0; index < deck.slides().size(); index++) {
+			OutlineService.Item item = outline.items().get(deck.items().get(index) - 1);
+			sourceLines.add(citations(generated.path("slides").get(index).path("sourceNumbers"), item, evidence));
+		}
 		try {
-			List<Slide> slides = SlideLayouts.build(json, deck, theme(input.snapshot().designSettings(), deck.style()), sourceLines);
+			List<Slide> slides = SlideLayouts.buildSlides(json, deck, theme(design, deck.style(), template), sourceLines);
 			slides.forEach(slide -> slide.elements()
 				.forEach(element -> ElementRules.check(element.type(), element.content(), element.style(), null)));
 			return slides;
@@ -271,11 +277,11 @@ public class PresentationGeneration implements JobHandler {
 	}
 
 	private Input input(JobQueue.Job job) {
-		Input result = json.treeToValue(job.input().get("input"), Input.class);
-		if (result.snapshot().schemaVersion() != SCHEMA_VERSION || !PROMPT_VERSION.equals(result.promptVersion())) {
+		JsonNode raw = job.input().path("input");
+		if (!PROMPT_VERSION.equals(raw.path("promptVersion").asString("")) || raw.path("snapshot").path("schemaVersion").asInt(0) != SCHEMA_VERSION) {
 			throw stale();
 		}
-		return result;
+		return json.treeToValue(raw, Input.class);
 	}
 
 	// 요청 뒤에 권한이나 입력이 바뀌었으면 만들지 않는다
@@ -295,7 +301,7 @@ public class PresentationGeneration implements JobHandler {
 			throw stale();
 		}
 		List<UUID> ids = snapshot.sources().stream().map(Source::materialId).toList();
-		List<Evidence> evidence = readEvidence(job.projectId(), ids, withText);
+		List<Evidence> evidence = evidenceStore.read(job.projectId(), ids, withText);
 		if (!evidence.stream().map(Evidence::reference).toList().equals(snapshot.sources())) {
 			throw stale();
 		}
@@ -307,33 +313,21 @@ public class PresentationGeneration implements JobHandler {
 			.param(projectId.toString()).query(Integer.class).single() > 0;
 	}
 
-	private List<Evidence> readEvidence(UUID projectId, List<UUID> ids, boolean withText) {
+	private JsonNode template(UUID id) {
 		return jdbc.sql("""
-				SELECT BIN_TO_UUID(m.id) AS material_id, m.version AS material_version,
-				       BIN_TO_UUID(r.id) AS revision_id, r.revision_no, m.title,
-				       CASE WHEN :withText THEN LEFT(COALESCE(r.markdown, r.extracted_text, ''), 2000) ELSE '' END AS body
-				FROM JSON_TABLE(:ids, '$[*]' COLUMNS (
-				     position FOR ORDINALITY, material_id VARCHAR(36) PATH '$')) selected
-				JOIN materials m ON m.id = UUID_TO_BIN(selected.material_id)
-				JOIN material_revisions r ON r.id = m.current_revision_id AND r.project_id = m.project_id AND r.material_id = m.id
-				WHERE m.project_id = UUID_TO_BIN(:project) AND m.state = 'ready' AND m.deleted_at IS NULL
-				ORDER BY selected.position
-				""").param("ids", json.writeValueAsString(ids)).param("project", projectId.toString())
-			.param("withText", withText).query((rs, unused) -> new Evidence(
-				new Source(UUID.fromString(rs.getString("material_id")), rs.getLong("material_version"),
-					UUID.fromString(rs.getString("revision_id")), rs.getLong("revision_no")),
-				rs.getString("title"), rs.getString("body"))).list();
+				SELECT JSON_OBJECT('key', template_key, 'preview', preview, 'fonts', fonts)
+				FROM templates WHERE id = UUID_TO_BIN(?)
+				""").param(id.toString()).query(String.class).optional()
+			.map(json::readTree).orElse(json.createObjectNode());
 	}
 
-	// 템플릿은 정해 둔 디자인 계열과 색을, 직접 입력은 제공자가 고른 계열에 대표색과 글꼴을 쓴다
-	private Theme theme(DesignService.Settings design, String style) {
-		if ("template".equals(design.mode())) {
-			JsonNode template = jdbc.sql("""
-					SELECT JSON_OBJECT('key', template_key, 'preview', preview, 'fonts', fonts)
-					FROM templates WHERE id = UUID_TO_BIN(?)
-					""").param(design.templateId().toString()).query(String.class).optional()
-				.map(json::readTree).orElse(json.createObjectNode());
-			return templateTheme(template);
+	private Theme theme(DesignService.Settings design, String style, JsonNode template) {
+		if (template != null) {
+			Theme guide = templateTheme(template);
+			SlideLayouts.Look layout = SlideLayouts.custom(style, guide.accent());
+			SlideLayouts.Look look = new SlideLayouts.Look(layout.style(), layout.background(), layout.ink(),
+					guide.accent(), guide.accent2());
+			return Theme.of(guide.font(), display(guide.font(), style), look);
 		}
 		// 프로젝트 글꼴은 화면이 글꼴 파일을 불러와 등록하는 이름으로 적는다
 		JsonNode custom = design.custom();
@@ -362,6 +356,27 @@ public class PresentationGeneration implements JobHandler {
 	private static String color(JsonNode node, String fallback) {
 		String value = node.asString("");
 		return COLOR.matcher(value).matches() ? value.toUpperCase() : fallback;
+	}
+
+	private static String citations(JsonNode used, OutlineService.Item item, List<Evidence> evidence) {
+		if (!used.isArray() || used.size() > evidence.size()) {
+			throw rejected("sourceNumbers", "invalid selection");
+		}
+		List<Integer> seen = new ArrayList<>();
+		List<String> titles = new ArrayList<>();
+		for (JsonNode number : used) {
+			if (!number.isInt() || number.asInt() < 1 || number.asInt() > evidence.size() || seen.contains(number.asInt())) {
+				throw rejected("sourceNumbers", "invalid reference");
+			}
+			Evidence source = evidence.get(number.asInt() - 1);
+			if (!item.sourceRefs().isEmpty() && item.sourceRefs().stream()
+					.noneMatch(ref -> ref.materialId().equals(source.reference().materialId()))) {
+				throw rejected("sourceNumbers", "source outside outline item");
+			}
+			seen.add(number.asInt());
+			titles.add(source.title());
+		}
+		return sourceLine(titles);
 	}
 
 	private static String sourceLine(List<String> titles) {

@@ -60,7 +60,7 @@ final class SlideLayouts {
 	static final int FIGURE_MAX = 12;
 	static final int POINTS_MAX = 5;
 
-	static final List<String> LAYOUTS = List.of("cards", "list", "process", "compare", "statement", "chart");
+	static final List<String> LAYOUTS = List.of("cards", "list", "process", "compare", "statement", "chart", "array", "chain", "stack");
 	// 그래프 장을 그리는 스튜디오 계열
 	static final Set<String> CHART_STYLES = Set.of("burgundy", "signal", "campus", "fieldnotes");
 	static final List<String> STYLES = List.of("focus", "editorial", "pop", "data", "natural", "swiss", "bento",
@@ -193,6 +193,10 @@ final class SlideLayouts {
 
 	// sources는 구성 항목마다 출처 문구이고 없으면 null이다
 	static List<Slide> build(ObjectMapper json, Deck deck, Theme theme, List<String> sources) {
+		return buildSlides(json, deck, theme, deck.items().stream().map(item -> sources.get(item - 1)).toList());
+	}
+
+	static List<Slide> buildSlides(ObjectMapper json, Deck deck, Theme theme, List<String> sourceLines) {
 		Design design = switch (theme.style()) {
 			case "editorial" -> new Editorial();
 			case "pop" -> new Pop();
@@ -228,7 +232,7 @@ final class SlideLayouts {
 		String previous = null;
 		for (int index = 0; index < deck.slides().size(); index++) {
 			int item = deck.items().get(index);
-			Slide slide = design.content(deck.slides().get(index), item, sources.get(item - 1), slides.size() + 1,
+			Slide slide = design.content(deck.slides().get(index), item, sourceLines.get(index), slides.size() + 1,
 					previous);
 			previous = slide.layout();
 			slides.add(slide);
@@ -248,6 +252,7 @@ final class SlideLayouts {
 			case "compare" -> count == 2;
 			case "statement" -> count <= 3 && !section.message().isEmpty();
 			case "chart" -> series(section) != null;
+			case "array", "chain", "stack" -> count >= 2 && count <= 5;
 			default -> true;
 		};
 		String first = section.layout();
@@ -259,12 +264,13 @@ final class SlideLayouts {
 		}
 		List<String> order = new ArrayList<>(List.of(first));
 		order.addAll(switch (first) {
-			case "compare", "statement", "process", "chart" -> List.of("cards", "list");
+			case "compare", "statement", "process", "chart", "array", "chain", "stack" -> List.of("cards", "list");
 			default -> List.of("list");
 		});
 		List<String> result = new ArrayList<>(order.stream().distinct().filter(usable).toList());
 		// 넘겨받은 배치가 앞 슬라이드와 같으면 다음 후보를 먼저 쓴다
-		if (result.size() > 1 && result.get(0).equals(previous)) {
+		if (result.size() > 1 && result.get(0).equals(previous)
+				&& !Set.of("chart", "array", "stack", "chain").contains(previous)) {
 			result.add(1, result.remove(0));
 		}
 		return result;
@@ -351,7 +357,7 @@ final class SlideLayouts {
 
 		abstract boolean list(Section s, int no);
 
-		// 그래프는 스튜디오 계열만 그린다. 다른 계열은 카드나 목록으로 바꾼다
+		// 계열 전용 그래프가 없거나 들어맞지 않으면 공통 막대 그래프를 쓴다
 		boolean chart(Section s, int no) {
 			return false;
 		}
@@ -368,7 +374,14 @@ final class SlideLayouts {
 					case "process" -> process(s, no);
 					case "compare" -> compare(s, no);
 					case "statement" -> statement(s, no);
-					case "chart" -> chart(s, no);
+					case "chart" -> {
+						if (chart(s, no)) {
+							yield true;
+						}
+						begin();
+						yield evidenceChart(s);
+					}
+					case "array", "chain", "stack" -> diagram(s);
 					default -> list(s, no);
 				};
 				if (fits) {
@@ -380,6 +393,95 @@ final class SlideLayouts {
 			plainList(s, no);
 			footer(source, page);
 			return finish("list");
+		}
+
+		private int evidenceHeader(Section s) {
+			rect(0, 0, WIDTH, HEIGHT, t.bg());
+			int y = 42 + tx(64, 42, 1152, s.title(), 36, 25, 2, 800, t.ink(), "left", 1.25);
+			if (!s.message().isEmpty()) {
+				y += 12 + tx(64, y + 12, 1152, s.message(), 22, 16, 2, 500, t.body(), "left", 1.4);
+			}
+			return y + 28;
+		}
+
+		// 각 값과 설명을 같은 행에 놓고 0은 막대를 그리지 않는다
+		private boolean evidenceChart(Section s) {
+			Series series = series(s);
+			int top = evidenceHeader(s);
+			int row = (BOTTOM - top) / s.points().size();
+			for (int i = 0; i < s.points().size(); i++) {
+				Point p = s.points().get(i);
+				int y = top + i * row;
+				rect(64, y, 1152, 1, t.line());
+				tx(64, y + 8, 230, p.head(), 22, 15, 2, 700, t.ink(), "left", 1.3);
+				int width = (int) Math.round(278 * series.values()[i] / series.max());
+				if (width > 0) {
+					rect(314, y + 17, width, 12, t.accent());
+				}
+				tx(612, y + 8, 130, p.figure(), 19, 13, 2, 700, t.ink(), "left", 1.3);
+				Fit body = rowBody(p.body(), 454, row - 12);
+				if (body.height(1.4) > row - 12) {
+					return false;
+				}
+				put(762, y + 8, 454, p.body(), body, 400, t.body(), "left", 1.4, false);
+			}
+			return true;
+		}
+
+		private Fit rowBody(String text, int width, int available) {
+			for (int size = 20; size > 14; size--) {
+				Fit fit = new Fit(size, lines(text, width, size, false, false));
+				if (fit.height(1.4) <= available) {
+					return fit;
+				}
+			}
+			return new Fit(14, lines(text, width, 14, false, false));
+		}
+
+		private boolean diagram(Section s) {
+			int top = evidenceHeader(s);
+			int count = s.points().size();
+			boolean stack = s.layout().equals("stack");
+			boolean array = s.layout().equals("array");
+			int gap = array ? 0 : 40;
+			int width = (1152 - gap * (count - 1)) / count;
+			int rowsTop = stack ? top : top + 128;
+			int row = Math.min(108, (BOTTOM - rowsTop) / count);
+			for (int i = 0; i < count; i++) {
+				Point p = s.points().get(i);
+				int y = rowsTop + i * row;
+				int x = stack ? 64 : 64 + i * (width + gap);
+				int nodeY = stack ? y : top + 30;
+				int nodeWidth = stack ? 300 : width;
+				int nodeHeight = stack ? row : 72;
+				String fill = stack && i == 0 ? t.accent() : t.surface();
+				String ink = stack && i == 0 ? t.onAccent() : t.ink();
+				box(x, nodeY, nodeWidth, nodeHeight, fill, array || stack ? 0 : 10, t.accent(), 2);
+				Fit head = fit(p.head(), nodeWidth - 32, 22, 14, 2, 700, false);
+				int headHeight = head.height(1.3);
+				if (headHeight > nodeHeight - 8) {
+					return false;
+				}
+				put(x + 16, nodeY + (nodeHeight - headHeight) / 2, nodeWidth - 32, p.head(), head, 700, ink, "center", 1.3, false);
+				if (array) {
+					tx(x, top, width, "[" + i + "]", 17, 17, 1, 600, t.body(), "center", 1.2);
+				}
+				else if (!stack && i < count - 1) {
+					tx(x + width, nodeY + 19, gap, "→", 24, 24, 1, 700, t.ink(), "center", 1.3);
+				}
+				int bodyX = stack ? 398 : 332;
+				if (!stack) {
+					rect(64, y, 1152, 1, t.line());
+					tx(64, y + 8, 244, p.head(), 19, 14, 2, 700, t.ink(), "left", 1.35);
+				}
+				Fit body = rowBody(p.body(), 1216 - bodyX, row - 12);
+				int bodyHeight = body.height(1.4);
+				if (bodyHeight > row - 12) {
+					return false;
+				}
+				put(bodyX, y + (row - bodyHeight) / 2, 1216 - bodyX, p.body(), body, 400, t.body(), "left", 1.4, false);
+			}
+			return true;
 		}
 
 		// 계열 배치에 넘칠 때 쓰는 기본 목록. 가장 작은 글자에서도 들어가게 핵심 문장을 뺀다

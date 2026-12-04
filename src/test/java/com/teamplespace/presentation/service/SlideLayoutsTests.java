@@ -51,7 +51,7 @@ class SlideLayoutsTests {
 		List<String> problems = new ArrayList<>();
 		for (var theme : themes().entrySet()) {
 			for (var deck : Map.of("sample", sample(), "longest", longest(), "few", few(), "unspaced", unspaced(90),
-					"unspaced-mid", unspaced(50), "chart", sample(true), "charts", charts()).entrySet()) {
+					"unspaced-mid", unspaced(50), "chart", sample(true), "charts", charts(), "diagrams", diagrams()).entrySet()) {
 				List<Slide> slides = SlideLayouts.build(json, deck.getValue(), theme.getValue(), sources(deck.getValue()));
 				for (int index = 0; index < slides.size(); index++) {
 					String name = theme.getKey() + " " + deck.getKey() + " " + index + " " + slides.get(index).layout();
@@ -75,19 +75,48 @@ class SlideLayoutsTests {
 		}
 	}
 
-	// 그래프 장은 스튜디오 템플릿만 그리고 다른 계열은 카드로 바꾼다
+	// 모든 템플릿에서 같은 단위의 수치를 그린다
 	@Test
-	void onlyStudioTemplatesDrawCharts() {
+	void allThemesDrawCharts() {
 		for (var theme : themes().entrySet()) {
 			List<String> layouts = SlideLayouts.build(json, sample(true), theme.getValue(), sources(sample(true)))
 				.stream().map(Slide::layout).toList();
-			boolean studio = SlideLayouts.CHART_STYLES.contains(theme.getValue().style());
-			assertThat(layouts.get(5)).as(theme.getKey()).isEqualTo(studio ? "chart" : "cards");
+			assertThat(layouts.get(5)).as(theme.getKey()).isEqualTo("chart");
 		}
 		Theme campus = Theme.of("Pretendard", "Pretendard", SlideLayouts.TEMPLATES.get("open-campus"));
 		Deck counts = new Deck("제목", "소개", "focus", List.of(new Section("chart", "응답", "해석", "", List.of(
 				new Point("가", "설명", "312명"), new Point("나", "설명", "120명")))), section("list", 2));
-		assertThat(SlideLayouts.build(json, counts, campus, sources(counts)).get(1).layout()).isEqualTo("cards");
+		assertThat(SlideLayouts.build(json, counts, campus, sources(counts)).get(1).layout()).isEqualTo("chart");
+	}
+
+	private static Deck diagrams() {
+		List<Section> sections = new ArrayList<>();
+		for (String layout : List.of("array", "stack", "chain", "chain")) {
+			List<Point> points = new ArrayList<>();
+			for (int i = 0; i < 5; i++) {
+				points.add(new Point("자료 요소 " + i, ("근거 설명을 풀어 쓴 문장 ").repeat(6).strip() + i, ""));
+			}
+			sections.add(new Section(layout, "연구 결과에 나타난 구조", "연결 순서가 접근 방식을 결정한다", "", points));
+		}
+		return new Deck("구조의 차이", "차이를 설명하는 자료", "focus", sections, section("list", 2));
+	}
+
+	@Test
+	void diagramsKeepLabelsAndExplanationsEditable() {
+		Deck deck = diagrams();
+		for (Theme theme : themes().values()) {
+			List<Slide> slides = SlideLayouts.build(json, deck, theme, sources(deck));
+			for (int i = 0; i < deck.slides().size(); i++) {
+				Slide slide = slides.get(i + 2);
+				Section section = deck.slides().get(i);
+				assertThat(slide.layout()).isEqualTo(section.layout());
+				assertThat(slide.elements().stream().filter(element -> "shape".equals(element.type())).count()).isGreaterThan(4);
+				List<String> labels = texts(slide).stream().map(text -> text.replaceAll("\\s", "")).toList();
+				for (Point point : section.points()) {
+					assertThat(labels).contains(point.head().replace(" ", ""), point.body().replace(" ", ""));
+				}
+			}
+		}
 	}
 
 	@Test

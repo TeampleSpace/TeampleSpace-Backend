@@ -76,6 +76,24 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void queuedInputFromThePreviousVersionStopsBeforeReadingItsSources() throws Exception {
+		Browser owner = signup("이전 구성 검증");
+		String project = createProject(owner, "이전 작업");
+		String source = memo(owner, project, "선택 자료");
+		saveOutline(owner, project, 1, source);
+		saveTemplate(owner, project, 1, owner.get("/templates").get("items").get(0));
+		JsonNode job = owner.post("/projects/" + project + "/presentation-jobs", request(2, 2, source), 202);
+		jdbc.sql("""
+				UPDATE jobs SET input_snapshot = JSON_REMOVE(
+				    JSON_SET(input_snapshot, '$.input.promptVersion', 'presentation-v6'), '$.input.snapshot.sources[0].noteVersion')
+				WHERE id = UUID_TO_BIN(?)
+				""").param(job.get("id").asString()).update();
+		jobs.run(claim(job));
+		assertFailure(owner, job, "JOB_INPUT_STALE");
+		assertThat(calls.get()).isZero();
+	}
+
+	@Test
 	void generatesOneDocumentFromPinnedOutlineDesignAndSources() throws Exception {
 		Browser owner = signup("발표 생성 소유자");
 		Browser member = signup("발표 생성 팀원");
@@ -86,7 +104,9 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		String linked = memo(owner, project, "선택 원문");
 		String unselected = memo(owner, project, "다른 원문");
 		saveOutline(owner, project, 1, linked);
-		JsonNode template = owner.get("/templates").get("items").get(3);
+		JsonNode template = owner.get("/templates").get("items").valueStream()
+			.filter(choice -> choice.path("key").asString().equals("pitch-dark"))
+			.findFirst().orElseThrow();
 		saveTemplate(owner, project, 1, template);
 
 		String url = "/projects/" + project + "/presentation-jobs";
@@ -143,12 +163,11 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		document.get("slides").forEach(slide -> layouts.add(slide.get("layoutId").asString()));
 		assertThat(layouts).containsExactly("title", "cards", "compare", "summary");
 		JsonNode cover = document.get("slides").get(0).get("elements");
-		assertThat(cover.get(0).get("style").get("fill").asString())
-			.isEqualTo(template.get("preview").get("backgroundColor").asString());
-		// 미리보기의 표지 장식은 생성한 발표와 같은 자리와 색이다
+		assertThat(prompt.get("designReference")).isEqualTo(template.get("preview"));
+		assertThat(cover.get(0).get("style").get("fill").asString()).isEqualTo("#FFFFFF");
 		JsonNode previewCover = owner.get("/templates/" + template.get("id").asString() + "/preview").get("slides").get(0)
 			.get("elements");
-		assertThat(shapes(previewCover)).isNotEmpty().isEqualTo(shapes(cover));
+		assertThat(shapes(previewCover)).isNotEmpty().isNotEqualTo(shapes(cover));
 		assertThat(texts(document.get("slides").get(0))).contains("생성한 발표 제목");
 		assertThat(texts(document.get("slides").get(1))).contains("항목 1", "핵심 문장", "첫째 요점", "첫째 문장", "출처: 선택 원문");
 		assertThat(texts(document.get("slides").get(2))).doesNotContain("출처: 선택 원문");
@@ -162,6 +181,30 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		assertThat(event.get("generation").asLong()).isEqualTo(1);
 		assertThat(owner.request("POST", url, input, 409, UUID.randomUUID().toString()).get("error").get("code")
 			.asString()).isEqualTo("REGENERATION_NOT_ENABLED");
+	}
+
+	@Test
+	void usesEvidenceFromAcrossTheMaterialAndPinsTheNote() throws Exception {
+		Browser owner = signup("긴 자료 검증");
+		String project = createProject(owner, "긴 조사 자료");
+		String projectPath = "/projects/" + project;
+		String body = "첫 정의" + "앞".repeat(12_000) + "중간 비교" + "뒤".repeat(12_000) + "마지막 사례";
+		String material = owner.post(projectPath + "/materials/memo", Map.of("title", "사례 연구", "markdown", body), 201)
+			.path("material").path("id").asString();
+		String note = "/materials/" + material + "/note";
+		owner.request("PUT", note, Map.of("expectedVersion", 0, "markdown", "발표에 쓸 실제 사례"), 200, null);
+		saveOutline(owner, project, 1, material);
+		saveTemplate(owner, project, 1, owner.get("/templates").path("items").get(0));
+		JsonNode job = owner.post(projectPath + "/presentation-jobs", request(2, 2, material), 202);
+		var claim = claim(job);
+		Object result = generation.execute(claim.job());
+		JsonNode source = json.readTree(providerRequest.get().path("input").asString()).path("sources").get(0);
+		assertThat(source.path("text").asString()).contains("첫 정의", "중간 비교", "마지막 사례").hasSizeLessThan(body.length());
+		assertThat(source.path("note").asString()).isEqualTo("발표에 쓸 실제 사례");
+		owner.request("PUT", note, Map.of("expectedVersion", 1, "markdown", "고친 사례"), 200, null);
+		assertThat(jobs.succeed(claim, result)).isTrue();
+		assertFailure(owner, job, "JOB_INPUT_STALE");
+		assertThat(presentations(project)).isZero();
 	}
 
 	@Test
@@ -404,6 +447,10 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 			int count = numbered.isEmpty() ? slideCount.get() : numbered.size();
 			for (int index = 1; index <= count; index++) {
 				var slide = slides.addObject();
+				var used = slide.putArray("sourceNumbers");
+				if ((numbered.isEmpty() ? index : numbered.get(index - 1)) == 1) {
+					used.add(1);
+				}
 				if (!numbered.isEmpty()) {
 					slide.put("item", numbered.get(index - 1));
 				}

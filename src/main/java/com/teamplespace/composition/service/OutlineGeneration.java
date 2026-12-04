@@ -14,6 +14,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.teamplespace.composition.infra.OpenAiOutlineClient;
+import com.teamplespace.materials.service.GenerationEvidence;
+import com.teamplespace.materials.service.GenerationEvidence.Evidence;
+import com.teamplespace.materials.service.GenerationEvidence.Source;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.idempotency.IdempotencyStore;
@@ -33,9 +36,6 @@ public class OutlineGeneration implements JobHandler {
 	public record Registration(int status, JsonNode body) {
 	}
 
-	record Source(UUID materialId, long materialVersion, UUID revisionId, long sourceVersion) {
-	}
-
 	// mode가 extend면 기존 구성을 유지하고 새 자료를 더한다. 이전 작업처럼 값이 없으면 전체를 새로 만든다
 	record Input(long outlineVersion, List<Source> sources, String instructions,
 			String model, int schemaVersion, String promptVersion, String mode) {
@@ -45,18 +45,16 @@ public class OutlineGeneration implements JobHandler {
 		}
 	}
 
-	private record Evidence(Source reference, String title, String text) {
-	}
-
 	static final String TYPE = "outline_generation";
 	private static final int SCHEMA_VERSION = 1;
-	private static final String PROMPT_VERSION = "outline-v1";
+	private static final String PROMPT_VERSION = "outline-v2";
 	private static final int MAX_GENERATED_ITEMS = 20;
 	private static final int MAX_EXTENDED_ITEMS = 10;
 	private static final String EXTEND = "extend";
 	private static final Set<String> MODES = Set.of("replace", EXTEND);
 	private static final Set<String> REQUEST_FIELDS = Set.of("expectedVersion", "sourceIds", "instructions", "mode");
 
+	private final GenerationEvidence evidenceStore;
 	private final JdbcClient jdbc;
 	private final ObjectMapper json;
 	private final ProjectAccess access;
@@ -65,8 +63,9 @@ public class OutlineGeneration implements JobHandler {
 	private final IdempotencyStore idempotency;
 	private final OpenAiOutlineClient provider;
 
-	public OutlineGeneration(JdbcClient jdbc, ObjectMapper json, ProjectAccess access, OutlineService outlines,
+	public OutlineGeneration(GenerationEvidence evidenceStore, JdbcClient jdbc, ObjectMapper json, ProjectAccess access, OutlineService outlines,
 			JobQueue jobs, IdempotencyStore idempotency, OpenAiOutlineClient provider) {
+		this.evidenceStore = evidenceStore;
 		this.jdbc = jdbc;
 		this.json = json;
 		this.access = access;
@@ -105,7 +104,7 @@ public class OutlineGeneration implements JobHandler {
 		if (ids.isEmpty()) {
 			throw invalid("sourceIds", "발표에 사용할 자료를 하나 이상 선택해 주세요.");
 		}
-		List<Source> sources = readEvidence(projectId, ids, false).stream().map(Evidence::reference).toList();
+		List<Source> sources = evidenceStore.read(projectId, ids, false).stream().map(Evidence::reference).toList();
 		if (sources.size() != ids.size()) {
 			throw invalid("sourceIds", "같은 프로젝트에서 이용할 수 있는 자료를 선택해 주세요.");
 		}
@@ -150,7 +149,7 @@ public class OutlineGeneration implements JobHandler {
 		var numbered = prompt.putArray("sources");
 		for (int index = 0; index < sources.size(); index++) {
 			Evidence source = sources.get(index);
-			numbered.addObject().put("number", index + 1).put("title", source.title()).put("text", source.text());
+			source.write(numbered.addObject(), index + 1);
 		}
 		if (!input.extend()) {
 			return parseResult(input, provider.generate(input.model(), json.writeValueAsString(prompt), false));
@@ -191,11 +190,11 @@ public class OutlineGeneration implements JobHandler {
 	}
 
 	private Input input(JobQueue.Job job) {
-		Input result = json.treeToValue(job.input().get("input"), Input.class);
-		if (result.schemaVersion() != SCHEMA_VERSION || !PROMPT_VERSION.equals(result.promptVersion())) {
+		JsonNode raw = job.input().path("input");
+		if (!PROMPT_VERSION.equals(raw.path("promptVersion").asString("")) || raw.path("schemaVersion").asInt(0) != SCHEMA_VERSION) {
 			throw stale();
 		}
-		return result;
+		return json.treeToValue(raw, Input.class);
 	}
 
 	private List<Evidence> current(JobQueue.Job job, Input input, boolean withText) {
@@ -209,29 +208,11 @@ public class OutlineGeneration implements JobHandler {
 			throw stale();
 		}
 		List<UUID> ids = input.sources().stream().map(Source::materialId).toList();
-		List<Evidence> evidence = readEvidence(job.projectId(), ids, withText);
+		List<Evidence> evidence = evidenceStore.read(job.projectId(), ids, withText);
 		if (!evidence.stream().map(Evidence::reference).toList().equals(input.sources())) {
 			throw stale();
 		}
 		return evidence;
-	}
-
-	private List<Evidence> readEvidence(UUID projectId, List<UUID> ids, boolean withText) {
-		return jdbc.sql("""
-				SELECT BIN_TO_UUID(m.id) AS material_id, m.version AS material_version,
-				       BIN_TO_UUID(r.id) AS revision_id, r.revision_no, m.title,
-				       CASE WHEN :withText THEN LEFT(COALESCE(r.markdown, r.extracted_text, ''), 2000) ELSE '' END AS body
-				FROM JSON_TABLE(:ids, '$[*]' COLUMNS (
-				     position FOR ORDINALITY, material_id VARCHAR(36) PATH '$')) selected
-				JOIN materials m ON m.id = UUID_TO_BIN(selected.material_id)
-				JOIN material_revisions r ON r.id = m.current_revision_id AND r.project_id = m.project_id AND r.material_id = m.id
-				WHERE m.project_id = UUID_TO_BIN(:project) AND m.state = 'ready' AND m.deleted_at IS NULL
-				ORDER BY selected.position
-				""").param("ids", json.writeValueAsString(ids)).param("project", projectId.toString())
-			.param("withText", withText).query((rs, unused) -> new Evidence(
-				new Source(UUID.fromString(rs.getString("material_id")), rs.getLong("material_version"),
-					UUID.fromString(rs.getString("revision_id")), rs.getLong("revision_no")),
-				rs.getString("title"), rs.getString("body"))).list();
 	}
 
 	private OutlineInput parseResult(Input input, JsonNode generated) {
@@ -244,10 +225,10 @@ public class OutlineGeneration implements JobHandler {
 			var replacement = json.createObjectNode().put("expectedVersion", input.outlineVersion());
 			var mapped = replacement.putArray("items");
 			for (JsonNode item : items) {
-				OutlineInput.checkFields(item, Set.of("title", "summary", "sourceNumbers"), "items");
+				OutlineInput.checkFields(item, Set.of("title", "summary", "details", "sourceNumbers"), "items");
 				var output = mapped.addObject();
 				output.set("title", item.path("title"));
-				output.set("summary", item.path("summary"));
+				output.put("summary", summary(item));
 				JsonNode numbers = item.path("sourceNumbers");
 				if (!numbers.isArray() || numbers.isEmpty() || numbers.size() > input.sources().size()) {
 					throw OpenAiOutlineClient.invalidResult();
@@ -283,7 +264,7 @@ public class OutlineGeneration implements JobHandler {
 			int anchor = 0;
 			int created = 0;
 			for (JsonNode item : items) {
-				OutlineInput.checkFields(item, Set.of("existing", "title", "summary", "sourceNumbers"), "items");
+				OutlineInput.checkFields(item, Set.of("existing", "title", "summary", "details", "sourceNumbers"), "items");
 				JsonNode number = item.path("existing");
 				if (!number.isInt() || number.asInt() < 0 || number.asInt() > existing.size()) {
 					throw OpenAiOutlineClient.invalidResult();
@@ -301,7 +282,7 @@ public class OutlineGeneration implements JobHandler {
 					throw OpenAiOutlineClient.invalidResult();
 				}
 				added.computeIfAbsent(anchor, unused -> new ArrayList<>()).add(new OutlineService.Item(UUID.randomUUID(), title,
-						OutlineInput.text(item.path("summary"), "summary", 10_000), 0, sources));
+						summary(item), 0, sources));
 			}
 			List<OutlineService.Item> result = new ArrayList<>(added.getOrDefault(0, List.of()));
 			for (int index = 0; index < existing.size(); index++) {
@@ -320,6 +301,16 @@ public class OutlineGeneration implements JobHandler {
 		catch (ApiException ex) {
 			throw OpenAiOutlineClient.invalidResult();
 		}
+	}
+
+	private static String summary(JsonNode item) {
+		String content = OutlineInput.text(item.path("summary"), "summary", 10_000).strip();
+		String details = OutlineInput.text(item.path("details"), "details", 10_000).strip();
+		String value = content + "\n\n자세한 설명\n" + details;
+		if (content.isEmpty() || details.isEmpty() || value.codePointCount(0, value.length()) > 10_000) {
+			throw OpenAiOutlineClient.invalidResult();
+		}
+		return value;
 	}
 
 	private static List<OutlineService.SourceRef> sources(Input input, JsonNode numbers) {
