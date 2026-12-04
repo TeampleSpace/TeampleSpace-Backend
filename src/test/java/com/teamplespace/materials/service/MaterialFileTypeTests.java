@@ -48,16 +48,30 @@ class MaterialFileTypeTests {
 	}
 
 	@Test
-	void legacyOfficeTypesRequireTheirOwnDocumentStream() throws Exception {
+	void namedStreamsAloneAreNotReadableOfficeDocuments() throws Exception {
 		for (var entry : java.util.Map.of("WordDocument", MaterialFileType.DOC, "PowerPoint Document", MaterialFileType.PPT).entrySet()) {
 			var file = directory.resolve(entry.getValue().extension);
 			try (var container = new org.apache.poi.poifs.filesystem.POIFSFileSystem(); var out = Files.newOutputStream(file)) {
 				container.createDocument(new java.io.ByteArrayInputStream(new byte[8]), entry.getKey());
 				container.writeFilesystem(out);
 			}
-			assertThat(entry.getValue().matches(file)).isTrue();
+			assertThat(entry.getValue().matches(file)).isFalse();
 			assertThat((entry.getValue() == MaterialFileType.PPT ? MaterialFileType.DOC : MaterialFileType.PPT).matches(file)).isFalse();
 		}
+	}
+
+	@Test
+	void legacyWordAndPowerPointCanBeOpenedInTheirOwnFormat() throws Exception {
+		var word = Path.of("src/test/resources/materials/empty.doc");
+		assertThat(MaterialFileType.DOC.matches(word)).isTrue();
+		assertThat(MaterialFileType.PPT.matches(word)).isFalse();
+		var slideFile = directory.resolve("lesson.ppt");
+		try (var slides = new org.apache.poi.hslf.usermodel.HSLFSlideShow(); var out = Files.newOutputStream(slideFile)) {
+			slides.createSlide();
+			slides.write(out);
+		}
+		assertThat(MaterialFileType.PPT.matches(slideFile)).isTrue();
+		assertThat(MaterialFileType.DOC.matches(slideFile)).isFalse();
 	}
 
 	@Test
@@ -71,5 +85,8 @@ class MaterialFileTypeTests {
 		ImageIO.write(image, "jpeg", file.toFile());
 		assertThat(MaterialFileType.JPEG.matches(file)).isTrue();
 		assertThat(MaterialFileType.PNG.matches(file)).isFalse();
+		byte[] jpeg = Files.readAllBytes(file);
+		Files.write(file, java.util.Arrays.copyOf(jpeg, jpeg.length - 2));
+		assertThat(MaterialFileType.JPEG.matches(file)).isFalse();
 	}
 }

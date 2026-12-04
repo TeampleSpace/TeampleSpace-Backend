@@ -37,6 +37,7 @@ dependencies {
 	testImplementation 'com.networknt:json-schema-validator:3.0.9'
 	// Office 문서의 본문과 원본 형식 확인
 	implementation 'org.apache.poi:poi-ooxml:6.0.0'
+	implementation 'org.apache.poi:poi-scratchpad:6.0.0'
 }
 
 tasks.named('test') {
