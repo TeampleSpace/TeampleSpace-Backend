@@ -151,6 +151,29 @@ class StackTraceTests {
 	}
 
 	@Test
+	void rejectsSkippedOperationsAndContradictoryIntermediateStates() {
+		var section = points("process", "push B", "pop B");
+		var trace = spec("empty stack", "push:B:Add B.", "pop:B:Remove B.");
+		for (String skipped : List.of("Add A.", "Insert A.", "Placed A.", "took out A.", "A를 적재했다.")) {
+			assertThat(StackTrace.resolve(section, trace, "Start with an empty stack. " + skipped + " Add B. Remove B.")).isEmpty();
+		}
+		assertThat(StackTrace.resolve(SLIDE, json.nullNode(), SOURCE.replace("top 값은 30", "top 값은 40"))).isEmpty();
+	}
+
+	@Test
+	void requiresEveryOperandInAnInsertionInOrder() {
+		var section = points("process", "push A, C", "pop C");
+		for (String instruction : List.of("Add A, B and C in that order.", "Insert A, B, and C.", "Add A followed by B then C.")) {
+			var trace = spec("empty stack", "push:A,C:" + instruction, "pop:C:Remove C.");
+			assertThat(StackTrace.resolve(section, trace, "Start with an empty stack. " + instruction + " Remove C.")).isEmpty();
+		}
+		String source = "Start with an empty stack. Add A, B, and C. Remove C.";
+		var trace = spec("empty stack", "push:A,B,C:Add A, B, and C.", "pop:C:Remove C.");
+		assertThat(StackTrace.resolve(points("process", "push A, B, C", "pop C"), trace, source))
+				.extracting(StackTrace.Step::bottomToTop).containsExactly(List.of("A", "B", "C"), List.of("A", "B"));
+	}
+
+	@Test
 	void rejectsAmbiguousLegacyAndInvalidStructuredOperations() {
 		var missing = json.createObjectNode().path("missing");
 		assertThat(StackTrace.resolve(SLIDE, missing, SOURCE.replace("빈 정수 스택", "기존 정수 스택"))).isEmpty();

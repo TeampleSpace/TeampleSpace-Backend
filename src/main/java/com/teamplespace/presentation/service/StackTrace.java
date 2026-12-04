@@ -27,11 +27,19 @@ final class StackTrace {
 	private static final Pattern PEEK = Pattern.compile("(?i)peek|확인|조회|읽|inspect|looked at");
 	private static final Pattern NEGATED = Pattern.compile("(?i)않|못했|아니|아님|만약|가정|하지 말|(?<![a-z])(?:not|never|if|unless|would)(?![a-z])|n't");
 	private static final Pattern OPERAND = Pattern.compile("[\\p{L}\\p{N}_-]{1,12}");
+	private static final String SEPARATOR = "(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+)";
+	private static final String VALUES = OPERAND.pattern() + "(?:" + SEPARATOR + OPERAND.pattern() + "){0,4}";
 	private static final Pattern EXPLICIT_OP = Pattern.compile("(?i)(?<![a-z])(push|pop|peek)(?![a-z])");
 	private static final Pattern NUMBER = Pattern.compile("(?<![a-zA-Z0-9_.])-?[0-9]+(?![a-zA-Z0-9_.])");
 	private static final Pattern TOP = Pattern.compile("(?i)(?:\\btop|맨\\s*위(?:의)?\\s*값)(?:\\s*(?:값)?(?:은|는|이|가|:|=|is))?\\s*(-?[0-9]+)(?![0-9.])");
 	private static final Pattern CALL = Pattern.compile("(?i)\\bpush\\s*\\(([^()]*)\\)");
-	private static final Pattern INTEGER_LIST = Pattern.compile("(?<![0-9.-])-?[0-9]+(?:\\s*,\\s*-?[0-9]+)+(?![0-9])");
+	private static final Pattern CALLS = Pattern.compile("(?i)push\\s*\\([^()]*\\)(?:\\s*,?\\s*push\\s*\\([^()]*\\))*[.!?]?");
+	private static final Pattern ENGLISH_PUSH = Pattern.compile("(?i)(?:push(?:ed)?|add(?:ed)?|insert(?:ed)?|placed)\\s+(" + VALUES
+			+ ")(?:\\s+in (?:that|this) order)?[.!?]?");
+	private static final Pattern KOREAN_PUSH = Pattern.compile("(?i)(?:(?:빈|비어\\s*있는)\\s+(?:정수\\s+)?스택에\\s*)?(" + VALUES
+			+ ")(?:을|를)\\s*(?:(?:이\\s*순서로|차례로|차례대로|순서대로)\\s*)?(?:push했다|삽입했다|넣었다|쌓았다|추가했다)[.]?");
+	private static final Pattern STACK_ORDER = Pattern.compile("(?i)바닥에서 꼭대기로 (" + VALUES + ")(?:이|가) 쌓이고 top 값은 (" + OPERAND.pattern() + "?)(?:이다|다)");
+	private static final Pattern RESET = Pattern.compile("(?i)비웠|삭제|\\b(?:clear(?:ed)?|reset)\\b");
 	private static final Pattern RETURN = Pattern.compile("(?i)(?:반환값(?:은|는|이|이?다)?|returns?|returned)\\s*[:=]?\\s*(-?[0-9]+)(?![0-9.])");
 
 	private StackTrace() {
@@ -99,7 +107,7 @@ final class StackTrace {
 			}
 			int position = text.indexOf(quote, i == 0 ? Math.max(0, initial - quote.length() + 1) : cursor);
 			// 인용 사이에 빠진 연산이나 생략 구간이 있으면 상태를 확정하지 않는다
-			if (position < 0 || !continuous(text, i == 0 ? initial : cursor, position)
+			if (position < 0 || !continuous(text, i == 0 ? initial : cursor, position, stack)
 					|| !grounded(action, clause(text, position, quote.length())) || !apply(stack, action)) {
 				break;
 			}
@@ -113,13 +121,45 @@ final class StackTrace {
 		return steps.size() >= 2 ? List.copyOf(steps) : List.of();
 	}
 
-	private static boolean continuous(String text, int priorEnd, int nextStart) {
+	private static boolean continuous(String text, int priorEnd, int nextStart, List<String> stack) {
 		if (nextStart <= priorEnd) {
 			return true;
 		}
 		String gap = text.substring(priorEnd, nextStart);
-		return !gap.contains("[…]") && !EXPLICIT_OP.matcher(gap).find()
-				&& !gap.matches("(?i).*(넣|삽입|제거|꺼내|꺼냈|쌓았|비웠|삭제|추가|insert|remove|added|placed).*");
+		if (gap.contains("[…]")) {
+			return false;
+		}
+		for (String sentence : gap.split("[.!?;。]+")) {
+			if (PUSH.matcher(sentence).find() || POP.matcher(sentence).find() || PEEK.matcher(sentence).find() || RESET.matcher(sentence).find()) {
+				Matcher order = STACK_ORDER.matcher(sentence.strip());
+				if (stack.isEmpty() || !order.matches() || !values(order.group(1)).equals(stack) || !order.group(2).equals(stack.getLast())) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	private static List<String> values(String operands) {
+		return List.of(operands.split("(?i)" + SEPARATOR));
+	}
+
+	private static List<String> pushedValues(String clause) {
+		if (CALLS.matcher(clause).matches()) {
+			List<String> operands = new ArrayList<>();
+			Matcher calls = CALL.matcher(clause);
+			while (calls.find()) {
+				operands.addAll(List.of(calls.group(1).strip().split("\\s*,\\s*", -1)));
+			}
+			return operands;
+		}
+		for (Pattern pattern : List.of(ENGLISH_PUSH, KOREAN_PUSH)) {
+			Matcher push = pattern.matcher(clause);
+			if (push.matches()) {
+				return values(push.group(1));
+			}
+		}
+		return List.of();
 	}
 
 	private static String clause(String text, int position, int length) {
@@ -157,19 +197,8 @@ final class StackTrace {
 				return false;
 			}
 		}
-		if ("push".equals(action.operation())) {
-			List<String> arguments = new ArrayList<>();
-			Matcher calls = CALL.matcher(clause);
-			while (calls.find()) {
-				arguments.addAll(List.of(calls.group(1).strip().split("\\s*,\\s*")));
-			}
-			if (!arguments.isEmpty() && !arguments.equals(action.values())) {
-				return false;
-			}
-			Matcher list = INTEGER_LIST.matcher(action.quote());
-			if (list.find() && !List.of(list.group().split("\\s*,\\s*")).equals(action.values())) {
-				return false;
-			}
+		if ("push".equals(action.operation()) && !pushedValues(clause.strip()).equals(action.values())) {
+			return false;
 		}
 		int offset = 0;
 		for (String value : action.values()) {
