@@ -113,6 +113,45 @@ class EditorHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void gradientAndRadiusRoundTripThroughTheSharedDocument() throws Exception {
+		Browser owner = signup("소유자");
+		Browser member = signup("팀원");
+		String project = createProject(owner, "박스 서식");
+		join(owner, member, project);
+		JsonNode shape = sampleElement(owner, project, 0, 0);
+		ObjectNode style = ((ObjectNode) shape.get("style")).deepCopy();
+		style.put("cornerRadius", 18);
+		style.putObject("gradient").put("startColor", "#132ABF").put("endColor", "#E17549").put("angle", 137.5);
+		ObjectNode request = textPatch(shape, "");
+		request.putObject("patch").set("style", style);
+		JsonNode saved = owner.request("PATCH", path(shape), request, 200, UUID.randomUUID().toString());
+		assertThat(saved.get("resource").get("style")).isEqualTo(style);
+		assertThat(sampleElement(member, project, 0, 0).get("style")).isEqualTo(style);
+
+		request.put("baseVersion", saved.get("elementVersion").asLong());
+		for (String bad : List.of("null", "{}", """
+				{"startColor":"red","endColor":"#FFFFFF","angle":90}""", """
+				{"startColor":"#000000","endColor":"#FFFFFF","angle":361}""", """
+				{"startColor":"#000000","endColor":"#FFFFFF","angle":-1}""", """
+				{"startColor":"#000000","endColor":"#FFFFFF","angle":90,"extra":0}""")) {
+			var invalid = style.deepCopy();
+			invalid.set("gradient", json.readTree(bad));
+			assertThat(ContractSchemas.validate("document.schema.json#/$defs/ShapeStyle", invalid.toString())).isNotEmpty();
+			request.put("clientMutationId", UUID.randomUUID().toString());
+			request.putObject("patch").set("style", invalid);
+			owner.request("PATCH", path(shape), request, 422, UUID.randomUUID().toString());
+		}
+		assertThat(sampleElement(member, project, 0, 0).get("style")).isEqualTo(style);
+
+		style.remove("gradient");
+		style.putNull("fill");
+		request.put("clientMutationId", UUID.randomUUID().toString());
+		request.putObject("patch").set("style", style);
+		owner.request("PATCH", path(shape), request, 200, UUID.randomUUID().toString());
+		assertThat(sampleElement(member, project, 0, 0).get("style")).isEqualTo(style);
+	}
+
+	@Test
 	void aiRevisionIsRefusedWhenProviderIsOff() throws Exception {
 		Browser owner = signup("제공자 꺼짐");
 		String project = createProject(owner, "AI 수정 꺼짐");

@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
@@ -29,6 +30,7 @@ import org.apache.poi.xslf.usermodel.XSLFTextBox;
 import org.apache.poi.xslf.usermodel.XSLFTextParagraph;
 import org.apache.poi.xslf.usermodel.XSLFTextRun;
 import org.openxmlformats.schemas.drawingml.x2006.main.CTGeomGuide;
+import org.openxmlformats.schemas.drawingml.x2006.main.CTGradientStopList;
 import org.openxmlformats.schemas.drawingml.x2006.main.CTPresetGeometry2D;
 import org.openxmlformats.schemas.drawingml.x2006.main.CTRelativeRect;
 import org.openxmlformats.schemas.presentationml.x2006.main.CTPicture;
@@ -115,7 +117,12 @@ final class PptxWriter {
 		shape.setShapeType(ellipse ? ShapeType.ELLIPSE : radius > 0 ? ShapeType.ROUND_RECT : ShapeType.RECT);
 		shape.setAnchor(anchor(element));
 		rotate(shape, element);
-		shape.setFillColor(style.get("fill").isNull() ? null : Color.decode(style.get("fill").asString()));
+		if (style.has("gradient")) {
+			setGradient(shape, style.get("gradient"));
+		}
+		else {
+			shape.setFillColor(style.get("fill").isNull() ? null : Color.decode(style.get("fill").asString()));
+		}
 		if (style.get("stroke").isNull() || style.get("strokeWidth").asDouble() == 0) {
 			shape.setLineColor(null);
 		}
@@ -131,6 +138,26 @@ final class PptxWriter {
 			guide.setName("adj");
 			guide.setFmla("val " + Math.min(50000, Math.round(radius / shorter * 100000)));
 		}
+	}
+
+	private static void setGradient(XSLFAutoShape shape, JsonNode gradient) {
+		var properties = ((CTShape) shape.getXmlObject()).getSpPr();
+		var fill = properties.addNewGradFill();
+		fill.setRotWithShape(true);
+		var stops = fill.addNewGsLst();
+		addStop(stops, 0, gradient.get("startColor").asString());
+		addStop(stops, 100000, gradient.get("endColor").asString());
+		var direction = fill.addNewLin();
+		// PowerPoint의 0도는 오른쪽이고 한 바퀴는 21600000이다
+		long angle = Math.round((gradient.get("angle").asDouble() + 270) * 60000);
+		direction.setAng((int) (angle % 21600000));
+		direction.setScaled(false);
+	}
+
+	private static void addStop(CTGradientStopList stops, int position, String color) {
+		var stop = stops.addNewGs();
+		stop.setPos(position);
+		stop.addNewSrgbClr().setVal(HexFormat.of().parseHex(color, 1, color.length()));
 	}
 
 	private static void image(XMLSlideShow ppt, XSLFSlide slide, JsonNode element, Path assets) throws IOException {

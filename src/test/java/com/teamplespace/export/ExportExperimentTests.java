@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import javax.imageio.ImageIO;
 
@@ -19,12 +20,15 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.poi.sl.usermodel.ShapeType;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xslf.usermodel.XSLFAutoShape;
 import org.apache.poi.xslf.usermodel.XSLFPictureShape;
 import org.apache.poi.xslf.usermodel.XSLFShape;
 import org.apache.poi.xslf.usermodel.XSLFSlide;
 import org.apache.poi.xslf.usermodel.XSLFTextShape;
 import org.junit.jupiter.api.Test;
+import org.openxmlformats.schemas.presentationml.x2006.main.CTShape;
 
 import com.teamplespace.contracts.ContractSchemas;
 
@@ -45,6 +49,56 @@ class ExportExperimentTests {
 	static final Path OUTPUT = Path.of("build", "export-experiment");
 
 	static final Path COMMITTED = Path.of("experiments", "export", "output");
+
+	@Test
+	void gradientBoxesRemainEditableInPptx() throws Exception {
+		var presentation = (ObjectNode) new ObjectMapper().readTree(Files.readString(EXAMPLES.resolve("presentation.json")));
+		var slide = (ObjectNode) presentation.get("slides").get(0);
+		var original = (ObjectNode) slide.get("elements").get(0);
+		presentation.putArray("slideIds").add(slide.get("id"));
+		presentation.putArray("slides").add(slide);
+		var ids = slide.putArray("elementIds");
+		var shapes = slide.putArray("elements");
+		List<Integer> angles = List.of(0, 90, 45);
+		for (int i = 0; i < angles.size(); i++) {
+			var box = original.deepCopy();
+			String id = UUID.randomUUID().toString();
+			ids.add(id);
+			box.put("id", id);
+			((ObjectNode) box.get("geometry")).put("x", 70 + 400 * i).put("y", 270)
+				.put("width", 320).put("height", 160).put("z", i);
+			var style = (ObjectNode) box.get("style");
+			style.put("cornerRadius", 24).put("stroke", "#123456").put("strokeWidth", 2);
+			style.putObject("gradient").put("startColor", "#1649C8").put("endColor", "#F58B48").put("angle", angles.get(i));
+			shapes.add(box);
+		}
+		assertThat(ContractSchemas.validate("document.schema.json", presentation.toString())).isEmpty();
+		Files.createDirectories(OUTPUT);
+		Path file = OUTPUT.resolve("gradient-boxes.pptx");
+		try (var pptx = PptxWriter.write(presentation, EXAMPLES); var out = Files.newOutputStream(file)) {
+			pptx.write(out);
+		}
+		try (var in = Files.newInputStream(file); var pptx = new XMLSlideShow(in)) {
+			var reopened = pptx.getSlides().get(0).getShapes();
+			assertThat(reopened).hasSize(angles.size());
+			for (int i = 0; i < angles.size(); i++) {
+				var box = (XSLFAutoShape) reopened.get(i);
+				assertThat(box.getShapeType()).isEqualTo(ShapeType.ROUND_RECT);
+				var properties = ((CTShape) box.getXmlObject()).getSpPr();
+				assertThat(properties.getPrstGeom().getAvLst().getGdArray(0).getFmla()).isEqualTo("val 15000");
+				assertThat(properties.isSetNoFill() || properties.isSetSolidFill()).isFalse();
+				var gradient = properties.getGradFill();
+				var stops = gradient.getGsLst().getGsList();
+				assertThat(stops).hasSize(2);
+				assertThat(stops.get(0).getPos()).isEqualTo(0);
+				assertThat(stops.get(0).getSrgbClr().getVal()).asHexString().isEqualTo("1649C8");
+				assertThat(stops.get(1).getPos()).isEqualTo(100000);
+				assertThat(stops.get(1).getSrgbClr().getVal()).asHexString().isEqualTo("F58B48");
+				assertThat(gradient.getLin().getAng()).isEqualTo((angles.get(i) + 270) % 360 * 60000);
+				assertThat(gradient.getLin().getScaled()).isFalse();
+			}
+		}
+	}
 
 	@Test
 	void sharedExampleBecomesPptxAndPdf() throws Exception {
