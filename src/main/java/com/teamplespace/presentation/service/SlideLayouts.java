@@ -462,16 +462,17 @@ final class SlideLayouts {
 				headingHeight = Math.max(headingHeight, fit(point.head(), column, 23, 16, 2, 700, false).height(1.3));
 				detailHeight = Math.max(detailHeight, rowBody(point.body(), column, 150).height(1.4));
 			}
-			int blockTop = top + headingHeight + 22;
-			int baseline = BOTTOM - detailHeight - 22;
-			int cell = Math.min(54, (baseline - blockTop) / Math.max(1, depth));
+			int diagramHeight = BOTTOM - top - headingHeight - detailHeight - 44;
+			int cell = Math.min(54, diagramHeight / Math.max(1, depth));
 			if (cell < 32) {
 				return false;
 			}
+			int headingY = top + (diagramHeight - depth * cell) / 2;
+			int baseline = headingY + headingHeight + 22 + depth * cell;
 			for (int i = 0; i < steps.size(); i++) {
 				int x = 64 + i * (column + gap);
 				Point point = section.points().get(i);
-				tx(x, top, column, point.head(), 23, 16, 2, 700, t.ink(), "center", 1.3);
+				tx(x, headingY, column, point.head(), 23, 16, 2, 700, t.ink(), "center", 1.3);
 				List<String> values = steps.get(i).bottomToTop();
 				if (values.isEmpty()) {
 					tx(x, baseline - 28, column, "빈 스택", 18, 16, 1, 600, t.body(), "center", 1.3);
@@ -481,12 +482,19 @@ final class SlideLayouts {
 					boolean isTop = j == values.size() - 1;
 					box(x + 10, y, column - 20, cell, isTop ? t.accent() : t.surface(), 0, t.accent(), 2);
 					String color = isTop ? t.onAccent() : t.ink();
-					int labelWidth = isTop ? 56 : 0;
+					int labelWidth = isTop ? 40 : 0;
 					if (isTop) {
 						tx(x + 16, y + (cell - 18) / 2, labelWidth, "TOP", 15, 13, 1, 700, color, "left", 1.2);
 					}
-					tx(x + 16 + labelWidth, y + (cell - 23) / 2, column - 32 - labelWidth,
-							values.get(j), 19, 14, 1, 700, color, "center", 1.2);
+					int valueWidth = column - 32 - 2 * labelWidth;
+					String value = values.get(j);
+					Fit valueFit = fit(value, valueWidth, 19, 14, 1, 700, false);
+					int valueHeight = valueFit.height(1.2);
+					if (valueHeight > cell) {
+						return false;
+					}
+					put(x + 16 + labelWidth, y + (cell - valueHeight) / 2, valueWidth,
+							value, valueFit, 700, color, "center", 1.2, false);
 				}
 				rect(x + 6, baseline, column - 12, 3, t.accent());
 				Fit body = rowBody(point.body(), column, 150);

@@ -60,6 +60,9 @@ class StackTraceTests {
 			assertThat(cells.get(0).y()).isGreaterThan(cells.get(1).y());
 			assertThat(cells.get(1).y()).isGreaterThan(cells.get(2).y());
 			assertThat(cells.get(0).y()).isEqualTo(cells.get(3).y()).isEqualTo(cells.get(5).y());
+			assertThat(cells.get(2).x() * 2 + cells.get(2).width()).isEqualTo(cells.get(0).x() * 2 + cells.get(0).width());
+			Element firstHeading = slide.elements().stream().filter(e -> e.content().path("text").asString("").equals("push 10, 20, 30")).findFirst().orElseThrow();
+			assertThat(cells.get(2).y() - firstHeading.y() - firstHeading.height()).isBetween(20, 50);
 			assertThat(slide.elements()).filteredOn(e -> "TOP".equals(e.content().path("text").asString(""))).hasSize(3);
 			assertThat(slide.elements()).anyMatch(e -> e.content().path("text").asString("").startsWith("출처:"));
 		}
