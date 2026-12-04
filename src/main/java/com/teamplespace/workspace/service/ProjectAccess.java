@@ -36,6 +36,19 @@ public class ProjectAccess {
 		}
 	}
 
+	public void requireActiveSlide(UUID projectId, UUID slideId) {
+		jdbc.sql("""
+				SELECT 1 FROM slides s JOIN presentations p ON p.id = s.presentation_id
+				WHERE s.project_id = UUID_TO_BIN(:project) AND s.id = UUID_TO_BIN(:slide)
+				AND s.generation = p.generation AND s.deleted_at IS NULL AND p.state = 'ready'
+				""")
+			.param("project", projectId.toString())
+			.param("slide", slideId.toString())
+			.query(Integer.class)
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+	}
+
 	public boolean isOwner(UUID projectId, UUID userId) {
 		return jdbc.sql("SELECT COUNT(*) FROM projects WHERE id = UUID_TO_BIN(:project) AND owner_user_id = UUID_TO_BIN(:user)")
 			.param("project", projectId.toString())

@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.springframework.stereotype.Component;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.security.Actor;
@@ -24,11 +25,11 @@ import com.teamplespace.workspace.service.ProjectAccess;
 @Component
 public class Viewers {
 
-	public record Viewer(UUID userId, String tab) {
+	public record Viewer(UUID userId, String tab, @JsonInclude(JsonInclude.Include.NON_NULL) UUID slideId) {
 	}
 
 	// 창 하나의 마지막 알림. 떠난 창은 tab 없이 순번과 함께 남겨 늦게 도착한 그 창의 이전 알림을 버린다
-	private record View(String tab, Long seq, long order, Instant at) {
+	private record View(String tab, UUID slideId, Long seq, long order, Instant at) {
 	}
 
 	static final Set<String> TABS = Set.of("overview", "materials", "outline", "design", "slides", "settings");
@@ -53,7 +54,7 @@ public class Viewers {
 
 	// 탭이 없으면 그 창이 프로젝트 화면을 떠난 것이다. 같은 사람은 아직 열린 창 가운데 마지막으로 알린 탭으로 보인다
 	// 같은 창의 알림은 seq가 더 큰 것만 받는다. 늦게 도착한 이전 알림이 최신 상태를 덮지 않는다
-	public void view(Actor actor, UUID projectId, String tab, String viewId, Long seq) {
+	public void view(Actor actor, UUID projectId, String tab, String viewId, Long seq, UUID slideId) {
 		access.requireMember(projectId, actor.userId());
 		if (viewId != null && (viewId.isBlank() || viewId.length() > 64)) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "viewId", "INVALID", "창 식별자를 확인해 주세요.");
@@ -63,6 +64,12 @@ public class Viewers {
 		}
 		if (tab != null && !TABS.contains(tab)) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "tab", "INVALID", "탭 이름을 확인해 주세요.");
+		}
+		if (slideId != null) {
+			if (!"slides".equals(tab)) {
+				throw ApiException.field(ErrorCode.VALIDATION_FAILED, "slideId", "INVALID", "슬라이드 탭을 확인해 주세요.");
+			}
+			access.requireActiveSlide(projectId, slideId);
 		}
 		String key = viewId == null ? "" : viewId;
 		// 프로젝트별 갱신과 빈 목록 정리를 같은 원자적 연산으로 처리해 정리 중인 목록에 쓴 알림이 사라지지 않게 한다
@@ -77,11 +84,11 @@ public class Viewers {
 				// 창을 구분하지 않은 떠남은 이 사람의 표시를 모두 지운다. 순번이 있으면 늦은 이전 알림을 막도록 남긴다
 				views.clear();
 				if (seq != null) {
-					views.put(key, new View(null, seq, order.incrementAndGet(), clock.instant()));
+					views.put(key, new View(null, null, seq, order.incrementAndGet(), clock.instant()));
 				}
 			}
 			else {
-				views.put(key, new View(tab, seq, order.incrementAndGet(), clock.instant()));
+				views.put(key, new View(tab, slideId, seq, order.incrementAndGet(), clock.instant()));
 			}
 			if (views.isEmpty()) {
 				current.remove(actor.userId());
@@ -105,7 +112,7 @@ public class Viewers {
 					.stream()
 					.filter(view -> view.tab() != null)
 					.max(Comparator.comparingLong(View::order))
-					.ifPresent(view -> found.add(new Viewer(user, view.tab())));
+					.ifPresent(view -> found.add(new Viewer(user, view.tab(), view.slideId())));
 			});
 			return current.isEmpty() ? null : current;
 		});
