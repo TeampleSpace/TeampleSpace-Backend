@@ -222,7 +222,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | AI 수정 적용 | `POST /v1/ai-proposals/{proposalId}/apply` | `SlideRevisionApplied` | 구현. 제안 식별자는 작업 식별자다. 요청자만 적용한다. 모든 대상이 기준 버전 그대로일 때만 요소 수정 경로로 한 번에 반영하고, 하나라도 바뀌었으면 아무것도 바꾸지 않고 `VERSION_CONFLICT`다 | 4단계 |
 | 이벤트 구독 | `GET /v1/projects/{projectId}/events` | `Event`, `SnapshotRequired` | 구현. `Last-Event-ID`가 없으면 연결한 뒤의 이벤트만 보낸다. 참여 권한을 잃으면 연결을 끝낸다 | 4단계 |
 | 커서 위치 | `POST /v1/projects/{projectId}/presence` | `PresenceUpdateRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 10초 동안 새 위치가 없거나 `slideId`가 null이면 목록에서 빠진다. 같은 사람의 여러 탭은 마지막 위치 하나다 | 4단계 |
-| 보는 탭 | `PUT /v1/projects/{projectId}/viewing` | `ViewingRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 20초 동안 새 알림이 없거나 `tab`이 null이면 목록에서 빠진다. 같은 사람은 열린 창 가운데 마지막으로 알린 탭으로 보인다. `viewId`를 실으면 떠남은 그 창만 지우고 같은 사람의 다른 창은 남으며, `seq`를 실으면 같은 창에서 늦게 도착한 이전 알림은 버린다 | 4단계 |
+| 보는 탭 | `PUT /v1/projects/{projectId}/viewing` | `ViewingRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 슬라이드 탭에서는 현재 페이지의 `slideId`를 함께 보내며 다른 팀원의 `viewers.updated` 목록에 전달된다. 20초 동안 새 알림이 없거나 `tab`이 null이면 목록에서 빠진다. 같은 사람은 열린 창 가운데 마지막으로 알린 탭으로 보인다. `viewId`를 실으면 떠남은 그 창만 지우고 같은 사람의 다른 창은 남으며, `seq`를 실으면 같은 창에서 늦게 도착한 이전 알림은 버린다 | 4단계 |
 | 메모 조각 목록 | `GET /v1/materials/{materialId}/memo-updates?after=` | `MemoUpdateList` | 구현. 메모 자료만 쓰고 한 번에 500개까지 돌려준다 | 4단계 |
 | 메모 조각 추가 | `POST /v1/materials/{materialId}/memo-updates` | `MemoUpdateRequest`, `MemoUpdateCreated` | 구현. 201로 응답하고 같은 프로젝트 구독에 `memo.updated`를 보낸다. 조각은 512KB까지다. `initial`이 true인데 조각이 이미 있으면 `MATERIAL_STATE_CONFLICT`이고 목록부터 다시 읽는다 | 4단계 |
 | 메모 조각 압축 | `POST /v1/materials/{materialId}/memo-updates/compaction` | `MemoCompactRequest` | 구현. 204로 응답한다. 덩어리는 8MB까지다 | 4단계 |

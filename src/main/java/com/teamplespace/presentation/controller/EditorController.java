@@ -150,8 +150,20 @@ public class EditorController {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "seq", "INVALID", "알림 순번을 확인해 주세요.");
 		}
 		viewers.view(actor, projectId, tab.isNull() ? null : tab.asString(),
-				viewId.isMissingNode() ? null : viewId.asString(), seq.isMissingNode() ? null : seq.asLong());
+				viewId.isMissingNode() ? null : viewId.asString(), seq.isMissingNode() ? null : seq.asLong(),
+				viewedSlide(body.path("slideId")));
 		return ResponseEntity.noContent().build();
+	}
+
+	private static UUID viewedSlide(JsonNode value) {
+		if (value.isMissingNode() || value.isNull()) {
+			return null;
+		}
+		String slideId = value.asString("");
+		if (!slideId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "slideId", "INVALID", "슬라이드 식별자를 확인해 주세요.");
+		}
+		return UUID.fromString(slideId);
 	}
 
 	// 설정으로 켠 개발과 시험 환경에서만 동작하고 그 밖에는 없는 경로처럼 응답한다

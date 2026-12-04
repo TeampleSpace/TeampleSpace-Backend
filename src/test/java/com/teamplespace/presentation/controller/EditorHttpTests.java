@@ -313,8 +313,25 @@ class EditorHttpTests extends HttpIntegrationSupport {
 		assertThat(json.readTree(firstNamed(stream, "viewers.updated").get("data")).get("viewers")).isEmpty();
 		owner.request("PUT", path, json.createObjectNode().put("tab", "outline").put("seq", "x"), 422);
 
+		String slide = sampleElement(owner, project, 0, 1).get("slideId").asString();
+		ObjectNode page = tab.deepCopy().put("tab", "slides").put("slideId", slide).put("seq", 4);
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/ViewingRequest", page.toString())).isEmpty();
+		owner.request("PUT", path, page, 204);
+		String viewingPage = firstNamed(stream, "viewers.updated").get("data");
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/ViewersUpdated", viewingPage)).isEmpty();
+		assertThat(json.readTree(viewingPage).get("viewers").get(0).get("slideId").asString()).isEqualTo(slide);
+		owner.request("PUT", path, page.deepCopy().put("tab", "materials"), 422);
+		owner.request("PUT", path, page.deepCopy().put("slideId", "invalid"), 422);
+		owner.request("PUT", path, page.deepCopy().put("slideId", UUID.randomUUID().toString()), 404);
+		stranger.request("PUT", path, page, 404);
+		String privateProject = createProject(stranger, "다른 프로젝트");
+		String privateSlide = sampleElement(stranger, privateProject, 0, 0).get("slideId").asString();
+		owner.request("PUT", path, page.deepCopy().put("slideId", privateSlide), 404);
+
 		// 소수 순번은 잘라 받지 않고 거절해 보던 탭을 바꾸지 않는다
-		owner.request("PUT", path, tab.deepCopy().put("seq", 5), 204);
+		ObjectNode legacy = tab.deepCopy().put("seq", 5).putNull("slideId");
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/ViewingRequest", legacy.toString())).isEmpty();
+		owner.request("PUT", path, legacy, 204);
 		assertThat(json.readTree(firstNamed(stream, "viewers.updated").get("data")).get("viewers").get(0).get("tab").asString())
 			.isEqualTo("materials");
 		owner.request("PUT", path, tab.deepCopy().put("tab", "design").put("seq", 5.5), 422);
