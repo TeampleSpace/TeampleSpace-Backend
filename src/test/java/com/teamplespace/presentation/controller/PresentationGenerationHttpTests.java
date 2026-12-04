@@ -94,6 +94,24 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void queuedPreviousPromptUsesItsOriginalSchemaAndPublishesOnce() throws Exception {
+		Browser owner = signup("기존 발표 작업");
+		String project = createProject(owner, "기존 입력 확인");
+		String source = memo(owner, project, "선택 자료");
+		saveOutline(owner, project, 1, source);
+		saveTemplate(owner, project, 1, owner.get("/templates").get("items").get(0));
+		JsonNode job = owner.post("/projects/" + project + "/presentation-jobs", request(2, 2, source), 202);
+		jdbc.sql("UPDATE jobs SET input_snapshot = JSON_SET(input_snapshot, '$.input.promptVersion', 'presentation-v7') WHERE id = UUID_TO_BIN(?)")
+			.param(job.get("id").asString()).update();
+		runUntilDone(job);
+		assertThat(owner.get(path(job)).get("status").asString()).isEqualTo("succeeded");
+		assertThat(calls.get()).isOne();
+		assertThat(presentations(project)).isOne();
+		assertThat(providerRequest.get().at("/text/format/schema/$defs/slide/properties").has("stackTrace")).isFalse();
+		assertThat(providerRequest.get().get("instructions").asString()).doesNotContain("stackTrace");
+	}
+
+	@Test
 	void generatesOneDocumentFromPinnedOutlineDesignAndSources() throws Exception {
 		Browser owner = signup("발표 생성 소유자");
 		Browser member = signup("발표 생성 팀원");
@@ -141,6 +159,7 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		jobs.run(claim(queued));
 		assertThat(calls.get()).isEqualTo(2);
 		JsonNode sent = providerRequest.get();
+		assertThat(sent.at("/text/format/schema/$defs/slide/properties").has("stackTrace")).isTrue();
 		assertThat(sent.get("store").asBoolean()).isFalse();
 		assertThat(sent.get("model").asString()).isEqualTo("presentation-test-model");
 		JsonNode prompt = json.readTree(sent.get("input").asString());
