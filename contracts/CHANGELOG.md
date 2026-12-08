@@ -5,6 +5,11 @@
 
 지금의 기준 커밋은 `b20c86f`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-08 AI 자료 조사 이어 묻기
+
+- 조사 요청에 followUpJobId를 보내면 앞선 질문과 답변을 맥락으로 이어서 조사한다
+- 이어 묻는 조사는 `targetType`이 `research_thread`이고 `targetId`가 대화의 첫 조사다. research에 threadId와 followUpJobId가 담긴다
+
 ## 2026-12-04 슬라이드 도형의 선형 그라디언트
 
 기준 커밋은 `b20c86f`다.

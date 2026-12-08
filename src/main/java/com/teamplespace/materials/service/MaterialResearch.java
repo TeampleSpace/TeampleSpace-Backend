@@ -2,6 +2,7 @@ package com.teamplespace.materials.service;
 
 import java.util.UUID;
 
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,12 +26,19 @@ import tools.jackson.databind.node.ObjectNode;
 public class MaterialResearch implements JobHandler {
 
 	static final String TYPE = "material_research";
+	static final String THREAD = "research_thread";
 	private static final String PROMPT_VERSION = "material-research-v1";
 	static final int TOPIC_MAX = 200;
 	// 사용자 한 명이 한 시간에 요청할 수 있는 조사 수
 	private static final int HOURLY_LIMIT = 20;
+	// 이어 묻는 조사에 맥락으로 보내는 앞선 질문과 답변의 수와 답변 길이
+	static final int TURNS_MAX = 3;
+	static final int TURN_TEXT_MAX = 3000;
 
 	record Input(String topic, String model, String promptVersion) {
+	}
+
+	private record Previous(String status, JsonNode snapshot, JsonNode result) {
 	}
 
 	private final ObjectMapper json;
@@ -40,10 +48,12 @@ public class MaterialResearch implements JobHandler {
 	private final AuthService auth;
 	private final OpenAiResearchClient provider;
 	private final ResearchApplications applications;
+	private final JdbcClient jdbc;
 
 	public MaterialResearch(ObjectMapper json, ProjectAccess access, JobQueue jobs, IdempotencyStore idempotency,
-			AuthService auth, OpenAiResearchClient provider, ResearchApplications applications) {
+			AuthService auth, OpenAiResearchClient provider, ResearchApplications applications, JdbcClient jdbc) {
 		this.applications = applications;
+		this.jdbc = jdbc;
 		this.json = json;
 		this.access = access;
 		this.jobs = jobs;
@@ -71,11 +81,22 @@ public class MaterialResearch implements JobHandler {
 		auth.rateLimit("research:" + actor, HOURLY_LIMIT, 3600);
 		var snapshot = json.createObjectNode();
 		snapshot.set("input", json.valueToTree(new Input(topic, provider.model(), PROMPT_VERSION)));
-		var target = applications.target(projectId, actor, body);
-		if (target != null) {
-			snapshot.set("target", json.valueToTree(target));
+		UUID thread = null;
+		if (body.has("followUpJobId")) {
+			if (body.size() != 2) throw new ApiException(ErrorCode.VALIDATION_FAILED);
+			var conversation = conversation(projectId, body.get("followUpJobId"));
+			snapshot.set("conversation", conversation);
+			thread = UUID.fromString(conversation.get("threadId").asString());
 		}
-		UUID jobId = jobs.register(projectId, actor, TYPE, "project", projectId, snapshot);
+		else {
+			var target = applications.target(projectId, actor, body);
+			if (target != null) {
+				snapshot.set("target", json.valueToTree(target));
+			}
+		}
+		// 이어 묻는 조사는 대화의 첫 조사를 대상으로 등록해 대화별로 조회한다
+		UUID jobId = thread == null ? jobs.register(projectId, actor, TYPE, "project", projectId, snapshot)
+				: jobs.register(projectId, actor, TYPE, THREAD, thread, snapshot);
 		var response = json.valueToTree(jobs.get(actor, jobId));
 		idempotency.complete(key, true, 202, json.writeValueAsString(response), jobId);
 		return response;
@@ -91,7 +112,7 @@ public class MaterialResearch implements JobHandler {
 		Input input = input(job);
 		requireMember(job);
 		var context = applications.context(job);
-		return provider.research(input.model(), input.topic(), context);
+		return provider.research(input.model(), input.topic(), context, job.input().path("conversation").get("turns"));
 	}
 
 	@Override
@@ -125,6 +146,45 @@ public class MaterialResearch implements JobHandler {
 		catch (ApiException ex) {
 			throw new JobFailure("JOB_RESEARCH_ACCESS_REVOKED", "프로젝트 접근 권한이 없어 조사하지 않았어요.", false);
 		}
+	}
+
+	// 같은 프로젝트에서 성공한 새 조사에만 이어 묻는다. 앞선 질문과 답변은 등록할 때 고정한다
+	private ObjectNode conversation(UUID projectId, JsonNode value) {
+		UUID previous;
+		try {
+			previous = UUID.fromString(value.asString(""));
+			if (!previous.toString().equalsIgnoreCase(value.asString())) throw new IllegalArgumentException();
+		}
+		catch (IllegalArgumentException ex) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "followUpJobId", "INVALID", "이어 물을 조사를 선택해 주세요.");
+		}
+		var row = jdbc.sql("""
+				SELECT status, CAST(input_snapshot AS CHAR), CAST(result_ref AS CHAR) FROM jobs
+				WHERE project_id = UUID_TO_BIN(?) AND id = UUID_TO_BIN(?) AND type = ?
+				""").params(projectId.toString(), previous.toString(), TYPE)
+			.query((rs, n) -> new Previous(rs.getString(1), json.readTree(rs.getString(2)),
+					rs.getString(3) == null ? null : json.readTree(rs.getString(3))))
+			.optional().orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+		JsonNode snapshot = row.snapshot();
+		JsonNode result = row.result();
+		if (!"succeeded".equals(row.status()) || result == null || snapshot.has("target")) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "followUpJobId", "NOT_FOLLOWABLE",
+					"완료된 새 조사에만 이어서 물을 수 있어요.");
+		}
+		JsonNode earlier = snapshot.path("conversation");
+		var turns = json.createArrayNode();
+		for (JsonNode turn : earlier.path("turns")) turns.add(turn);
+		String answer = result.path("markdown").asString("");
+		if (answer.codePointCount(0, answer.length()) > TURN_TEXT_MAX) {
+			answer = answer.substring(0, answer.offsetByCodePoints(0, TURN_TEXT_MAX));
+		}
+		turns.addObject().put("topic", snapshot.path("input").path("topic").asString("")).put("answer", answer);
+		while (turns.size() > TURNS_MAX) turns.remove(0);
+		var conversation = json.createObjectNode()
+			.put("threadId", earlier.path("threadId").asString(previous.toString()))
+			.put("previousJobId", previous.toString());
+		conversation.set("turns", turns);
+		return conversation;
 	}
 
 	private static String topic(JsonNode body) {

@@ -581,7 +581,9 @@
             "materialTitle": { "type": "string" },
             "materialKind": { "enum": ["memo", "link", "file"] },
             "appliedMaterialId": { "$ref": "#/$defs/Uuid" },
-            "applicationConflict": { "type": "boolean" }
+            "applicationConflict": { "type": "boolean" },
+            "threadId": { "$ref": "#/$defs/Uuid", "description": "이어 묻는 조사가 속한 대화의 첫 조사" },
+            "followUpJobId": { "$ref": "#/$defs/Uuid", "description": "바로 앞에서 이어 물은 조사" }
           }
         },
         "resultRef": { "type": ["object", "null"] },

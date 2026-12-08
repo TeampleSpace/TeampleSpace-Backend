@@ -588,6 +588,11 @@ public class JobQueue {
 				research.set("materialTitle", target.get("title"));
 				research.set("materialKind", target.get("kind"));
 			}
+			JsonNode conversation = snapshot.path("conversation");
+			if (conversation.isObject()) {
+				research.set("threadId", conversation.get("threadId"));
+				research.set("followUpJobId", conversation.get("previousJobId"));
+			}
 			if (result instanceof ObjectNode object) {
 				for (String key : List.of("appliedMaterialId", "applicationConflict")) {
 					if (object.has(key)) {
