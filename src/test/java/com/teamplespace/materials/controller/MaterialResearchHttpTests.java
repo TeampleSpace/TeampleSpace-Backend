@@ -149,9 +149,13 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		String apply = path + "/" + job.get("id").asString() + "/apply";
 		JsonNode history = owner.get("/projects/" + project + "/jobs?type=material_research").path("items").get(0);
 		assertThat(history.path("research").path("topic").asString()).isEqualTo("연결 리스트");
-		owner.post(apply, Map.of("title", "연결 리스트"), 409);
+		assertThat(history.path("research").path("requester").path("id").asString()).isEqualTo(member.userId);
+		assertThat(history.path("research").path("requester").path("name").asString()).isEqualTo("자료 반영 팀원");
+		member.post(apply, Map.of("title", "연결 리스트"), 409);
 		jobs.run(claim(job));
-		JsonNode created = owner.post(apply, Map.of("title", "연결 리스트"), 200).path("material");
+		// 다른 팀원의 조사 결과는 읽기만 한다
+		owner.post(apply, Map.of("title", "연결 리스트"), 403);
+		JsonNode created = member.post(apply, Map.of("title", "연결 리스트"), 200).path("material");
 		JsonNode again = member.post(apply, Map.of("title", "다른 이름"), 200).path("material");
 		assertThat(again.path("id")).isEqualTo(created.path("id"));
 		assertThat(owner.get(jobPath(job)).path("research").path("appliedMaterialId")).isEqualTo(created.path("id"));
@@ -183,6 +187,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		member.request("POST", path, Map.of("topic", "주제", "followUpJobId", firstId, "operation", "append"), 422,
 				UUID.randomUUID().toString());
 
+		owner.request("POST", path, input, 403, UUID.randomUUID().toString());
 		JsonNode second = member.post(path, input, 202);
 		assertThat(second.path("targetType").asString()).isEqualTo("research_thread");
 		assertThat(second.path("targetId").asString()).isEqualTo(firstId);
@@ -211,7 +216,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		String list = "/projects/" + project + "/jobs?type=material_research";
 		assertThat(owner.get(list + "&targetType=project").path("items")).hasSize(1);
 		assertThat(owner.get(list + "&targetType=research_thread&targetId=" + firstId).path("items")).hasSize(4);
-		JsonNode saved = owner.post(path + "/" + second.path("id").asString() + "/apply", Map.of("title", "삽입 비용"), 200);
+		JsonNode saved = member.post(path + "/" + second.path("id").asString() + "/apply", Map.of("title", "삽입 비용"), 200);
 		assertThat(saved.path("material").path("createdFrom").asString()).isEqualTo("research");
 	}
 
@@ -246,7 +251,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		assertThat(owner.get(jobPath(job)).path("research").path("appliedMaterialId").asString()).isEqualTo(material);
 		String apply = path + "/" + job.get("id").asString() + "/apply";
 		owner.post("/projects/" + otherProject + "/research-jobs/" + job.get("id").asString() + "/apply", Map.of(), 404);
-		JsonNode saved = owner.post(apply, Map.of(), 200).path("material");
+		JsonNode saved = member.post(apply, Map.of(), 200).path("material");
 		assertThat(member.post(apply, Map.of(), 200).path("material").path("version")).isEqualTo(saved.path("version"));
 		assertThat(saved.path("memoEpoch").asLong()).isEqualTo(1);
 		owner.request("PATCH", "/materials/" + material, Map.of("expectedVersion", saved.get("version").asLong(),
