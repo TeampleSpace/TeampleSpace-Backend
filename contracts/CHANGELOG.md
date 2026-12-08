@@ -10,6 +10,7 @@
 기준 커밋은 `5ba17f3`이다.
 
 - 조사 요청에 followUpJobId를 보내면 앞선 질문과 답변을 맥락으로 이어서 조사한다
+- 작업의 research에 요청한 팀원 requester가 담긴다. 이어 묻기와 apply는 요청한 팀원만 할 수 있고 다른 팀원은 `FORBIDDEN`이다
 - 이어 묻는 조사는 `targetType`이 `research_thread`이고 `targetId`가 대화의 첫 조사다. research에 threadId와 followUpJobId가 담긴다
 
 ## 2026-12-04 슬라이드 도형의 선형 그라디언트

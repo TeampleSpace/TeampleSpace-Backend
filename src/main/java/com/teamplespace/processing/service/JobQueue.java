@@ -581,6 +581,10 @@ public class JobQueue {
 		JsonNode result = rs.getString("result_ref") == null ? null : json.readTree(rs.getString("result_ref"));
 		if ("material_research".equals(rs.getString("type"))) {
 			var research = json.createObjectNode().put("topic", snapshot.path("input").path("topic").asString());
+			// 대화는 팀원 모두 읽고 질문한 사람만 이어 간다
+			research.putObject("requester").put("id", rs.getString("requester_id")).put("name", jdbc
+				.sql("SELECT display_name FROM users WHERE id = UUID_TO_BIN(?)").param(rs.getString("requester_id"))
+				.query(String.class).optional().orElse(""));
 			JsonNode target = snapshot.path("target");
 			research.put("operation", target.path("operation").asString("new"));
 			if (target.isObject()) {

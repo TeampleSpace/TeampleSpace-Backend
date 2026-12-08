@@ -85,9 +85,10 @@
 - 성공하면 `resultRef`에 `MaterialResearchResult`가 담긴다. 출처는 검색 도구가 실제로 연 주소와 인용 주소에 있는 것만 남기고, 하나도 없으면 `JOB_RESEARCH_INVALID_RESULT`로 끝난다
 - 새 조사와 내용 추가는 8000자까지 받는다. 수정과 정리는 변경할 구간과 블록 순서만 요청하고 서버에서 원문을 결합한다. 지정한 원문이 없거나 모호한 경우 실패하고 자료를 그대로 둔다. 수정 결과 본문은 100000자까지 반환하며 첨부 자료 메모에는 기존 20000자 저장 한도를 적용한다
 - followUpJobId로 같은 프로젝트에서 성공한 새 조사에 이어 물을 수 있다. 주제와 함께만 보내고 기존 자료 지정과 같이 쓰면 `VALIDATION_FAILED`다. 다른 프로젝트나 없는 작업은 `NOT_FOUND`, 실패하거나 기존 자료를 대상으로 한 작업은 `VALIDATION_FAILED`다
+- 조사는 팀원 모두 읽을 수 있고 research.requester에 요청한 팀원이 담긴다. 이어 묻기와 apply는 요청한 팀원만 할 수 있고 다른 팀원은 `FORBIDDEN`이다
 - 이어 묻는 조사는 등록할 때 앞선 질문과 답변을 최근 3개까지 고정해 제공자에게 함께 보낸다. 답변은 3000자까지 자른다
 - 이어 묻는 조사의 `targetType`은 `research_thread`, `targetId`는 대화의 첫 조사다. 대화 목록은 `targetType=project`, 한 대화의 이어 묻기는 `targetType=research_thread&targetId=첫 조사`로 조회한다. research에 threadId와 followUpJobId가 담긴다
-- 새 조사 결과는 서버에 보관하고 팀원이 제목을 정해 apply로 한 번만 저장한다. 중복 요청은 기존 자료를 돌려준다
+- 새 조사 결과는 서버에 보관하고 요청한 팀원이 제목을 정해 apply로 한 번만 저장한다. 중복 요청은 기존 자료를 돌려준다
 - 기존 자료를 지정하면 완료 트랜잭션에서 개정과 작업을 함께 저장한다. 파일과 링크의 원본은 보존하고 팀 메모를 바꾼다. 다른 팀원이 먼저 수정했으면 결과를 보관하고 research.applicationConflict를 true로 내려준다
 - 공동 편집 중인 메모는 저장된 원문과 편집기의 본문이 일치할 때 expectedVersion, expectedMemoEpoch와 expectedMemoSeq를 보낸다. 등록 시와 완료 시 각각 버전을 비교한다
 - 메모 본문을 갱신하면 협업 조각의 epoch가 증가한다. memo.reset 신호와 조각 목록에 새 epoch가 담긴다. 편집기는 현재 본문으로 다시 시작하고 새 epoch를 조각 추가와 압축에 전달한다. 메모 자료의 memoEpoch를 본문 변경 PATCH의 expectedMemoEpoch에도 전달한다. 이전 epoch의 입력은 VERSION_CONFLICT다

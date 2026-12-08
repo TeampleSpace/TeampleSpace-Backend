@@ -573,9 +573,14 @@
         "research": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["topic", "operation"],
+          "required": ["topic", "operation", "requester"],
           "properties": {
             "topic": { "type": "string" },
+            "requester": {
+              "description": "조사를 요청한 팀원. 이어 묻기와 자료 추가는 이 팀원만 할 수 있다",
+              "type": "object", "additionalProperties": false, "required": ["id", "name"],
+              "properties": { "id": { "$ref": "#/$defs/Uuid" }, "name": { "type": "string" } }
+            },
             "operation": { "enum": ["new", "append", "revise", "organize"] },
             "materialId": { "$ref": "#/$defs/Uuid" },
             "materialTitle": { "type": "string" },

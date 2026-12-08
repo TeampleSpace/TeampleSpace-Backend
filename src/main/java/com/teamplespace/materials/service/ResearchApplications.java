@@ -32,7 +32,7 @@ public class ResearchApplications {
 		}
 	}
 
-	private record SavedJob(String status, JsonNode snapshot, JsonNode result) { }
+	private record SavedJob(String status, JsonNode snapshot, JsonNode result, UUID requester) { }
 
 	private final MaterialService materials;
 	private final JdbcClient jdbc;
@@ -157,12 +157,14 @@ public class ResearchApplications {
 		access.lock(projectId);
 		access.requireMember(projectId, actor);
 		var job = jdbc.sql("""
-				SELECT status, CAST(input_snapshot AS CHAR), CAST(result_ref AS CHAR) FROM jobs
+				SELECT status, CAST(input_snapshot AS CHAR), CAST(result_ref AS CHAR), BIN_TO_UUID(requester_id) FROM jobs
 				WHERE project_id = UUID_TO_BIN(?) AND id = UUID_TO_BIN(?) AND type = 'material_research' FOR UPDATE
 				""").params(projectId.toString(), jobId.toString())
 			.query((rs, n) -> new SavedJob(rs.getString(1), json.readTree(rs.getString(2)),
-					rs.getString(3) == null ? null : json.readTree(rs.getString(3))))
+					rs.getString(3) == null ? null : json.readTree(rs.getString(3)), UUID.fromString(rs.getString(4))))
 			.optional().orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+		// 조사 결과는 질문한 팀원만 자료로 추가한다
+		if (!actor.equals(job.requester())) throw new ApiException(ErrorCode.FORBIDDEN);
 		if (!"succeeded".equals(job.status()) || job.result() == null) {
 			throw new ApiException(ErrorCode.MATERIAL_STATE_CONFLICT);
 		}

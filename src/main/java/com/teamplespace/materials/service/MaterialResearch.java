@@ -38,7 +38,7 @@ public class MaterialResearch implements JobHandler {
 	record Input(String topic, String model, String promptVersion) {
 	}
 
-	private record Previous(String status, JsonNode snapshot, JsonNode result) {
+	private record Previous(String status, JsonNode snapshot, JsonNode result, UUID requester) {
 	}
 
 	private final ObjectMapper json;
@@ -84,7 +84,7 @@ public class MaterialResearch implements JobHandler {
 		UUID thread = null;
 		if (body.has("followUpJobId")) {
 			if (body.size() != 2) throw new ApiException(ErrorCode.VALIDATION_FAILED);
-			var conversation = conversation(projectId, body.get("followUpJobId"));
+			var conversation = conversation(projectId, actor, body.get("followUpJobId"));
 			snapshot.set("conversation", conversation);
 			thread = UUID.fromString(conversation.get("threadId").asString());
 		}
@@ -149,7 +149,7 @@ public class MaterialResearch implements JobHandler {
 	}
 
 	// 같은 프로젝트에서 성공한 새 조사에만 이어 묻는다. 앞선 질문과 답변은 등록할 때 고정한다
-	private ObjectNode conversation(UUID projectId, JsonNode value) {
+	private ObjectNode conversation(UUID projectId, UUID actor, JsonNode value) {
 		UUID previous;
 		try {
 			previous = UUID.fromString(value.asString(""));
@@ -159,12 +159,14 @@ public class MaterialResearch implements JobHandler {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "followUpJobId", "INVALID", "이어 물을 조사를 선택해 주세요.");
 		}
 		var row = jdbc.sql("""
-				SELECT status, CAST(input_snapshot AS CHAR), CAST(result_ref AS CHAR) FROM jobs
+				SELECT status, CAST(input_snapshot AS CHAR), CAST(result_ref AS CHAR), BIN_TO_UUID(requester_id) FROM jobs
 				WHERE project_id = UUID_TO_BIN(?) AND id = UUID_TO_BIN(?) AND type = ?
 				""").params(projectId.toString(), previous.toString(), TYPE)
 			.query((rs, n) -> new Previous(rs.getString(1), json.readTree(rs.getString(2)),
-					rs.getString(3) == null ? null : json.readTree(rs.getString(3))))
+					rs.getString(3) == null ? null : json.readTree(rs.getString(3)), UUID.fromString(rs.getString(4))))
 			.optional().orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+		// 다른 팀원의 대화는 읽기만 한다
+		if (!actor.equals(row.requester())) throw new ApiException(ErrorCode.FORBIDDEN);
 		JsonNode snapshot = row.snapshot();
 		JsonNode result = row.result();
 		if (!"succeeded".equals(row.status()) || result == null || snapshot.has("target")) {
