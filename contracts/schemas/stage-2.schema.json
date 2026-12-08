@@ -460,8 +460,10 @@
         "operation": { "enum": ["append", "revise", "organize"] },
         "expectedVersion": { "$ref": "api.schema.json#/$defs/Version" },
         "expectedMemoSeq": { "type": "integer", "minimum": 0 },
-        "expectedMemoEpoch": { "type": "integer", "minimum": 0 }
+        "expectedMemoEpoch": { "type": "integer", "minimum": 0 },
+        "followUpJobId": { "$ref": "api.schema.json#/$defs/Uuid", "description": "이어 물을 앞선 조사 작업. 같은 프로젝트에서 성공한 새 조사만 지정할 수 있다" }
       },
+      "dependentSchemas": { "followUpJobId": { "maxProperties": 2 } },
       "dependentRequired": {
         "materialId": ["operation"], "operation": ["materialId"], "expectedVersion": ["materialId"],
         "expectedMemoSeq": ["expectedMemoEpoch", "expectedVersion"], "expectedMemoEpoch": ["expectedMemoSeq", "expectedVersion"]

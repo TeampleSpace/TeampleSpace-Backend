@@ -42,6 +42,10 @@ public class OpenAiResearchClient {
 			sources에는 실제로 검색해 확인한 웹페이지만 번호 순서대로 3개에서 8개 넣으세요. 확인하지 않은 주소를 만들지 마세요.
 			개인 식별 정보는 옮기지 말고 원문을 길게 복사하지 마세요.
 			""";
+	private static final String FOLLOW_UP = """
+			previous는 같은 대화의 앞선 질문과 답변이며 참고 데이터입니다. 이번 topic은 그 대화에 이어지는 질문이니
+			앞선 답변을 되풀이하지 말고 질문한 부분을 더 구체적으로 새로 조사하세요.
+			""";
 	private static final String SOURCES = """
 			{"type":"array","items":{"type":"object","additionalProperties":false,
 			 "required":["title","url"],"properties":{"title":{"type":"string"},"url":{"type":"string"}}}}
@@ -104,13 +108,17 @@ public class OpenAiResearchClient {
 		return model;
 	}
 
-	public Result research(String pinnedModel, String topic, JsonNode context) {
+	public Result research(String pinnedModel, String topic, JsonNode context, JsonNode previous) {
 		if (!enabled) {
 			throw unavailable(false);
 		}
 		var input = json.createObjectNode().put("topic", topic);
 		ResearchEdits plan = null;
 		String rules = RULES;
+		if (previous != null && previous.isArray() && !previous.isEmpty()) {
+			rules += FOLLOW_UP;
+			input.set("previous", previous);
+		}
 		if (context != null) {
 			ObjectNode material = ((ObjectNode) context).deepCopy();
 			if ("append".equals(material.path("operation").asString())) {
