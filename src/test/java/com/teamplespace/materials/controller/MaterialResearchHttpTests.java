@@ -159,6 +159,63 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void followUpSendsTheConversationAndListsByThread() throws Exception {
+		Browser owner = signup("이어 묻기 소유자");
+		Browser member = signup("이어 묻기 팀원");
+		String project = createProject(owner, "이어 묻기");
+		String other = createProject(owner, "다른 대화");
+		join(owner, member, project);
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode first = member.post(path, Map.of("topic", "연결 리스트"), 202);
+		String firstId = first.path("id").asString();
+		// 끝나지 않은 조사에는 이어 묻지 않는다
+		assertThat(member.request("POST", path, Map.of("topic", "삽입 비용", "followUpJobId", firstId), 422,
+				UUID.randomUUID().toString()).path("error").path("fieldErrors").get(0).path("field").asString()).isEqualTo("followUpJobId");
+		jobs.run(claim(first));
+
+		var input = Map.of("topic", "삽입 비용을 더 자세히", "followUpJobId", firstId);
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchJobRequest",
+				json.writeValueAsString(input))).isEmpty();
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchJobRequest", json.writeValueAsString(
+				Map.of("topic", "주제", "followUpJobId", firstId, "materialId", firstId, "operation", "append")))).isNotEmpty();
+		owner.request("POST", "/projects/" + other + "/research-jobs", input, 404, UUID.randomUUID().toString());
+		member.request("POST", path, Map.of("topic", "주제", "followUpJobId", "x"), 422, UUID.randomUUID().toString());
+		member.request("POST", path, Map.of("topic", "주제", "followUpJobId", firstId, "operation", "append"), 422,
+				UUID.randomUUID().toString());
+
+		JsonNode second = member.post(path, input, 202);
+		assertThat(second.path("targetType").asString()).isEqualTo("research_thread");
+		assertThat(second.path("targetId").asString()).isEqualTo(firstId);
+		assertThat(second.path("research").path("threadId").asString()).isEqualTo(firstId);
+		assertThat(second.path("research").path("followUpJobId").asString()).isEqualTo(firstId);
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/Job", json.writeValueAsString(second))).isEmpty();
+		jobs.run(claim(second));
+		JsonNode sent = json.readTree(providerRequest.get().path("input").asString());
+		assertThat(sent.path("topic").asString()).isEqualTo("삽입 비용을 더 자세히");
+		assertThat(sent.path("previous")).hasSize(1);
+		assertThat(sent.path("previous").get(0).path("topic").asString()).isEqualTo("연결 리스트");
+		assertThat(sent.path("previous").get(0).path("answer").asString()).contains("과제 조사에 많이 쓴다");
+		assertThat(providerRequest.get().path("instructions").asString()).contains("previous");
+
+		// 대화가 길어져도 같은 대화에 남고 최근 질문만 보낸다
+		JsonNode last = second;
+		for (int turn = 3; turn <= 5; turn++) {
+			last = member.post(path, Map.of("topic", "질문 " + turn, "followUpJobId", last.path("id").asString()), 202);
+			jobs.run(claim(last));
+		}
+		assertThat(last.path("research").path("threadId").asString()).isEqualTo(firstId);
+		JsonNode previous = json.readTree(providerRequest.get().path("input").asString()).path("previous");
+		assertThat(previous).hasSize(3);
+		assertThat(previous.get(2).path("topic").asString()).isEqualTo("질문 4");
+
+		String list = "/projects/" + project + "/jobs?type=material_research";
+		assertThat(owner.get(list + "&targetType=project").path("items")).hasSize(1);
+		assertThat(owner.get(list + "&targetType=research_thread&targetId=" + firstId).path("items")).hasSize(4);
+		JsonNode saved = owner.post(path + "/" + second.path("id").asString() + "/apply", Map.of("title", "삽입 비용"), 200);
+		assertThat(saved.path("material").path("createdFrom").asString()).isEqualTo("research");
+	}
+
+	@Test
 	void workerProtectsConcurrentEditsAndStartsANewMemoEpoch() throws Exception {
 		Browser owner = signup("기존 자료 소유자");
 		Browser member = signup("기존 자료 팀원");
