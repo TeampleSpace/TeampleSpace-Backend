@@ -61,12 +61,14 @@ class ResearchImages {
 		return kept;
 	}
 
-	// 저장 트랜잭션에서 부른다. 이미지와 바로 다음 줄의 출처를 본문 조각으로 돌려주고 복사하지 못한 이미지는 뺀다
+	// 저장 트랜잭션에서 부른다. 확인할 때 받은 파일을 올린 이미지와 같은 형식과 10MB 상한으로 다시 확인해 복사한다
+	// 이미지와 바로 다음 줄의 출처를 본문 조각으로 돌려주고 복사하지 못한 이미지는 뺀다
 	String markdown(UUID projectId, JsonNode images) {
 		StringBuilder text = new StringBuilder();
 		for (JsonNode image : images) {
 			String staged = key(projectId, image.path("url").asString(""));
-			MaterialFileType type = storage.exists(staged) ? MaterialFileType.image(storage.path(staged)) : null;
+			MaterialFileType type = storage.exists(staged) && storage.size(staged) <= MaterialFileType.IMAGE_MAX_BYTES
+					? MaterialFileType.image(storage.path(staged)) : null;
 			if (type == null) {
 				continue;
 			}
