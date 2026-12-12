@@ -3,7 +3,7 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `f7bf33c`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `983f82a`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-12 조사 자료의 팀원 확인 표시와 출처 대조
 
@@ -11,6 +11,15 @@
 - `PUT /v1/materials/{materialId}/verification`으로 현재 개정에 확인 표시를 붙이거나 뗀다. 본문이 바뀌면 `unverified`로 돌아간다
 - `POST /v1/materials/{materialId}/verification-jobs`로 인용 문장과 출처를 대조한다. 결과는 `MaterialVerificationResult`이고 확인 표시를 바꾸지 않는다
 - `featureFlags.materialVerification`과 작업 오류 코드 `JOB_VERIFICATION_PROVIDER_UNAVAILABLE`, `JOB_VERIFICATION_INVALID_RESULT`, `JOB_VERIFICATION_ACCESS_REVOKED`를 추가
+
+## 2026-12-12 요금제와 내 구독 조회
+
+기준 커밋은 `983f82a`다.
+
+- `GET /v1/billing/plans`와 `GET /v1/me/subscription`을 추가했다. 형식은 `billing.schema.json`의 `BillingPlans`, `Subscription`이고 설명은 `billing.md`에 있다
+- 서버에서 구독을 켜면 `featureFlags.billing`이 true가 된다. 꺼져 있으면 두 요청은 `SERVICE_UNAVAILABLE`이다
+- `limits`와 `usage`는 한도 이름을 키로 하는 객체이고 모르는 이름은 무시한다. 금액과 한도는 요금 검토에 따라 바뀌며 바뀌면 `planVersion`이 달라진다
+- 오류 코드 `USAGE_LIMIT_EXCEEDED`(403)를 추가했다. 한도 적용은 다음 변경에서 연다
 
 ## 2026-12-12 AI 자료 조사 대화로 답변 저장
 

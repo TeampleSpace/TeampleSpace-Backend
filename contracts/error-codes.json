@@ -21,6 +21,7 @@
     { "code": "UNSUPPORTED_MEDIA_TYPE", "httpStatus": 415, "retryable": false, "basis": "기술 선택", "meaning": "요청 본문 형식을 지원하지 않는다" },
     { "code": "VALIDATION_FAILED", "httpStatus": 422, "retryable": false, "basis": "기술 선택", "meaning": "입력 내용이 올바르지 않다. 어느 항목인지 알 수 있으면 fieldErrors를 함께 돌려준다" },
     { "code": "RATE_LIMITED", "httpStatus": 429, "retryable": true, "basis": "기술 선택", "meaning": "요청이 너무 잦다. Retry-After를 함께 돌려준다" },
+    { "code": "USAGE_LIMIT_EXCEEDED", "httpStatus": 403, "retryable": false, "basis": "설계", "meaning": "요금제 한도를 넘었다. 상세에 metric, limit, used, resetsAt을 담고 작업, 프로젝트, 업로드를 만들지 않는다" },
     { "code": "INTERNAL_ERROR", "httpStatus": 500, "retryable": false, "basis": "기술 선택", "meaning": "서버가 예상하지 못한 오류로 처리하지 못했다. 내부 정보는 응답에 넣지 않는다" },
     { "code": "SERVICE_UNAVAILABLE", "httpStatus": 503, "retryable": true, "basis": "기술 선택", "meaning": "일시적으로 처리할 수 없다. 다시 시도할 수 있으면 Retry-After를 함께 돌려준다" },
     { "code": "JOB_INPUT_STALE", "httpStatus": null, "retryable": false, "basis": "설계", "meaning": "작업 결과를 게시할 때 입력이 바뀌어 있었다. HTTP 오류가 아니라 작업의 error.code로 전달한다" },
