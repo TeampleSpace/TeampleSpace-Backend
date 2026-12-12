@@ -29,6 +29,28 @@
     },
     "MaterialKind": { "description": "file은 PDF, link는 웹 주소, memo는 마크다운 자료다", "enum": ["file", "link", "memo"] },
     "MaterialCreatedFrom": { "description": "direct는 팀원이 직접 추가한 자료, research는 AI 자료 조사 결과를 저장한 메모다", "enum": ["direct", "research"] },
+    "MaterialVerification": {
+      "description": "팀원 확인 표시. 조사로 만든 메모만 객체이고 나머지 자료는 null이다. 확인한 개정이 현재 개정일 때만 verified이며 본문이 바뀌면 unverified로 돌아간다",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["status", "verifiedBy", "verifiedAt"],
+      "properties": {
+        "status": { "enum": ["unverified", "verified"] },
+        "verifiedBy": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["id", "name"],
+          "properties": {
+            "id": { "$ref": "api.schema.json#/$defs/Uuid" },
+            "name": { "type": "string" }
+          }
+        },
+        "verifiedAt": { "oneOf": [{ "type": "null" }, { "$ref": "api.schema.json#/$defs/Timestamp" }] }
+      },
+      "if": { "type": "object", "properties": { "status": { "const": "verified" } } },
+      "then": { "properties": { "verifiedBy": { "type": "object" }, "verifiedAt": { "type": "string" } } },
+      "else": { "properties": { "verifiedBy": { "type": "null" }, "verifiedAt": { "type": "null" } } }
+    },
     "MaterialStatus": {
       "description": "processing은 분석 중, ready는 원문을 읽을 수 있음, failed는 분석 실패다. 삭제한 자료는 목록과 상세에 나오지 않는다",
       "enum": ["processing", "ready", "failed"]
@@ -51,6 +73,7 @@
         "projectId",
         "kind",
         "createdFrom",
+        "verification",
         "title",
         "status",
         "version",
@@ -73,6 +96,7 @@
         "createdFrom": {
           "$ref": "#/$defs/MaterialCreatedFrom"
         },
+        "verification": { "$ref": "#/$defs/MaterialVerification" },
         "title": {
           "type": "string",
           "minLength": 1,
@@ -351,6 +375,7 @@
         "projectId",
         "kind",
         "createdFrom",
+        "verification",
         "title",
         "description",
         "status",
@@ -378,6 +403,7 @@
         "createdFrom": {
           "$ref": "#/$defs/MaterialCreatedFrom"
         },
+        "verification": { "$ref": "#/$defs/MaterialVerification" },
         "title": {
           "type": "string",
           "minLength": 1,
@@ -448,6 +474,59 @@
       "required": ["expectedRevisionId"],
       "properties": {
         "expectedRevisionId": { "$ref": "api.schema.json#/$defs/Uuid" }
+      }
+    },
+    "MaterialVerificationRequest": {
+      "description": "조사로 만든 메모의 현재 개정에 확인 표시를 붙이거나 뗀다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expectedVersion", "verified"],
+      "properties": {
+        "expectedVersion": { "$ref": "api.schema.json#/$defs/Version" },
+        "verified": { "type": "boolean" }
+      }
+    },
+    "MaterialVerificationResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["material"],
+      "properties": {
+        "material": { "$ref": "#/$defs/Material" }
+      }
+    },
+    "MaterialVerificationJobRequest": {
+      "description": "본문 끝 출처 목록과 [n] 인용이 있는 조사 메모의 현재 개정을 대조한다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expectedRevisionId"],
+      "properties": {
+        "expectedRevisionId": { "$ref": "api.schema.json#/$defs/Uuid" }
+      }
+    },
+    "MaterialVerificationResult": {
+      "description": "material_verification 작업이 성공하면 resultRef에 담기는 대조 결과. 참고용이며 확인 표시를 바꾸지 않는다. revisionId가 자료의 현재 개정과 다르면 이전 본문의 결과다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "revisionId", "claims"],
+      "properties": {
+        "type": { "const": "material_verification" },
+        "revisionId": { "$ref": "api.schema.json#/$defs/Uuid" },
+        "claims": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text", "sourceUrl", "verdict", "note"],
+            "properties": {
+              "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "sourceUrl": { "type": "string", "minLength": 1 },
+              "verdict": { "description": "unreachable은 출처를 가져오지 못해 판단하지 않은 문장이다", "enum": ["supported", "unsupported", "unreachable"] },
+              "note": { "type": "string", "maxLength": 300 }
+            }
+          }
+        }
       }
     },
     "MaterialResearchJobRequest": {

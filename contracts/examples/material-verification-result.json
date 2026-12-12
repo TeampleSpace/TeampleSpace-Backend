@@ -1,0 +1,24 @@
+{
+  "type": "material_verification",
+  "revisionId": "0193a000-0000-7000-8000-0000000000e7",
+  "claims": [
+    {
+      "text": "대학생 다수가 과제 자료 조사에 AI를 쓴다.",
+      "sourceUrl": "https://example.com/survey",
+      "verdict": "supported",
+      "note": "설문에서 응답자 70퍼센트가 과제에 쓴다고 답했다."
+    },
+    {
+      "text": "가이드를 둔 대학이 늘었다.",
+      "sourceUrl": "https://example.org/guide",
+      "verdict": "unsupported",
+      "note": "발췌에 대학 수의 변화는 나오지 않는다."
+    },
+    {
+      "text": "출처 확인 없이 쓰는 사례가 있다.",
+      "sourceUrl": "https://example.net/report",
+      "verdict": "unreachable",
+      "note": "출처를 가져오지 못했어요."
+    }
+  ]
+}
