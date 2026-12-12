@@ -1514,6 +1514,26 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void refundsAreRefusedWhenTheBasePaymentWasCanceledElsewhere() throws Exception {
+		Browser user = signup("밖에서 취소된 결제");
+		confirmed(user);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		String paymentKey = toss.changeStatus(orderId, "PARTIAL_CANCELED");
+		String partial = paymentEvent(paymentKey, "PARTIAL_CANCELED");
+		assertThat(signed(partial).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ?", paymentKey, "partial_canceled");
+		JsonNode refund = user.get("/me/subscription").path("refund");
+		assertThat(refund.path("eligible").asBoolean()).isFalse();
+		assertThat(refund.path("reason").asString()).isEqualTo("canceled");
+		assertThat(refund.path("status").isNull()).isTrue();
+		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+				"BILLING_REFUND_NOT_ALLOWED");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND kind = 'refund'")
+			.param(user.userId).query(Long.class).single()).isZero();
+	}
+
+	@Test
 	void refundsCancelTheUpgradeDifferenceTooAndConfirmAnUnknownCancel() throws Exception {
 		Browser user = signup("상위 변경 뒤 환불");
 		confirmed(user);
