@@ -26,12 +26,13 @@ class JobWorkerTests {
 			release.await();
 			return null;
 		}).when(queue).run(claim);
-		when(queue.heartbeat(claim)).thenThrow(new IllegalStateException("DB 지연")).thenReturn(JobQueue.Lease.HELD);
+		when(queue.heartbeat(claim)).thenThrow(new IllegalStateException("DB 지연"), new AssertionError("예상하지 못한 오류"))
+			.thenReturn(JobQueue.Lease.HELD);
 		JobWorker worker = new JobWorker(queue, 1, Duration.ofMillis(20));
 		try {
 			worker.poll();
-			// 아무도 heartbeat를 부르지 않아도 연장되고 첫 실패 뒤에도 이어진다
-			verify(queue, timeout(2000).atLeast(3)).heartbeat(claim);
+			// 아무도 heartbeat를 부르지 않아도 연장되고 예외나 Error가 난 뒤에도 이어진다
+			verify(queue, timeout(2000).atLeast(4)).heartbeat(claim);
 		}
 		finally {
 			release.countDown();
