@@ -320,6 +320,11 @@ class LinkFetcherTests {
 	@Test
 	void imagesUseTheSameRulesAndOnlyImageResponses() {
 		assertThat(local.fetchImage(base + "/image").bytes()).containsExactly(1, 2, 3);
+		// 리디렉션으로 옮겨 간 주소에도 같은 차단 규칙을 적용한다
+		server.createContext("/to-image", exchange -> redirect(exchange, "/image"));
+		assertThat(local.fetchImage(base + "/to-image").bytes()).containsExactly(1, 2, 3);
+		assertThat(catchThrowableOfType(JobFailure.class, () -> local.fetchImage(base + "/to-metadata")).code())
+			.isEqualTo("LINK_BLOCKED");
 		assertThat(catchThrowableOfType(JobFailure.class, () -> local.fetchImage(base + "/page")).code())
 			.isEqualTo("LINK_UNSUPPORTED_CONTENT");
 		LinkFetcher strict = new LinkFetcher();
