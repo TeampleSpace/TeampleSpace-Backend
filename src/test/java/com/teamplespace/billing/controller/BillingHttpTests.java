@@ -726,10 +726,61 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_webhook_inbox WHERE payment_key = ?").param(paymentKey)
 			.query(Long.class).single()).isEqualTo(2);
 
-		// 우리 결제가 아니면 토스를 부르지 않고 넘긴다
-		String unknown = paymentEvent("fake_pk_unknown", "DONE");
+		// 결제 기록이 없으면 토스를 부르지 않고 한동안 다시 찾는다
+		String unknown = paymentEvent("fake_pk_unknown_" + UUID.randomUUID(), "DONE");
 		assertThat(signed(unknown).statusCode()).isEqualTo(200);
-		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + unknown), "ignored");
+		awaitValue("SELECT error_code FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + unknown),
+				"TRANSACTION_NOT_FOUND");
+		assertThat(jdbc.sql("SELECT state FROM billing_webhook_inbox WHERE event_key = ?").param(sha256("body:" + unknown))
+			.query(String.class).single()).isEqualTo("received");
+	}
+
+	@Test
+	void webhooksBeforeTheApprovalIsStoredAreAppliedLater() throws Exception {
+		// 승인 응답이 늦는 사이 토스에서 결제가 취소되고 그 웹훅이 먼저 온다
+		Browser canceled = signup("저장 전 취소");
+		toss.delayNextApprove(Duration.ofMillis(1500), false);
+		String orderId = confirmAsync(canceled);
+		String paymentKey = toss.changeStatus(orderId, "CANCELED");
+		String event = paymentEvent(paymentKey, "CANCELED");
+		assertThat(signed(event).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + event), "processed");
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ?", paymentKey, "canceled");
+
+		// 승인 응답을 잃고 결과를 확인하는 사이 빌링키가 지워져도 주문 조회로 결제를 찾아 구독을 시작한다
+		Browser deleted = signup("확인 중 삭제");
+		toss.delayNextApprove(Duration.ofMillis(1500), true);
+		confirmAsync(deleted);
+		String customerKey = jdbc.sql("SELECT customer_key FROM billing_customers WHERE user_id = UUID_TO_BIN(?)")
+			.param(deleted.userId).query(String.class).single();
+		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\""
+				+ toss.billingKey(customerKey) + "\"}}";
+		assertThat(signed(body).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + body), "processed");
+		String checkout = jdbc.sql("SELECT BIN_TO_UUID(id) FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)")
+			.param(deleted.userId).query(String.class).single();
+		JsonNode status = awaitStatus(deleted, checkout, "succeeded");
+		assertThat(status.path("subscription").path("status").asString()).isEqualTo("active");
+		assertThat(status.path("subscription").path("paymentMethod").isNull()).isTrue();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(deleted.userId).query(Long.class).single()).isEqualTo(1);
+	}
+
+	// 확인을 보내고 토스가 승인을 처리할 때까지만 기다린다. 승인 응답은 아직 저장되지 않았다
+	private String confirmAsync(Browser user) throws Exception {
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		user.request("POST", "/billing/checkouts/" + started.path("checkout").path("id").asString() + "/confirm",
+				register(started, "success"), 202);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE id = UUID_TO_BIN(?)")
+			.param(started.path("checkout").path("id").asString()).query(String.class).single();
+		long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+		while (!toss.approved(orderId) && System.nanoTime() < until) {
+			Thread.sleep(20);
+		}
+		assertThat(toss.approved(orderId)).isTrue();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE order_id = ?").param(orderId).query(Long.class)
+			.single()).isZero();
+		return orderId;
 	}
 
 	private static String paymentEvent(String paymentKey, String status) {

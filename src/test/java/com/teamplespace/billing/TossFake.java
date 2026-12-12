@@ -123,6 +123,11 @@ public final class TossFake {
 		approveSteps.add(new Step(0, true, false, 0, null));
 	}
 
+	// 승인은 바로 하고 응답만 늦춘다. drop이면 늦춘 뒤 응답 없이 끊는다
+	public void delayNextApprove(Duration delay, boolean drop) {
+		approveSteps.add(new Step(delay.toMillis(), drop, false, 0, null));
+	}
+
 	// 승인은 하되 필수 값이 빠진 200 응답을 보낸다
 	public void garbleNextApprove() {
 		approveSteps.add(new Step(0, false, true, 0, null));
