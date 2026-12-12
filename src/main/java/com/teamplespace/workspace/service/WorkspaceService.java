@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.collaboration.service.ProjectEvents;
 import com.teamplespace.identity.config.AuthSettings;
 import com.teamplespace.identity.service.AuthSecrets;
@@ -37,10 +38,11 @@ public class WorkspaceService {
 	private final AuthSettings settings;
 	private final IdempotencyStore idempotency;
 	private final ProjectEvents events;
+	private final BillingService billing;
 	private final ObjectMapper json=new ObjectMapper();
 
-	public WorkspaceService(JdbcClient jdbc,AuthSecrets secrets,AuthSettings settings,IdempotencyStore idempotency,ProjectEvents events) {
-		this.jdbc=jdbc;this.secrets=secrets;this.settings=settings;this.idempotency=idempotency;this.events=events;
+	public WorkspaceService(JdbcClient jdbc,AuthSecrets secrets,AuthSettings settings,IdempotencyStore idempotency,ProjectEvents events,BillingService billing) {
+		this.jdbc=jdbc;this.secrets=secrets;this.settings=settings;this.idempotency=idempotency;this.events=events;this.billing=billing;
 	}
 
 	@Transactional(readOnly=true)
@@ -64,6 +66,7 @@ public class WorkspaceService {
 		var key=key(actor,"POST","/v1/projects",keyValue);
 		var stored=idempotency.findOrClaim(key,CanonicalJson.sha256(json.valueToTree(input)));
 		if(stored.isPresent())return read(stored.get().body());
+		billing.check(actor,BillingService.OWNED_PROJECTS,1);
 		UUID id=UUID.randomUUID();
 		jdbc.sql("INSERT INTO projects(id,name,owner_user_id,topic,presentation_constraints) VALUES(UUID_TO_BIN(?),?,UUID_TO_BIN(?),?,?)")
 			.params(id.toString(),input.name().strip(),actor.toString(),nullable(input.topic()),nullable(input.presentationConstraints())).update();

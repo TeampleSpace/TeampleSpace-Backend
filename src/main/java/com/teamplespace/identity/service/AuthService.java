@@ -1,14 +1,24 @@
 package com.teamplespace.identity.service;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.ResponseCookie;
@@ -29,6 +39,11 @@ import jakarta.servlet.http.HttpServletResponse;
 public class AuthService {
 
 	public static final String COOKIE = "teamplespace_session";
+	private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+
+	private static final AtomicBoolean PROXY_SEEN = new AtomicBoolean();
+
+	private static final Pattern IPV4 = Pattern.compile("((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])");
 	public record Session(UUID id, UUID userId, String token, Instant expiresAt) { }
 	private final JdbcClient jdbc;
 	private final AuthSettings settings;
@@ -82,7 +97,7 @@ public class AuthService {
 	public Map<String, Object> bootstrap(HttpServletRequest request, HttpServletResponse response) {
 		if (!settings.configured()) throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE, 60);
 		Session session = session(request);
-		if (session == null) session = createSession(null, response);
+		if (session == null) session = createAnonymousSession(request, response);
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("status", session.userId() == null ? "anonymous" : "authenticated");
 		result.put("csrfToken", secrets.csrf(session.token()));
@@ -95,7 +110,14 @@ public class AuthService {
 		return result;
 	}
 
-	public Session createSession(UUID userId, HttpServletResponse response) {
+	// 익명 세션은 모두 여기서 만든다. 쿠키를 버려도 같은 주소에서는 계속 받지 못한다
+	public Session createAnonymousSession(HttpServletRequest request, HttpServletResponse response) {
+		String client = clientKey(request, settings.proxySecret());
+		if (client != null) rateLimit("anon-ip:" + client, 120, 3600);
+		return createSession(null, response);
+	}
+
+	private Session createSession(UUID userId, HttpServletResponse response) {
 		UUID id = UUID.randomUUID();
 		String token = secrets.token();
 		Instant expires = Instant.now().plusSeconds(userId == null ? 3600 : 604800);
@@ -119,7 +141,16 @@ public class AuthService {
 			if (jdbc.sql("SELECT COUNT(*) FROM auth_identities WHERE user_id=UUID_TO_BIN(?) AND email_verified=TRUE AND email=?")
 					.params(session.userId().toString(), normalized).query(Integer.class).single() == 0) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 		}
-		rateLimit("email:" + normalized, 5, 3600);
+		String client = clientKey(request, settings.proxySecret());
+		if (client != null) {
+			// 한 주소에서 다른 사람 주소의 몫을 다 쓰지 못하게 주소별로 나눈다
+			rateLimit("ip:" + client, 30, 3600);
+			rateLimit("email-ip:" + normalized + ":" + client, 5, 3600);
+			rateLimit("email:" + normalized, 15, 3600);
+		}
+		else {
+			rateLimit("email:" + normalized, 5, 3600);
+		}
 		rateLimit("browser:" + session.id(), 10, 3600);
 		if (jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=? AND created_at > UTC_TIMESTAMP(6)-INTERVAL 60 SECOND")
 				.param(normalized).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.RATE_LIMITED,60);
@@ -132,6 +163,49 @@ public class AuthService {
 					secrets.hmac(id + ":" + code), Timestamp.from(expires)).update();
 		mail.send(normalized, code);
 		return Map.of("challengeId", id, "expiresAt", expires, "retryAfter", 60);
+	}
+
+	// 인증 요청 제한에 쓰는 접속 주소. 사용자를 구분할 수 없는 주소면 null이다
+	static String clientKey(HttpServletRequest request, String proxySecret) {
+		String remote = request.getRemoteAddr();
+		if (!proxySecret.isEmpty()) {
+			// Vercel이 붙인 비밀이 맞을 때만 방문자 주소 헤더를 믿는다
+			String given = request.getHeader("x-origin-secret");
+			if (given != null && MessageDigest.isEqual(given.getBytes(StandardCharsets.UTF_8), proxySecret.getBytes(StandardCharsets.UTF_8))) {
+				InetAddress visitor = ipLiteral(request.getHeader("x-real-ip"));
+				// 운영에서 Vercel 헤더가 도착하는지 한 번만 남긴다. 값은 남기지 않는다
+				if (PROXY_SEEN.compareAndSet(false, true)) log.info("프록시 비밀이 맞는 요청을 처음 받았습니다. 방문자 주소 헤더 {}", visitor == null ? "없음" : "있음");
+				if (visitor != null) return addressKey(visitor);
+			}
+			// 비밀 없이 들어온 요청은 원격 주소 하나로 묶는다
+			InetAddress address = ipLiteral(remote);
+			return address == null ? String.valueOf(remote) : addressKey(address);
+		}
+		InetAddress address = ipLiteral(remote);
+		if (address == null || address.isLoopbackAddress() || address.isSiteLocalAddress() || address.isLinkLocalAddress()
+				|| address.isAnyLocalAddress() || (address.getAddress().length == 16 && (address.getAddress()[0] & 0xfe) == 0xfc)) {
+			return null;
+		}
+		return addressKey(address);
+	}
+
+	// 주소 형식만 받아 이름 조회를 하지 않는다
+	private static InetAddress ipLiteral(String value) {
+		if (value == null || value.length() > 45 || !(IPV4.matcher(value).matches() || (value.contains(":") && value.matches("[0-9A-Fa-f:.]+")))) {
+			return null;
+		}
+		try {
+			return InetAddress.getByName(value);
+		}
+		catch (UnknownHostException | IllegalArgumentException ex) {
+			return null;
+		}
+	}
+
+	// IPv6는 한 회선이 받는 64비트 단위로 묶는다
+	private static String addressKey(InetAddress address) {
+		byte[] bytes = address.getAddress();
+		return bytes.length == 4 ? address.getHostAddress() : HexFormat.of().formatHex(bytes, 0, 8) + "/64";
 	}
 
 	public void rateLimit(String bucket, int max, int seconds) {
@@ -186,12 +260,14 @@ public class AuthService {
 		if (rotated != 1) throw new ApiException(ErrorCode.UNAUTHENTICATED);
 		UUID userId = identityUser(provider, subject);
 		if (userId == null) {
-			if (email != null && jdbc.sql("SELECT COUNT(*) FROM users WHERE primary_email=?").param(email).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.IDENTITY_CONFLICT);
+			// 네이버 이메일은 검증되지 않아 대표 이메일로 쓰지 않는다
+			boolean verified = email != null && !provider.equals("naver");
+			if (verified && jdbc.sql("SELECT COUNT(*) FROM users WHERE primary_email=?").param(email).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.IDENTITY_CONFLICT);
 			userId = UUID.randomUUID();
 			try {
-				jdbc.sql("INSERT INTO users (id,primary_email) VALUES (UUID_TO_BIN(?),?)").params(userId.toString(), email).update();
+				jdbc.sql("INSERT INTO users (id,primary_email) VALUES (UUID_TO_BIN(?),?)").params(userId.toString(), verified ? email : null).update();
 				jdbc.sql("INSERT INTO auth_identities (id,user_id,provider,subject,email,email_verified) VALUES (UUID_TO_BIN(?),UUID_TO_BIN(?),?,?,?,?)")
-					.params(UUID.randomUUID().toString(), userId.toString(), provider, subject, email, email != null && !provider.equals("naver")).update();
+					.params(UUID.randomUUID().toString(), userId.toString(), provider, subject, email, verified).update();
 			} catch (DuplicateKeyException ex) { throw new ApiException(ErrorCode.IDENTITY_CONFLICT); }
 		}
 		Map<String, Object> user = user(userId);

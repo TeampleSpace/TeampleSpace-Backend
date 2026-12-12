@@ -26,7 +26,10 @@
 
 - 작업은 대기, 실행 중, 성공만 세고 실패와 취소는 세지 않는다. 목차 생성과 슬라이드 AI 수정은 세지 않는다
 - 지금은 모든 사용자가 free이고 `status`도 `free`다. 기간은 한국 시간 달력 월이다. `currentPeriod.start`는 이번 달 1일 0시, `end`는 다음 달 1일 0시이고 UTC로 적는다. 남은 횟수는 이월하지 않는다
-- 한도를 넘는 요청은 `USAGE_LIMIT_EXCEEDED`(403)로 거절하고 작업, 프로젝트, 업로드를 만들지 않는다. 오류 상세에 `metric`, `limit`, `used`, `resetsAt`을 담고 프로젝트 수와 용량의 `resetsAt`은 null이다. 이 오류는 한도 적용을 여는 변경부터 온다
+- 한도는 작업 등록, 프로젝트 생성, 업로드 준비에서 확인한다. 넘는 요청은 `USAGE_LIMIT_EXCEEDED`(403)로 거절하고 작업, 프로젝트, 업로드를 만들지 않는다
+- 오류의 error에 `metric`, `limit`, `used`, `resetsAt`, `planKey`를 담는다. `used`는 이번 요청 전까지의 양이고 `planKey`는 지금 요금제다. 프로젝트 수와 용량의 `resetsAt`은 null이다. 예제는 [error-usage-limit-exceeded.json](examples/error-usage-limit-exceeded.json)이다
+- 업로드 준비는 올릴 파일 크기를 더해 용량 한도를 넘는지 본다. 이전받거나 요금제가 바뀌어 한도를 넘은 프로젝트는 잠그지 않고 새로 만들 때만 막는다
+- 같은 멱등키로 다시 보낸 요청은 저장된 응답을 돌려주고 다시 세지 않는다. 같은 사용자가 여러 프로젝트에서 동시에 요청하면 한도를 한두 건 넘길 수 있다
 
 ## 결제와 카드 등록
 

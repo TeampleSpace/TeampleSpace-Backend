@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "USAGE_LIMIT_EXCEEDED",
+    "message": "이번 기간에 쓸 수 있는 양을 모두 썼어요.",
+    "retryable": false,
+    "metric": "presentationGeneration",
+    "limit": 1,
+    "used": 1,
+    "resetsAt": "2026-12-31T15:00:00Z",
+    "planKey": "free"
+  },
+  "requestId": "req_01JD3Z8K4Q"
+}
