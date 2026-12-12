@@ -8,7 +8,6 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -144,16 +143,17 @@ public class AuthService {
 			// 보내지 못한 코드는 지우고 요청 제한 횟수도 돌려줘 메일이 회복되면 바로 다시 요청할 수 있게 한다
 			transaction.executeWithoutResult(status -> {
 				jdbc.sql("DELETE FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(stored.id().toString()).update();
-				stored.buckets().forEach(bucket -> jdbc.sql("UPDATE auth_rate_limits SET requests=requests-1 WHERE bucket_hash=? AND requests>0")
-					.param(secrets.hash(bucket)).update());
+				// 그 사이 새 구간이 시작됐으면 새 구간의 횟수는 그대로 둔다
+				stored.windows().forEach((bucket, window) -> jdbc.sql("UPDATE auth_rate_limits SET requests=requests-1 WHERE bucket_hash=? AND window_started_at=? AND requests>0")
+					.params(secrets.hash(bucket), window).update());
 			});
 			throw ex;
 		}
 		return Map.of("challengeId", stored.id(), "expiresAt", expires, "retryAfter", 60);
 	}
 
-	// 저장한 코드와 이번 요청을 센 요청 제한 이름
-	private record Stored(UUID id, Collection<String> buckets) {
+	// 저장한 코드와 이번 요청을 센 요청 제한 이름별 구간 시작 시각
+	private record Stored(UUID id, Map<String, Object> windows) {
 	}
 
 	private Stored storeChallenge(HttpServletRequest request, String normalized, String purpose, String code, Instant expires) {
@@ -176,7 +176,11 @@ public class AuthService {
 			limits.put("email:" + normalized, 5);
 		}
 		limits.put("browser:" + session.id(), 10);
-		limits.forEach((bucket, max) -> rateLimit(bucket, max, 3600));
+		Map<String, Object> windows = new LinkedHashMap<>();
+		limits.forEach((bucket, max) -> {
+			rateLimit(bucket, max, 3600);
+			windows.put(bucket, jdbc.sql("SELECT window_started_at FROM auth_rate_limits WHERE bucket_hash=?").param(secrets.hash(bucket)).query().singleValue());
+		});
 		if (jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=? AND created_at > UTC_TIMESTAMP(6)-INTERVAL 60 SECOND")
 				.param(normalized).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.RATE_LIMITED,60);
 		UUID id = UUID.randomUUID();
@@ -184,7 +188,7 @@ public class AuthService {
 				+ " VALUES (UUID_TO_BIN(?),?,?,UUID_TO_BIN(?),UUID_TO_BIN(?),?,'pending',?)")
 			.params(id.toString(), normalized, purpose, session.id().toString(), session.userId() == null ? null : session.userId().toString(),
 					secrets.hmac(id + ":" + code), Timestamp.from(expires)).update();
-		return new Stored(id, limits.keySet());
+		return new Stored(id, windows);
 	}
 
 	// 인증 요청 제한에 쓰는 접속 주소. 사용자를 구분할 수 없는 주소면 null이다
