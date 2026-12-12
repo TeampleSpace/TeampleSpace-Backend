@@ -7,16 +7,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import com.teamplespace.identity.service.AuthService;
+import com.teamplespace.platform.error.ApiException;
+import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.security.Actor;
 import com.teamplespace.workspace.service.ProjectAccess;
 
@@ -27,8 +32,11 @@ import tools.jackson.databind.JsonNode;
 @Component
 public class EventStreams {
 
-	// 연결이 끝나면 클라이언트가 Last-Event-ID로 다시 구독하고 그때 로그인 세션을 다시 확인한다
+	// 연결이 끝나면 클라이언트가 Last-Event-ID로 다시 구독한다
 	private static final Duration LIFETIME = Duration.ofMinutes(5);
+
+	// 한 사용자가 동시에 열 수 있는 구독 수. 프로젝트와 관계없이 센다
+	public static final int PER_USER = 10;
 
 	private static final long POLL_MILLIS = 500;
 
@@ -47,6 +55,11 @@ public class EventStreams {
 
 	private final Signals signals;
 
+	private final AuthService auth;
+
+	// 사용자별 열린 구독 수
+	private final Map<UUID, Integer> opened = new ConcurrentHashMap<>();
+
 	// ponytail: 연결마다 0.5초 간격으로 DB를 조회하고 스레드 하나로 보낸다
 	// 동시 연결이 늘면 커밋 알림으로 깨우고 보내는 스레드를 나눈다
 	private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(task -> {
@@ -56,8 +69,9 @@ public class EventStreams {
 	});
 
 	public EventStreams(ProjectEvents events, ProjectAccess access, Presence presence, Viewers viewers,
-			Signals signals) {
+			Signals signals, AuthService auth) {
 		this.events = events;
+		this.auth = auth;
 		this.access = access;
 		this.presence = presence;
 		this.viewers = viewers;
@@ -68,10 +82,18 @@ public class EventStreams {
 	public SseEmitter open(Actor actor, UUID projectId, String lastEventId) {
 		// 권한 오류는 스트림을 열기 전에 일반 오류 응답으로 알린다
 		access.requireMember(projectId, actor.userId());
+		if (opened.merge(actor.userId(), 1, Integer::sum) > PER_USER) {
+			release(actor.userId());
+			throw new ApiException(ErrorCode.RATE_LIMITED, 5);
+		}
 		String cursor = lastEventId != null ? lastEventId : Long.toString(events.currentSeq(projectId));
 		Subscription subscription = new Subscription(actor, projectId, cursor);
 		subscription.task = poller.scheduleWithFixedDelay(subscription, 0, POLL_MILLIS, TimeUnit.MILLISECONDS);
 		return subscription.emitter;
+	}
+
+	private void release(UUID userId) {
+		opened.computeIfPresent(userId, (user, count) -> count > 1 ? count - 1 : null);
 	}
 
 	@PreDestroy
@@ -103,6 +125,8 @@ public class EventStreams {
 
 		private volatile ScheduledFuture<?> task;
 
+		private final AtomicBoolean released = new AtomicBoolean();
+
 		private Subscription(Actor actor, UUID projectId, String cursor) {
 			this.actor = actor;
 			this.projectId = projectId;
@@ -115,7 +139,11 @@ public class EventStreams {
 		@Override
 		public void run() {
 			try {
-				// 조회할 때마다 프로젝트 참여 여부를 다시 확인한다
+				// 조회할 때마다 로그인 세션과 프로젝트 참여 여부를 다시 확인한다
+				if (!auth.active(actor.sessionId())) {
+					close();
+					return;
+				}
 				ProjectEvents.Replay replay = events.after(actor, projectId, cursor, BATCH);
 				if (replay.snapshotRequired()) {
 					emitter.send(SseEmitter.event()
@@ -200,6 +228,9 @@ public class EventStreams {
 		private void cancel() {
 			if (task != null) {
 				task.cancel(false);
+			}
+			if (released.compareAndSet(false, true)) {
+				release(actor.userId());
 			}
 		}
 

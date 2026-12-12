@@ -344,6 +344,15 @@ public class AuthService {
 		return Map.of("deletionRequestId",id,"status","completed");
 	}
 
+	// 구독처럼 오래 열린 연결이 로그인 세션이 아직 유효한지 다시 확인한다
+	public boolean active(UUID sessionId) {
+		return jdbc.sql("""
+				SELECT COUNT(*) FROM auth_sessions s JOIN users u ON u.id = s.user_id
+				WHERE s.id = UUID_TO_BIN(?) AND s.state IN ('anonymous','active') AND s.expires_at > UTC_TIMESTAMP(6)
+				AND u.status = 'active'
+				""").param(sessionId.toString()).query(Integer.class).single() > 0;
+	}
+
 	public void revoke(UUID sessionId) { jdbc.sql("UPDATE auth_sessions SET state='revoked' WHERE id=UUID_TO_BIN(?)").param(sessionId.toString()).update(); }
 	public void clearCookie(HttpServletResponse response) {
 		response.addHeader("Set-Cookie",ResponseCookie.from(COOKIE,"").httpOnly(true).secure(settings.secureCookie()).sameSite("Lax").path("/").maxAge(0).build().toString());
