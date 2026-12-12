@@ -66,11 +66,17 @@ public class BillingService {
 			throw new IllegalStateException("teamplespace.billing.plans에 free 요금제가 필요합니다");
 		}
 		properties.plans().forEach((key, plan) -> {
-			for (String metric : limits(plan).keySet()) {
+			if (plan == null || plan.amountMinor() < 0) {
+				throw new IllegalStateException("요금제 금액은 0 이상이어야 합니다: " + key);
+			}
+			limits(plan).forEach((metric, limit) -> {
 				if (!METRICS.contains(metric)) {
 					throw new IllegalStateException("알 수 없는 한도 이름입니다: " + key + "." + metric);
 				}
-			}
+				if (limit == null || limit < 0) {
+					throw new IllegalStateException("한도는 0 이상이어야 합니다: " + key + "." + metric);
+				}
+			});
 		});
 		this.enabled = properties.enabled() && keys;
 		this.testMode = keys && client.startsWith("test_");
@@ -135,14 +141,14 @@ public class BillingService {
 				.param(user.toString()).query(Long.class).single();
 		}
 		if (metric.equals(UPLOAD_BYTES)) {
-			// 전송 중인 업로드와 지우지 않은 자료의 파일을 올린 사람 기준으로 더한다
+			// 살아 있는 프로젝트의 전송 중인 업로드와 지우지 않은 자료의 파일을 올린 사람 기준으로 더한다
 			return jdbc.sql("""
 					SELECT COALESCE(SUM(u.size_bytes), 0) FROM uploads u
+					JOIN projects p ON p.id = u.project_id AND p.status = 'active'
 					LEFT JOIN materials m ON m.source_file_id = u.file_object_id
-					LEFT JOIN projects p ON p.id = m.project_id
 					WHERE u.user_id = UUID_TO_BIN(:user)
 					  AND ((u.state = 'prepared' AND u.expires_at > :now)
-					    OR (u.state = 'consumed' AND m.deleted_at IS NULL AND p.status = 'active'))
+					    OR (u.state = 'consumed' AND m.id IS NOT NULL AND m.deleted_at IS NULL))
 					""")
 				.param("user", user.toString())
 				.param("now", utc(clock.instant()))
