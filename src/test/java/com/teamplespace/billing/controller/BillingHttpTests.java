@@ -431,6 +431,9 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(toss.approved(jdbc.sql("""
 				SELECT order_id FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?) ORDER BY created_at DESC LIMIT 1
 				""").param(user.userId).query(String.class).single())).isFalse();
+		assertThat(jdbc.sql("""
+				SELECT provider_failure_code FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?) ORDER BY created_at DESC LIMIT 1
+				""").param(user.userId).query(String.class).single()).isEqualTo("NOT_FOUND_PAYMENT");
 		assertThat(jdbc.sql("SELECT COUNT(*) FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
 			.query(Long.class).single()).isZero();
 		user.post("/billing/checkouts", subscribe("basic"), 201);
@@ -445,6 +448,21 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		user.post("/projects", Map.of("name", "둘째 프로젝트"), 201);
 		user.post("/projects", Map.of("name", "셋째 프로젝트"), 201);
 		assertError(user.post("/projects", Map.of("name", "넷째 프로젝트"), 403).path("error"), "ownedProjects", 3, 3, "basic");
+
+		// 카드사 코드가 없으면 카드로 보여 준다
+		jdbc.sql("UPDATE billing_customers SET card_issuer_code = NULL WHERE user_id = UUID_TO_BIN(?)").param(user.userId).update();
+		assertThat(user.get("/me/subscription").path("paymentMethod").path("cardCompany").asString()).isEqualTo("카드");
+
+		// 갱신 없이 기간이 끝난 구독은 free로 세고 다시 구독할 수 있다
+		jdbc.sql("""
+				UPDATE subscriptions SET current_period_start = UTC_TIMESTAMP(6) - INTERVAL 40 DAY,
+				       current_period_end = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND
+				WHERE user_id = UUID_TO_BIN(?)
+				""").param(user.userId).update();
+		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("free");
+		user.post("/billing/checkouts", subscribe("pro"), 201);
+		assertThat(jdbc.sql("SELECT status FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single()).isEqualTo("expired");
 	}
 
 	@Test
