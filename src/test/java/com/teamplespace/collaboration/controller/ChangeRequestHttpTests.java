@@ -51,6 +51,13 @@ class ChangeRequestHttpTests extends HttpIntegrationSupport {
 		assertThat(member.request("POST", path, body, 201, key)).isEqualTo(created);
 		assertThat(request(owner, projectId, "design_change", design(1, templates.get(1)), 409).get("error").get("code")
 			.asString()).isEqualTo("REQUEST_IN_PROGRESS");
+		String csrf = owner.bootstrap().get("csrfToken").asString();
+		var waiting = owner.raw("POST", "/v1" + path,
+				json.writeValueAsBytes(Map.of("type", "design_change", "payload", design(1, templates.get(1)))),
+				Map.of("Origin", "http://localhost:5174", "X-CSRF-Token", csrf, "Content-Type", "application/json",
+						"Idempotency-Key", UUID.randomUUID().toString()));
+		assertThat(waiting.statusCode()).isEqualTo(409);
+		assertThat(waiting.headers().firstValue("Retry-After")).isPresent();
 		member.request("POST", path, body, 400, null);
 		request(member, projectId, "unknown", Map.of(), 422);
 		outsider.request("POST", path, body, 404, UUID.randomUUID().toString());

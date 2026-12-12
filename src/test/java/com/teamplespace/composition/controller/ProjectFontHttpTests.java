@@ -69,6 +69,30 @@ class ProjectFontHttpTests extends HttpIntegrationSupport {
 		assertThat(builtIn.get("custom").has("fontAssetId")).isFalse();
 	}
 
+	// 프로젝트 글꼴은 20개까지 올린다. 이미 올린 파일은 상한에 닿아도 그대로 돌려준다
+	@Test
+	void projectsKeepAtMostTwentyFonts() throws Exception {
+		Browser owner = signup("글꼴 상한");
+		String path = "/projects/" + createProject(owner, "글꼴 상한") + "/design-fonts";
+		JsonNode first = upload(owner, path, "font0.ttf", variant(0), 200);
+		for (int i = 1; i < 20; i++) {
+			upload(owner, path, "font" + i + ".ttf", variant(i), 200);
+		}
+		JsonNode rejected = upload(owner, path, "font20.ttf", variant(20), 422);
+		JsonNode field = rejected.get("error").get("fieldErrors").get(0);
+		assertThat(field.get("field").asString()).isEqualTo("file");
+		assertThat(field.get("code").asString()).isEqualTo("LIMIT_EXCEEDED");
+		assertThat(upload(owner, path, "again.ttf", variant(0), 200)).isEqualTo(first);
+		assertThat(owner.get(path).get("items")).hasSize(20);
+	}
+
+	// 내용이 조금씩 다른 같은 형식의 글꼴
+	private static byte[] variant(int index) {
+		byte[] bytes = ProjectFontTests.directory(false);
+		bytes[bytes.length - 1] = (byte) (index + 1);
+		return bytes;
+	}
+
 	private JsonNode upload(Browser browser, String path, String name, byte[] bytes, int expected) throws Exception {
 		String csrf = browser.bootstrap().get("csrfToken").asString();
 		var response = browser.raw("POST", "/v1" + path + "?fileName=" + name, bytes,

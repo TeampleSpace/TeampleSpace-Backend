@@ -70,6 +70,8 @@ class JobQueueTests {
 				case "retryable" -> throw new JobFailure("ANALYSIS_FAILED", "자료를 분석하지 못했어요.", true);
 				case "fatal" -> throw new JobFailure("MATERIAL_UNREADABLE", "파일을 읽을 수 없어요.", false);
 				case "crash" -> throw new IllegalStateException("예상하지 못한 오류");
+				case "error" -> throw new AssertionError("예외가 아닌 오류");
+				case "settle-crash" -> throw new JobFailure("MATERIAL_UNREADABLE", "파일을 읽을 수 없어요.", false);
 				case "blocked" -> {
 					started.countDown();
 					boolean waiting = true;
@@ -97,6 +99,9 @@ class JobQueueTests {
 
 		@Override
 		public void settle(Job job, String status) {
+			if (job.input().path("mode").asString("").equals("settle-crash")) {
+				throw new IllegalStateException("정리 중 오류");
+			}
 			settled.add(job.id() + ":" + status);
 		}
 
@@ -179,7 +184,7 @@ class JobQueueTests {
 	@Test
 	void workerConfirmsCancellationBeforeTheHandlerReturns() throws Exception {
 		UUID id = register("blocked");
-		JobWorker worker = new JobWorker(queue, 1);
+		JobWorker worker = new JobWorker(queue, 1, Duration.ofHours(1));
 		try {
 			worker.poll();
 			assertThat(handler.started.await(5, TimeUnit.SECONDS)).isTrue();
@@ -351,6 +356,35 @@ class JobQueueTests {
 		UUID crash = register("crash");
 		queue.run(queue.claim("w").orElseThrow());
 		assertThat(status(crash)).isEqualTo("queued");
+
+		// Exception이 아닌 오류도 실패로 기록해 다시 시도한다
+		UUID error = register("error");
+		queue.run(queue.claim("w").orElseThrow());
+		assertThat(status(error)).isEqualTo("queued");
+		assertThat(attemptState(error, 1)).isEqualTo("failed");
+
+		// 실패를 기록하다 오류가 나도 실행 스레드로 던지지 않는다. 작업은 임대가 끝나면 회수된다
+		UUID broken = register("settle-crash");
+		queue.run(queue.claim("w").orElseThrow());
+		assertThat(status(broken)).isEqualTo("running");
+	}
+
+	// 회수 중 한 건이 실패해도 나머지 회수는 이어진다
+	@Test
+	void oneFailingReapDoesNotStopTheOthers() {
+		UUID broken = register("settle-crash");
+		for (int attempt = 1; attempt < 3; attempt++) {
+			queue.claim("w").orElseThrow();
+			clock.advance(Duration.ofSeconds(61));
+			queue.reapExpired();
+		}
+		UUID next = register("ok");
+		queue.claim("w").orElseThrow();
+		queue.claim("w").orElseThrow();
+		clock.advance(Duration.ofSeconds(61));
+		assertThat(queue.reapExpired()).isEqualTo(1);
+		assertThat(status(next)).isEqualTo("queued");
+		assertThat(status(broken)).isEqualTo("running");
 	}
 
 	@Test

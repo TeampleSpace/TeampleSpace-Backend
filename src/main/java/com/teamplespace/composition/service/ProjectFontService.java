@@ -23,6 +23,7 @@ import com.teamplespace.workspace.service.ProjectAccess;
 public class ProjectFontService {
 
 	public static final int MAX_FILE_BYTES = 5 * 1024 * 1024;
+	public static final int MAX_FONTS = 20;
 
 	public record Font(UUID id, String fileName, String format, int sizeBytes, String contentUrl) {
 	}
@@ -67,6 +68,11 @@ public class ProjectFontService {
 				FROM project_fonts WHERE project_id = UUID_TO_BIN(?) AND digest = ?
 				""").params(projectId.toString(), digest).query((rs, i) -> font(rs, projectId)).optional();
 		if (existing.isPresent()) return existing.get();
+		if (jdbc.sql("SELECT COUNT(*) FROM project_fonts WHERE project_id = UUID_TO_BIN(?)").param(projectId.toString())
+				.query(Integer.class).single() >= MAX_FONTS) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "file", "LIMIT_EXCEEDED",
+					"프로젝트 글꼴은 " + MAX_FONTS + "개까지 올릴 수 있어요.");
+		}
 
 		UUID id = UUID.randomUUID();
 		jdbc.sql("""
