@@ -15,6 +15,30 @@
 - 오류 코드 `BILLING_SUBSCRIPTION_EXISTS`(409, 구독 중 새 결제 시작)와 결제 실패 코드 `BILLING_PAYMENT_FAILED`를 추가했다
 - 승인 응답을 받지 못하면 결제는 `processing`으로 남고 서버가 같은 주문 번호로 확인해 이어 간다. 화면은 계속 상태를 조회한다
 
+## 2026-12-12 발표 대본 키워드
+
+기준 커밋은 `4196973`다.
+
+- `POST /v1/presentations/{presentationId}/script-jobs`(본문 없음, 202 `Job`)와 `GET /v1/presentations/{presentationId}/script`(`PresentationScript`)를 추가했다. 설명은 `stage-3-generation.md`의 발표 대본 키워드에 있다
+- 작업 유형은 `presentation_script`이고 대상은 발표 자료다. 진행 중인 대본 작업이 있으면 그 작업을 돌려준다. 새 작업은 사용자마다 한 시간에 10번까지다
+- 슬라이드마다 키워드 3개에서 6개와 전환 멘트 한 줄을 만든다. 글이 없는 슬라이드는 빈 키워드와 null 전환 멘트다. 대본이 없거나 만든 뒤 글이 바뀐 슬라이드는 `stale: true`다. 실패하면 이전 대본이 남는다
+- 플래그 `featureFlags.presentationScript`를 추가했다. 꺼져 있으면 생성은 `SERVICE_UNAVAILABLE`이고 조회는 된다
+- 작업 실패 코드 `JOB_SCRIPT_PROVIDER_UNAVAILABLE`, `JOB_SCRIPT_INVALID_RESULT`, `JOB_SCRIPT_ACCESS_REVOKED`를 추가했다. 결과 참조는 `PresentationScriptResult`다
+
+## 2026-12-12 출처 대조의 일부 확인 표시
+
+기준 커밋은 `b659e6b`다.
+
+- `MaterialVerificationResult`에 필수 값 `totalClaims`를 더한다. 본문의 인용 문장과 출처 쌍 전체 수이고 `claims` 길이보다 크면 나머지는 대조하지 않은 것이다. 대조는 본문 순서로 앞의 20개까지다
+- `verdict`에 `inconclusive`를 더한다. 출처가 4000자를 넘으면 문장과 겹치는 구간만 골라 판정하고, 그 안에서 근거를 찾지 못한 문장은 `unsupported` 대신 `inconclusive`와 안내 `note`를 담는다
+- 판정 프롬프트 버전이 `material-verification-v2`로 바뀐다. 오류 코드는 바뀌지 않는다
+
+## 2026-12-12 슬라이드 AI 수정 요청 제한
+
+- 같은 슬라이드에 진행 중인 AI 수정 작업이 있으면 새 요청은 `REQUEST_IN_PROGRESS`(409)와 `Retry-After`다. 다른 팀원의 요청도 같다
+- 새 작업은 사용자마다 한 시간에 20번까지 만든다. 넘으면 `RATE_LIMITED`(429)와 `Retry-After`다
+- 스키마와 오류 코드는 바뀌지 않는다
+
 ## 2026-12-12 슬라이드 이미지
 
 기준 커밋은 `e9adb3a`다.

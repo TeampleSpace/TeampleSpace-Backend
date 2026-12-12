@@ -181,6 +181,14 @@ class EditorHttpTests extends HttpIntegrationSupport {
 		assertThat(owner.request("POST", "/slides/" + title.get("slideId").asString() + "/ai-revision-jobs",
 				Map.of("generation", 1, "prompt", "짧게"), 503, UUID.randomUUID().toString()).get("error").get("code")
 			.asString()).isEqualTo("SERVICE_UNAVAILABLE");
+
+		// 발표 대본도 꺼져 있으면 만들 수 없고 조회는 된다
+		String presentation = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation").get("id")
+			.asString();
+		assertThat(owner.get("/capabilities").get("featureFlags").get("presentationScript").asBoolean()).isFalse();
+		assertThat(owner.request("POST", "/presentations/" + presentation + "/script-jobs", null, 503,
+				UUID.randomUUID().toString()).get("error").get("code").asString()).isEqualTo("SERVICE_UNAVAILABLE");
+		assertThat(owner.get("/presentations/" + presentation + "/script").get("generation").isNull()).isTrue();
 	}
 
 	@Test

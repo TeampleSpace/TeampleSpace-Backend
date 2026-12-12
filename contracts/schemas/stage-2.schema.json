@@ -499,10 +499,11 @@
       "description": "material_verification 작업이 성공하면 resultRef에 담기는 대조 결과. 참고용이며 확인 표시를 바꾸지 않는다. revisionId가 자료의 현재 개정과 다르면 이전 본문의 결과다",
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "revisionId", "claims"],
+      "required": ["type", "revisionId", "totalClaims", "claims"],
       "properties": {
         "type": { "const": "material_verification" },
         "revisionId": { "$ref": "api.schema.json#/$defs/Uuid" },
+        "totalClaims": { "description": "본문의 인용 문장과 출처 쌍 전체 수. claims 길이보다 크면 나머지는 대조하지 않았다", "type": "integer", "minimum": 1 },
         "claims": {
           "type": "array",
           "minItems": 1,
@@ -514,7 +515,7 @@
             "properties": {
               "text": { "type": "string", "minLength": 1, "maxLength": 500 },
               "sourceUrl": { "type": "string", "minLength": 1 },
-              "verdict": { "description": "unreachable은 출처를 가져오지 못해 판단하지 않은 문장이다", "enum": ["supported", "unsupported", "unreachable"] },
+              "verdict": { "description": "unreachable은 출처를 가져오지 못해 판단하지 않은 문장이다. inconclusive는 출처가 길어 일부만 보았고 그 안에서 근거를 찾지 못한 문장이다", "enum": ["supported", "unsupported", "unreachable", "inconclusive"] },
               "note": { "type": "string", "maxLength": 300 }
             }
           }
