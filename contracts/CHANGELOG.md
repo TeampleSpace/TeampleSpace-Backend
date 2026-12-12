@@ -13,6 +13,7 @@
 - 내 구독 조회에 필수 값 `refund`를 더했다. 구독 중이 아니면 null이고 `{ eligible, reason, deadline, status }`다. reason은 period_passed, used, canceled이고 status는 processing, failed다
 - 기준 결제는 구독 시작이나 정기 결제의 가장 최근 승인이고 그 뒤 7일 안에 한도에서 차감되는 AI 작업이 없어야 한다. 기준 뒤에 낸 상위 변경 차액은 같이 환불한다
 - 처리하는 동안은 무료 한도로 판정하고 상위 변경은 `BILLING_SUBSCRIPTION_NOT_ACTIVE`다
+- 기준 결제의 환불이 확인되면 차액 환불이 실패해도 구독이 끝난다. 기준 결제의 환불이 실패하면 구독이 남고 `refund.status`가 failed다
 - 오류 코드 `BILLING_REFUND_NOT_ALLOWED`(409)를 더했다. 기한이 지났거나 AI 작업을 썼거나 토스에서 기준 결제가 이미 취소되었거나 앞 환불이 실패한 경우다
 - 예제 `subscription-refund-processing.json`을 추가했고 구독 예제들에 `refund`를 넣었다
 
