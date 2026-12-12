@@ -86,6 +86,12 @@ public class MaterialController {
 		return ResponseEntity.status(201).body(uploads.createImage(actor(request), projectId, input, key));
 	}
 
+	@GetMapping("/projects/{projectId}/images")
+	Map<String, Object> images(@PathVariable UUID projectId, @RequestParam(required = false) String cursor,
+			@RequestParam(required = false) Integer limit, HttpServletRequest request) {
+		return uploads.images(actor(request), projectId, cursor, limit);
+	}
+
 	// 확인한 형식으로만 내려 주고 팀원 탈퇴가 바로 반영되도록 캐시를 다시 확인하게 한다
 	@GetMapping("/projects/{projectId}/images/{fileObjectId}")
 	ResponseEntity<Resource> image(@PathVariable UUID projectId, @PathVariable UUID fileObjectId,

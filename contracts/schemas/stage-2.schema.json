@@ -638,6 +638,33 @@
         "url": { "type": "string", "pattern": "^/v1/projects/[0-9a-f-]{36}/images/[0-9a-f-]{36}$" }
       }
     },
+    "ProjectImageSummary": {
+      "description": "슬라이드에 놓을 수 있는 프로젝트 이미지. fileObjectId를 이미지 요소 추가에 그대로 넣는다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fileObjectId", "url", "fileName", "mimeType", "sizeBytes", "createdAt", "materialId"],
+      "properties": {
+        "fileObjectId": { "$ref": "api.schema.json#/$defs/Uuid" },
+        "url": { "type": "string", "pattern": "^/v1/projects/[0-9a-f-]{36}/images/[0-9a-f-]{36}$" },
+        "fileName": { "description": "올린 파일 이름. 조사 저장 때 복사한 이미지처럼 올린 파일이 아니면 null", "type": ["string", "null"], "maxLength": 255 },
+        "mimeType": { "enum": ["image/png", "image/jpeg", "image/webp"] },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "createdAt": { "$ref": "api.schema.json#/$defs/Timestamp" },
+        "materialId": {
+          "description": "이미지 파일 자료의 원본이면 그 자료. 아니면 null",
+          "anyOf": [{ "$ref": "api.schema.json#/$defs/Uuid" }, { "type": "null" }]
+        }
+      }
+    },
+    "ProjectImageList": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items", "nextCursor"],
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "#/$defs/ProjectImageSummary" } },
+        "nextCursor": { "type": ["string", "null"] }
+      }
+    },
     "FileMaterialRequest": {
       "type": "object",
       "additionalProperties": false,

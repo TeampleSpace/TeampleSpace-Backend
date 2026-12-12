@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -239,8 +240,72 @@ public class UploadService {
 
 	// 자료 원본인데 그 자료가 모두 지워진 파일 f. 메모 이미지처럼 자료에 이어지지 않은 파일은 해당하지 않는다
 	public static final String DELETED_SOURCE = """
-			(EXISTS (SELECT 1 FROM materials m WHERE m.source_file_id = f.id)
-			 AND NOT EXISTS (SELECT 1 FROM materials m WHERE m.source_file_id = f.id AND m.deleted_at IS NULL))""";
+			(EXISTS (SELECT 1 FROM materials m WHERE m.project_id = f.project_id AND m.source_file_id = f.id)
+			 AND NOT EXISTS (SELECT 1 FROM materials m WHERE m.project_id = f.project_id AND m.source_file_id = f.id AND m.deleted_at IS NULL))""";
+
+	// 슬라이드에 놓을 수 있는 이미지 파일 f. 요소 추가와 이미지 목록이 같은 기준을 쓴다
+	public static final String PLACEABLE_IMAGE = "f.state = 'ready' AND f.mime_type IN ('image/png', 'image/jpeg', 'image/webp') AND NOT "
+			+ DELETED_SOURCE;
+
+	// 슬라이드에 놓을 수 있는 이 프로젝트의 이미지를 최근에 올린 것부터 나눠 준다
+	@Transactional(readOnly = true)
+	public Map<String, Object> images(UUID actor, UUID projectId, String cursor, Integer limit) {
+		access.requireMember(projectId, actor);
+		int size = limit == null ? 30 : limit;
+		if (size < 1 || size > 100) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED);
+		}
+		StringBuilder sql = new StringBuilder("""
+				SELECT BIN_TO_UUID(f.id) AS id, f.mime_type, f.size_bytes, f.created_at,
+				       (SELECT u.original_name FROM uploads u
+				        WHERE u.project_id = f.project_id AND u.file_object_id = f.id LIMIT 1) AS file_name,
+				       (SELECT BIN_TO_UUID(m.id) FROM materials m
+				        WHERE m.project_id = f.project_id AND m.source_file_id = f.id AND m.deleted_at IS NULL
+				        ORDER BY m.created_at LIMIT 1) AS material_id
+				FROM file_objects f
+				WHERE f.project_id = UUID_TO_BIN(:project) AND %s
+				""".formatted(PLACEABLE_IMAGE));
+		Map<String, Object> params = new LinkedHashMap<>();
+		params.put("project", projectId.toString());
+		if (cursor != null && !cursor.isEmpty()) {
+			// 커서는 앞 페이지 마지막 이미지의 식별자다
+			String last;
+			try {
+				last = UUID.fromString(cursor).toString();
+			}
+			catch (IllegalArgumentException ex) {
+				throw new ApiException(ErrorCode.INVALID_CURSOR);
+			}
+			LocalDateTime after = jdbc
+				.sql("SELECT created_at FROM file_objects WHERE id = UUID_TO_BIN(:id) AND project_id = UUID_TO_BIN(:project)")
+				.param("id", last)
+				.param("project", projectId.toString())
+				.query(LocalDateTime.class)
+				.optional()
+				.orElseThrow(() -> new ApiException(ErrorCode.INVALID_CURSOR));
+			sql.append(" AND (f.created_at < :after OR (f.created_at = :after AND f.id < UUID_TO_BIN(:cursor)))");
+			params.put("after", after);
+			params.put("cursor", last);
+		}
+		sql.append(" ORDER BY f.created_at DESC, f.id DESC LIMIT :limit");
+		params.put("limit", size + 1);
+		List<Map<String, Object>> rows = jdbc.sql(sql.toString()).params(params).query((rs, row) -> {
+			Map<String, Object> item = new LinkedHashMap<>();
+			String id = rs.getString("id");
+			item.put("fileObjectId", id);
+			item.put("url", imageUrl(projectId, UUID.fromString(id)));
+			item.put("fileName", rs.getString("file_name"));
+			item.put("mimeType", rs.getString("mime_type"));
+			item.put("sizeBytes", rs.getLong("size_bytes"));
+			item.put("createdAt", rs.getObject("created_at", LocalDateTime.class).toInstant(ZoneOffset.UTC));
+			item.put("materialId", rs.getString("material_id"));
+			return item;
+		}).list();
+		Map<String, Object> page = new LinkedHashMap<>();
+		page.put("items", new ArrayList<>(rows.subList(0, Math.min(size, rows.size()))));
+		page.put("nextCursor", rows.size() > size ? rows.get(size - 1).get("fileObjectId") : null);
+		return page;
+	}
 
 	// 프로젝트 이미지는 그 프로젝트의 활성 팀원만 받는다. 슬라이드에 놓은 이미지 자료의 원본도 같은 주소로 받고 지운 자료의 원본은 막는다
 	@Transactional(readOnly = true)
