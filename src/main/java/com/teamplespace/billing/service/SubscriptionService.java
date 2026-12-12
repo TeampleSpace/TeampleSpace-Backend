@@ -1,0 +1,194 @@
+package com.teamplespace.billing.service;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.teamplespace.platform.error.ApiException;
+import com.teamplespace.platform.error.ErrorCode;
+import com.teamplespace.platform.idempotency.IdempotencyStore;
+import com.teamplespace.platform.json.CanonicalJson;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+// 해지 예약과 되돌리기, 하위 요금제 예약, 상위 변경 견적. 상위 변경 결제는 CheckoutService가 한다
+@Service
+public class SubscriptionService {
+
+	private record Live(UUID id, String planKey, long amountMinor, String status, Instant start, Instant end,
+			Instant nextChargeAt) {
+	}
+
+	public record Quote(String planKey, String planVersion, long amountDiffMinor, long remainingDays, long periodDays,
+			long amountDueMinor, Map<String, Object> usageAfter) {
+	}
+
+	private static final ZoneId PERIOD_ZONE = ZoneId.of("Asia/Seoul");
+
+	private final JdbcClient jdbc;
+
+	private final ObjectMapper json;
+
+	private final Clock clock;
+
+	private final BillingService billing;
+
+	private final IdempotencyStore idempotency;
+
+	public SubscriptionService(JdbcClient jdbc, ObjectMapper json, Clock clock, BillingService billing,
+			IdempotencyStore idempotency) {
+		this.jdbc = jdbc;
+		this.json = json;
+		this.clock = clock;
+		this.billing = billing;
+		this.idempotency = idempotency;
+	}
+
+	// 기간 끝까지 유료 한도를 두고 다음 결제를 하지 않는다. 재시도 중인 구독은 결제되지 않은 기간이라 바로 끝낸다
+	@Transactional
+	public CheckoutService.Reply cancel(UUID actor, String key) {
+		return write(actor, key, "POST", "/v1/me/subscription/cancel", null, live -> {
+			if (live.status().equals("past_due") && live.nextChargeAt() != null) {
+				jdbc.sql("""
+						UPDATE subscriptions SET status = 'canceled', cancel_at_period_end = TRUE, ended_reason = 'canceled',
+						       ended_at = ?, next_charge_at = NULL
+						WHERE id = UUID_TO_BIN(?)
+						""").params(utc(clock.instant()), live.id().toString()).update();
+				return;
+			}
+			// 처리 중인 정기 결제가 실패하면 작업기가 이 표시를 보고 바로 끝낸다
+			jdbc.sql("UPDATE subscriptions SET cancel_at_period_end = TRUE WHERE id = UUID_TO_BIN(?)")
+				.param(live.id().toString()).update();
+		});
+	}
+
+	@Transactional
+	public CheckoutService.Reply resume(UUID actor, String key) {
+		return write(actor, key, "POST", "/v1/me/subscription/resume", null,
+				live -> jdbc.sql("UPDATE subscriptions SET cancel_at_period_end = FALSE WHERE id = UUID_TO_BIN(?)")
+					.param(live.id().toString()).update());
+	}
+
+	// 다음 결제일부터 낮은 유료 요금제로 바꾼다. 금액은 지금 값으로 고정한다
+	@Transactional
+	public CheckoutService.Reply downgrade(UUID actor, String key, JsonNode body) {
+		return write(actor, key, "POST", "/v1/me/subscription/downgrade", body, live -> {
+			if (!live.status().equals("active")) {
+				throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE);
+			}
+			String planKey = text(body, "planKey");
+			BillingProperties.Plan plan = billing.plan(planKey);
+			if (plan == null || plan.amountMinor() <= 0 || plan.amountMinor() >= live.amountMinor()) {
+				throw ApiException.field(ErrorCode.VALIDATION_FAILED, "planKey", "NOT_DOWNGRADE",
+						"지금보다 낮은 유료 요금제만 예약할 수 있어요. 무료로 바꾸려면 해지해 주세요.");
+			}
+			if (!billing.properties().planVersion().equals(text(body, "planVersion"))) {
+				throw new ApiException(ErrorCode.VERSION_CONFLICT);
+			}
+			jdbc.sql("""
+					UPDATE subscriptions SET pending_plan_key = :plan, pending_plan_version = :version, pending_amount_minor = :amount
+					WHERE id = UUID_TO_BIN(:id)
+					""")
+				.param("plan", planKey)
+				.param("version", billing.properties().planVersion())
+				.param("amount", plan.amountMinor())
+				.param("id", live.id().toString())
+				.update();
+		});
+	}
+
+	@Transactional
+	public CheckoutService.Reply clearDowngrade(UUID actor, String key) {
+		return write(actor, key, "DELETE", "/v1/me/subscription/downgrade", null, live -> jdbc.sql("""
+				UPDATE subscriptions SET pending_plan_key = NULL, pending_plan_version = NULL, pending_amount_minor = NULL
+				WHERE id = UUID_TO_BIN(?)
+				""").param(live.id().toString()).update());
+	}
+
+	@Transactional(readOnly = true)
+	public Quote quote(UUID actor, String planKey) {
+		return quote(actor, planKey, false);
+	}
+
+	// 오늘 낼 금액은 월 요금 차액에 남은 일수 비율을 곱해 원 단위로 내린다. 남은 일수는 하루가 안 되어도 하루로 센다
+	Quote quote(UUID actor, String planKey, boolean lock) {
+		billing.requireEnabled();
+		Live live = live(actor, lock);
+		if (!live.status().equals("active")) {
+			throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE);
+		}
+		BillingProperties.Plan plan = billing.plan(planKey);
+		if (plan == null || plan.amountMinor() <= live.amountMinor()) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "planKey", "NOT_UPGRADE", "지금보다 높은 요금제만 바로 바꿀 수 있어요.");
+		}
+		Instant now = clock.instant();
+		// 정기 결제가 처리 중이거나 결제일이 지났으면 그 결제가 끝난 뒤 바꾼다
+		if (live.nextChargeAt() == null || !live.nextChargeAt().isAfter(now)) {
+			throw new ApiException(ErrorCode.BILLING_CHECKOUT_IN_PROGRESS);
+		}
+		long periodDays = ChronoUnit.DAYS.between(live.start().atZone(PERIOD_ZONE), live.end().atZone(PERIOD_ZONE));
+		long remainingDays = Math.min(periodDays,
+				(Duration.between(now, live.end()).toSeconds() + Duration.ofDays(1).toSeconds() - 1) / Duration.ofDays(1).toSeconds());
+		long diff = plan.amountMinor() - live.amountMinor();
+		return new Quote(planKey, billing.properties().planVersion(), diff, remainingDays, periodDays,
+				diff * remainingDays / periodDays, billing.usage(actor, billing.current(actor), planKey));
+	}
+
+	// 결제 시작과 같은 순서로 사용자 다음 구독을 잠근다. 같은 멱등 키는 저장한 응답을 돌려준다
+	private CheckoutService.Reply write(UUID actor, String keyValue, String method, String path, JsonNode body,
+			Consumer<Live> change) {
+		billing.requireEnabled();
+		if (keyValue == null || keyValue.isBlank() || keyValue.length() > 128) {
+			throw new ApiException(ErrorCode.IDEMPOTENCY_KEY_REQUIRED);
+		}
+		jdbc.sql("SELECT 1 FROM users WHERE id = UUID_TO_BIN(?) FOR UPDATE").param(actor.toString()).query(Integer.class).single();
+		var key = IdempotencyStore.Key.of(actor, method, path, keyValue);
+		var stored = idempotency.findOrClaim(key, CanonicalJson.sha256(body == null ? json.createObjectNode() : body));
+		if (stored.isPresent()) {
+			return new CheckoutService.Reply(stored.get().status(), json.readTree(stored.get().body()));
+		}
+		Live live = live(actor, true);
+		change.accept(live);
+		JsonNode response = json.valueToTree(Map.of("subscription", billing.subscription(actor)));
+		idempotency.complete(key, true, 200, json.writeValueAsString(response), live.id());
+		return new CheckoutService.Reply(200, response);
+	}
+
+	private Live live(UUID actor, boolean lock) {
+		return jdbc.sql("""
+				SELECT BIN_TO_UUID(id), plan_key, amount_minor, status, current_period_start, current_period_end, next_charge_at
+				FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?)
+				""" + (lock ? " FOR UPDATE" : ""))
+			.param(actor.toString())
+			.query((rs, n) -> new Live(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3), rs.getString(4),
+					instant(rs.getObject(5, LocalDateTime.class)), instant(rs.getObject(6, LocalDateTime.class)),
+					instant(rs.getObject(7, LocalDateTime.class))))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE));
+	}
+
+	private static String text(JsonNode body, String field) {
+		JsonNode node = body == null ? null : body.get(field);
+		return node != null && node.isString() ? node.asString() : null;
+	}
+
+	private static Instant instant(LocalDateTime value) {
+		return value == null ? null : value.toInstant(ZoneOffset.UTC);
+	}
+
+	private static LocalDateTime utc(Instant instant) {
+		return CheckoutService.utc(instant);
+	}
+}

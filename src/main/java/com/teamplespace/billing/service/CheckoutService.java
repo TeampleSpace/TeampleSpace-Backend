@@ -56,7 +56,7 @@ public class CheckoutService {
 
 	private record Claim(UUID id, UUID user, UUID customerId, String customerKey, String step, byte[] authKey,
 			byte[] authIv, int attempts, byte[] token, String orderId, long amountMinor, String orderName, byte[] billingKey,
-			byte[] billingIv) {
+			byte[] billingIv, String kind, String planKey, String planVersion) {
 	}
 
 	private static final Logger log = LoggerFactory.getLogger(CheckoutService.class);
@@ -110,15 +110,18 @@ public class CheckoutService {
 
 	private final AuthService auth;
 
+	private final SubscriptionService subscriptions;
+
 	// 토스 호출은 최대 65초라 공용 스케줄러가 아닌 전용 스레드에서 한다
 	private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
 	private final AtomicBoolean draining = new AtomicBoolean();
 
 	public CheckoutService(JdbcClient jdbc, ObjectMapper json, Clock clock, BillingService billing, TossClient toss,
-			IdempotencyStore idempotency, TransactionTemplate transaction, AuthService auth,
+			IdempotencyStore idempotency, TransactionTemplate transaction, AuthService auth, SubscriptionService subscriptions,
 			@Value("${teamplespace.billing.retry-delay:10s}") Duration retryDelay) {
 		this.auth = auth;
+		this.subscriptions = subscriptions;
 		this.jdbc = jdbc;
 		this.json = json;
 		this.clock = clock;
@@ -143,8 +146,11 @@ public class CheckoutService {
 		if (stored.isPresent()) {
 			return new Reply(stored.get().status(), json.readTree(stored.get().body()));
 		}
+		if ("upgrade".equals(text(body, "kind"))) {
+			return upgrade(actor, key, body);
+		}
 		if (!"subscribe".equals(text(body, "kind"))) {
-			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "kind", "NOT_ALLOWED", "지금은 구독 시작만 할 수 있어요.");
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "kind", "NOT_ALLOWED", "구독 시작과 상위 요금제 변경만 할 수 있어요.");
 		}
 		String planKey = text(body, "planKey");
 		BillingProperties.Plan plan = billing.plan(planKey);
@@ -222,6 +228,58 @@ public class CheckoutService {
 		return new Reply(status, response);
 	}
 
+	// 저장한 빌링키로 남은 기간의 차액을 결제한다. 금액은 서버가 다시 계산하고 견적과 다르면 받지 않는다
+	private Reply upgrade(UUID actor, IdempotencyStore.Key key, JsonNode body) {
+		if (!billing.properties().planVersion().equals(text(body, "planVersion"))) {
+			throw new ApiException(ErrorCode.VERSION_CONFLICT);
+		}
+		String planKey = text(body, "planKey");
+		SubscriptionService.Quote quote = subscriptions.quote(actor, planKey, true);
+		JsonNode expected = body.get("expectedAmountMinor");
+		if (expected == null || !expected.isIntegralNumber()) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "expectedAmountMinor", "INVALID", "견적을 다시 받아 주세요.");
+		}
+		if (expected.asLong() != quote.amountDueMinor()) {
+			throw new ApiException(ErrorCode.VERSION_CONFLICT);
+		}
+		if (!jdbc.sql("SELECT billing_key_hash IS NOT NULL FROM billing_customers WHERE user_id = UUID_TO_BIN(?) AND provider = 'toss'")
+			.param(actor.toString()).query(Boolean.class).optional().orElse(false)) {
+			throw new ApiException(ErrorCode.BILLING_PAYMENT_METHOD_REQUIRED);
+		}
+		Optional<Row> open = rows("WHERE c.open_user_id = UUID_TO_BIN(?) FOR UPDATE", actor.toString()).stream().findFirst();
+		if (open.isPresent()) {
+			if (open.get().status().equals("processing")) {
+				throw new ApiException(ErrorCode.BILLING_CHECKOUT_IN_PROGRESS);
+			}
+			jdbc.sql("UPDATE checkout_sessions SET status = 'expired' WHERE id = UUID_TO_BIN(?)").param(open.get().id().toString()).update();
+		}
+		auth.rateLimit("checkout:" + actor, HOURLY_STARTS, 3600);
+		Instant now = clock.instant();
+		UUID id = UUID.randomUUID();
+		// 카드 등록 없이 바로 승인 단계로 넣는다. 약관은 구독할 때 동의한 버전을 그대로 둔다
+		jdbc.sql("""
+				INSERT INTO checkout_sessions (id, user_id, customer_id, kind, plan_key, plan_version, amount_minor, currency,
+				                               order_id, order_name, terms_version, terms_accepted_at, status, step, next_attempt_at,
+				                               expires_at)
+				SELECT UUID_TO_BIN(:id), user_id, customer_id, 'upgrade', :plan, :planVersion, :amount, 'KRW', :orderId, :orderName,
+				       terms_version, :now, 'processing', 'approve', :now, :expires
+				FROM subscriptions WHERE live_user_id = UUID_TO_BIN(:user)
+				""")
+			.param("id", id.toString())
+			.param("plan", planKey)
+			.param("planVersion", quote.planVersion())
+			.param("amount", quote.amountDueMinor())
+			.param("orderId", "u" + id.toString().replace("-", ""))
+			.param("orderName", "TeampleSpace " + planKey + " 요금제 변경 차액")
+			.param("now", utc(now))
+			.param("expires", utc(now.plus(PENDING_TTL)))
+			.param("user", actor.toString())
+			.update();
+		Reply reply = status(actor, row(actor, id), 202);
+		idempotency.complete(key, true, 202, json.writeValueAsString(reply.body()), id);
+		return reply;
+	}
+
 	// 카드 등록 뒤 받은 인증 키를 맡긴다. 이미 처리 중이거나 끝난 결제는 바꾸지 않고 지금 상태를 돌려준다
 	@Transactional
 	public Reply confirm(UUID actor, UUID checkoutId, JsonNode body) {
@@ -296,7 +354,7 @@ public class CheckoutService {
 		Optional<Claim> found = jdbc.sql("""
 				SELECT BIN_TO_UUID(c.id), BIN_TO_UUID(c.user_id), BIN_TO_UUID(c.customer_id), b.customer_key, c.step,
 				       c.auth_key_ciphertext, c.auth_key_iv, c.attempts, c.order_id, c.amount_minor, c.order_name,
-				       b.billing_key_ciphertext, b.billing_key_iv
+				       b.billing_key_ciphertext, b.billing_key_iv, c.kind, c.plan_key, c.plan_version
 				FROM checkout_sessions c JOIN billing_customers b ON b.id = c.customer_id
 				WHERE c.status = 'processing' AND c.next_attempt_at <= :now
 				  AND (c.lease_expires_at IS NULL OR c.lease_expires_at < :now)
@@ -306,7 +364,7 @@ public class CheckoutService {
 			.query((rs, n) -> new Claim(UUID.fromString(rs.getString(1)), UUID.fromString(rs.getString(2)),
 					UUID.fromString(rs.getString(3)), rs.getString(4), rs.getString(5), rs.getBytes(6), rs.getBytes(7),
 					rs.getInt(8) + 1, uuidBytes(), rs.getString(9), rs.getLong(10), rs.getString(11), rs.getBytes(12),
-					rs.getBytes(13)))
+					rs.getBytes(13), rs.getString(14), rs.getString(15), rs.getString(16)))
 			.optional();
 		found.ifPresent(claim -> jdbc.sql("""
 				UPDATE checkout_sessions SET lease_token = :token, lease_expires_at = :until, attempts = attempts + 1
@@ -434,6 +492,10 @@ public class CheckoutService {
 			if (paid.totalAmount() != claim.amountMinor()) {
 				log.error("승인 금액이 결제 금액과 다릅니다 checkout={}", claim.id());
 			}
+			if (claim.kind().equals("upgrade")) {
+				upgraded(claim, paid, now);
+				return;
+			}
 			// 기간은 승인을 확인한 시각부터 한국 시간으로 한 달이다. 다음 달에 같은 날이 없으면 그 달 말일에 끝난다
 			ZonedDateTime start = now.atZone(PERIOD_ZONE);
 			UUID subscription = UUID.randomUUID();
@@ -490,6 +552,33 @@ public class CheckoutService {
 			.param("id", claim.id().toString())
 			.update();
 		log.warn("결제가 승인되지 않았습니다 checkout={} status={} code={}", claim.id(), failure.status(), failure.code());
+	}
+
+	// 차액 결제가 확인된 뒤에만 요금제를 올린다. 결제일과 기간은 그대로이고 다음 결제부터 새 요금제 금액이다
+	private void upgraded(Claim claim, TossClient.Paid paid, Instant now) {
+		Optional<String> subscription = jdbc.sql("SELECT BIN_TO_UUID(id) FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?) FOR UPDATE")
+			.param(claim.user().toString()).query(String.class).optional();
+		if (subscription.isPresent()) {
+			jdbc.sql("""
+					UPDATE subscriptions SET plan_key = :plan, plan_version = :version, amount_minor = :amount, pending_plan_key = NULL,
+					       pending_plan_version = NULL, pending_amount_minor = NULL
+					WHERE id = UUID_TO_BIN(:id)
+					""")
+				.param("plan", claim.planKey())
+				.param("version", claim.planVersion())
+				.param("amount", billing.properties().plans().get(claim.planKey()).amountMinor())
+				.param("id", subscription.get())
+				.update();
+			log.info("요금제를 올렸습니다 checkout={}", claim.id());
+		}
+		else {
+			log.error("차액이 승인됐지만 살아 있는 구독이 없습니다 checkout={}", claim.id());
+		}
+		record(claim, subscription.map(UUID::fromString).orElse(null), "done", paid.paymentKey(), paid.totalAmount(), null, null, now);
+		jdbc.sql("""
+				UPDATE checkout_sessions SET status = 'succeeded', lease_token = NULL, lease_expires_at = NULL
+				WHERE id = UUID_TO_BIN(?)
+				""").param(claim.id().toString()).update();
 	}
 
 	static String failureCode(TossClient.Failure failure) {

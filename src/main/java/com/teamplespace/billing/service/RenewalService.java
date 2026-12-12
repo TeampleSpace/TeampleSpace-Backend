@@ -30,7 +30,7 @@ import com.teamplespace.billing.infra.TossClient;
 public class RenewalService {
 
 	private record Due(UUID id, String status, boolean cancel, Instant anchor, int index, int retries, UUID user,
-			long amountMinor) {
+			long amountMinor, Long pendingAmountMinor) {
 	}
 
 	private record Charge(UUID id, UUID subscription, UUID customerId, String customerKey, byte[] billingKey,
@@ -110,7 +110,7 @@ public class RenewalService {
 		Instant now = clock.instant();
 		Optional<Due> found = jdbc.sql("""
 				SELECT BIN_TO_UUID(id), status, cancel_at_period_end, billing_anchor, period_index, retry_count,
-				       BIN_TO_UUID(user_id), amount_minor
+				       BIN_TO_UUID(user_id), amount_minor, pending_amount_minor
 				FROM subscriptions
 				WHERE status IN ('active', 'past_due') AND next_charge_at <= ?
 				ORDER BY next_charge_at LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -118,7 +118,7 @@ public class RenewalService {
 			.param(utc(now))
 			.query((rs, n) -> new Due(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getBoolean(3),
 					rs.getObject(4, LocalDateTime.class).toInstant(ZoneOffset.UTC), rs.getInt(5), rs.getInt(6),
-					UUID.fromString(rs.getString(7)), rs.getLong(8)))
+					UUID.fromString(rs.getString(7)), rs.getLong(8), rs.getObject(9, Long.class)))
 			.optional();
 		if (found.isEmpty()) {
 			return false;
@@ -137,6 +137,7 @@ public class RenewalService {
 		int index = due.index();
 		int retries = due.retries();
 		String status = due.status();
+		boolean apply = false;
 		// 다음 기간은 처음 시작한 시각에서 센다. 서버가 오래 멈췄으면 재시도 중이던 기간도 지난 기간은 건너뛰고
 		// 지금이 든 기간을 처음부터 결제한다
 		if (status.equals("active") || !start(due.anchor(), index + 1).isAfter(now)) {
@@ -146,12 +147,21 @@ public class RenewalService {
 			}
 			retries = 0;
 			status = "active";
+			// 예약한 하위 요금제는 새 기간부터 적용한다. 재시도는 같은 기간이라 그대로 둔다
+			apply = due.pendingAmountMinor() != null;
 		}
+		// MySQL은 SET을 앞에서부터 적용하므로 예약 값을 옮긴 뒤에 비운다
 		jdbc.sql("""
 				UPDATE subscriptions SET status = :status, period_index = :index, retry_count = :retries,
-				       current_period_start = :start, current_period_end = :end, next_charge_at = NULL
+				       current_period_start = :start, current_period_end = :end, next_charge_at = NULL,
+				       plan_key = IF(:apply, pending_plan_key, plan_key), plan_version = IF(:apply, pending_plan_version, plan_version),
+				       amount_minor = IF(:apply, pending_amount_minor, amount_minor),
+				       pending_plan_key = IF(:apply, NULL, pending_plan_key),
+				       pending_plan_version = IF(:apply, NULL, pending_plan_version),
+				       pending_amount_minor = IF(:apply, NULL, pending_amount_minor)
 				WHERE id = UUID_TO_BIN(:id)
 				""")
+			.param("apply", apply)
 			.param("status", status)
 			.param("index", index)
 			.param("retries", retries)
@@ -169,7 +179,7 @@ public class RenewalService {
 			.param("user", due.user().toString())
 			.param("subscription", due.id().toString())
 			.param("orderId", "r" + due.id().toString().replace("-", "") + "-" + index + "-" + (retries + 1))
-			.param("amount", due.amountMinor())
+			.param("amount", apply ? due.pendingAmountMinor() : due.amountMinor())
 			.param("now", utc(now))
 			.update();
 		return true;
@@ -314,11 +324,14 @@ public class RenewalService {
 			log.warn("정기 결제가 계속 실패해 구독을 끝냈습니다 subscription={} code={}", charge.subscription(), failure.code());
 			return;
 		}
+		// 처리 중에 해지를 예약했으면 다시 시도하지 않고 바로 끝낸다
 		jdbc.sql("""
-				UPDATE subscriptions SET status = 'past_due', retry_count = :retries, next_charge_at = :next
+				UPDATE subscriptions SET status = 'past_due', retry_count = :retries,
+				       next_charge_at = IF(cancel_at_period_end, :now, :next)
 				WHERE id = UUID_TO_BIN(:id)
 				""")
 			.param("retries", retries)
+			.param("now", utc(now))
 			.param("next", utc(now.plus(RETRY_INTERVAL)))
 			.param("id", charge.subscription().toString())
 			.update();
