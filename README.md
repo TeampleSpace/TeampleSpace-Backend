@@ -126,6 +126,7 @@ set -a && source .env && set +a
 | --- | --- |
 | `BILLING_ENABLED` | 구독과 결제를 켠다. 키 두 개가 모두 있어야 켜진다 |
 | `TOSS_CLIENT_KEY`, `TOSS_SECRET_KEY` | 토스페이먼츠 클라이언트 키와 시크릿 키. 둘 다 테스트 키이거나 둘 다 라이브 키여야 한다 |
+| `TOSS_SECURITY_KEY` | 토스 웹훅 서명을 확인하는 보안 키. 없으면 웹훅을 받지 않는다 |
 | `BILLING_KEY_ENCRYPTION_KEY` | 빌링키 암호화 키. base64로 적은 32바이트이고 구독을 켜면 반드시 있어야 한다 |
 | `TOSS_API_BASE` | 토스 API 주소. 기본은 `https://api.tosspayments.com`이고 로컬 대역을 쓸 때만 바꾼다 |
 | `TOSS_FAKE_AUTH_URL` | 로컬 대역의 카드 등록 화면 주소. 테스트 키일 때만 쓸 수 있다 |
@@ -145,6 +146,8 @@ TOSS_API_BASE=http://127.0.0.1:18200 TOSS_FAKE_AUTH_URL=http://127.0.0.1:18200/a
 ```
 
 토스 테스트 키를 받으면 키 두 개를 바꾸고 `TOSS_API_BASE`, `TOSS_FAKE_AUTH_URL`을 빼면 토스 테스트 환경으로 바뀐다.
+
+웹훅은 개발자센터에 공개 주소의 `/v1/billing/webhooks/toss`를 등록하고 `BILLING_DELETED`, `PAYMENT_STATUS_CHANGED`를 고른다. localhost는 등록할 수 없다.
 
 ## 프로젝트 구조
 

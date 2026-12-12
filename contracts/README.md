@@ -149,7 +149,10 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 
 모든 오류는 `ErrorResponse` 형식이다. 코드와 상태는 `error-codes.json`에 있다.
 
-- 충돌이면 `currentVersions`, 입력 내용 오류면 `fieldErrors`가 함께 온다
+- 충돌이면 `currentVersions`, 입력 내용 오류면 `fieldErrors`가 함께 온다. `VERSION_CONFLICT`에는 그 요청이 비교한 범위의 현재 버전이 늘 담긴다
+- `RATE_LIMITED`와 `REQUEST_IN_PROGRESS`에는 늘 `Retry-After`가 온다. 같은 종류의 변경 요청이 이미 기다리고 있을 때의 `REQUEST_IN_PROGRESS`도 같다
+- 여러 요청이 같은 데이터를 동시에 잠가 DB 교착이나 잠금 대기 초과가 나면 아무것도 저장하지 않고 503 `SERVICE_UNAVAILABLE`과 `Retry-After`로 응답한다. 같은 멱등키로 다시 보내면 된다
+- `1e400`처럼 서버가 수로 다룰 수 없는 값은 422 `VALIDATION_FAILED`다
 - 잘못된 JSON, 허용하지 않는 메서드, 지원하지 않는 본문 형식처럼 프레임워크가 거절한 요청도 같은 형식이다. HTTP 상태와 `Allow` 같은 헤더는 원래대로 온다
 - 응답의 `message`는 코드마다 정해 둔 문구다. 파서 메시지, 예외 이름, 요청 내용은 들어가지 않는다
 - 예상하지 못한 오류는 `INTERNAL_ERROR`와 500으로 오고 원인은 같은 요청 식별자로 서버 로그에서 찾는다
@@ -176,7 +179,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 슬라이드 목록이 바뀌면 `presentationVersion`과 `orderVersion`이 함께 1씩 오른다. 요소가 생기거나 지워지면 그 슬라이드의 `slideVersion`과 `presentationVersion`이 1씩 오른다
 - 삭제는 표시만 남긴다. 지운 슬라이드와 요소는 스냅샷에 나오지 않고 `tombstone`의 `version`은 지울 때 올린 버전이다. 지운 슬라이드에 있던 요소와 지운 요소의 수정은 `VERSION_CONFLICT`다
 - 마지막 남은 슬라이드는 지울 수 없고 `VALIDATION_FAILED`다
-- 요소 추가는 내용과 스타일을 요소 종류에 맞게 검증한다. 이미지는 그 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓을 수 있고 GIF와 다른 프로젝트 파일은 `VALIDATION_FAILED`다. 올리기와 받기는 메모 이미지와 같은 주소를 쓴다
+- 요소 추가는 내용과 스타일을 요소 종류에 맞게 검증한다. 글상자 글은 2000자, 글꼴 이름은 100자, 글자 크기는 400, 이미지 설명은 255자까지다. 넘으면 추가와 수정 모두 `VALIDATION_FAILED`다. 슬라이드 하나에 요소는 200개까지이고 넘는 추가는 `VALIDATION_FAILED`와 `fieldErrors`의 `element`, `LIMIT_EXCEEDED`다. 이미지는 그 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓을 수 있고 GIF와 다른 프로젝트 파일은 `VALIDATION_FAILED`다. 올리기와 받기는 메모 이미지와 같은 주소를 쓴다
 - 발표 생성은 슬라이드의 근거 자료 중 첫 이미지 파일 자료를 그 슬라이드에 놓고 `materialId`를 담는다. 이 슬라이드는 글과 도형의 가로 폭을 줄여 오른쪽에 4:3 칸(x 896, y 240, 320x240)을 비우고 이미지는 칸 가운데에 비율을 지켜 놓인다. 글이 길어 줄인 폭에 들어가지 않으면 원래 폭으로 만들고 빈 자리를 찾는다. 캔버스를 덮는 배경 말고는 글상자, 도형과 겹치지 않으며 자리가 없거나 놓지 못하면 이미지 없이 만들고 생성은 실패하지 않는다
 - 지워지는 요소의 열린 편집 묶음은 닫는다
 
@@ -227,8 +230,8 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | AI 수정 적용 | `POST /v1/ai-proposals/{proposalId}/apply` | `SlideRevisionApplied` | 구현. 제안 식별자는 작업 식별자다. 요청자만 적용한다. 모든 대상이 기준 버전 그대로일 때만 요소 수정 경로로 한 번에 반영하고, 하나라도 바뀌었으면 아무것도 바꾸지 않고 `VERSION_CONFLICT`다 | 4단계 |
 | 발표 대본 생성 | `POST /v1/presentations/{presentationId}/script-jobs` | `Job`, `PresentationScriptResult` | 구현. 본문 없음. 발표 전체의 슬라이드별 키워드 3개에서 6개와 전환 멘트 한 줄을 만든다. 진행 중인 작업이 있으면 그 작업을 돌려준다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.presentationScript`가 false다 | 4단계 |
 | 발표 대본 조회 | `GET /v1/presentations/{presentationId}/script` | `PresentationScript` | 구현. 지금 슬라이드 순서대로 대본과 오래됨 여부, 가장 최근 작업을 담는다 | 4단계 |
-| 이벤트 구독 | `GET /v1/projects/{projectId}/events` | `Event`, `SnapshotRequired` | 구현. `Last-Event-ID`가 없으면 연결한 뒤의 이벤트만 보낸다. 참여 권한을 잃으면 연결을 끝낸다 | 4단계 |
-| 커서 위치 | `POST /v1/projects/{projectId}/presence` | `PresenceUpdateRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 10초 동안 새 위치가 없거나 `slideId`가 null이면 목록에서 빠진다. 같은 사람의 여러 탭은 마지막 위치 하나다 | 4단계 |
+| 이벤트 구독 | `GET /v1/projects/{projectId}/events` | `Event`, `SnapshotRequired` | 구현. `Last-Event-ID`가 없으면 연결한 뒤의 이벤트만 보낸다. 참여 권한을 잃거나 로그아웃 등으로 로그인 세션이 끝나면 다음 조회에서 연결을 끝낸다. 한 사용자는 프로젝트와 관계없이 구독을 10개까지 열고 넘으면 `RATE_LIMITED`(429)와 `Retry-After`가 온다 | 4단계 |
+| 커서 위치 | `POST /v1/projects/{projectId}/presence` | `PresenceUpdateRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 10초 동안 새 위치가 없거나 `slideId`가 null이면 목록에서 빠진다. 같은 사람의 여러 탭은 마지막 위치 하나다. `slideId`가 이 프로젝트의 현재 슬라이드가 아니면 `NOT_FOUND`(404)다 | 4단계 |
 | 보는 탭 | `PUT /v1/projects/{projectId}/viewing` | `ViewingRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 슬라이드 탭에서는 현재 페이지의 `slideId`를 함께 보내며 다른 팀원의 `viewers.updated` 목록에 전달된다. 20초 동안 새 알림이 없거나 `tab`이 null이면 목록에서 빠진다. 같은 사람은 열린 창 가운데 마지막으로 알린 탭으로 보인다. `viewId`를 실으면 떠남은 그 창만 지우고 같은 사람의 다른 창은 남으며, `seq`를 실으면 같은 창에서 늦게 도착한 이전 알림은 버린다 | 4단계 |
 | 메모 조각 목록 | `GET /v1/materials/{materialId}/memo-updates?after=` | `MemoUpdateList` | 구현. 메모 자료만 쓰고 한 번에 500개까지 돌려준다 | 4단계 |
 | 메모 조각 추가 | `POST /v1/materials/{materialId}/memo-updates` | `MemoUpdateRequest`, `MemoUpdateCreated` | 구현. 201로 응답하고 같은 프로젝트 구독에 `memo.updated`를 보낸다. 조각은 512KB까지다. `initial`이 true인데 조각이 이미 있으면 `MATERIAL_STATE_CONFLICT`이고 목록부터 다시 읽는다 | 4단계 |

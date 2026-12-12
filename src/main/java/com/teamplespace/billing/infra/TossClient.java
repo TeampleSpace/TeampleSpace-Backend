@@ -82,6 +82,11 @@ public class TossClient {
 		return send(request("/v1/payments/orders/" + URLEncoder.encode(orderId, StandardCharsets.UTF_8), null).GET(), this::paid);
 	}
 
+	// 웹훅을 받은 결제의 현재 상태를 다시 확인한다
+	public Result payment(String paymentKey) {
+		return send(request("/v1/payments/" + URLEncoder.encode(paymentKey, StandardCharsets.UTF_8), null).GET(), this::paid);
+	}
+
 	private Result paid(JsonNode node) {
 		String paymentKey = text(node.path("paymentKey"));
 		String status = text(node.path("status"));

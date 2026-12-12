@@ -414,24 +414,28 @@ public class CheckoutService {
 		catch (RuntimeException ex) {
 			log.error("빌링키를 복호화하지 못했습니다 checkout={}", claim.id());
 		}
-		TossClient.Result result;
-		if (billingKey == null) {
-			result = new TossClient.Failure(0, "BILLING_KEY_UNREADABLE", false);
+		// 빌링키가 그사이 지워져도 앞 승인의 결과는 주문 번호로 먼저 찾는다
+		TossClient.Result result = claim.attempts() > 1 ? toss.paymentByOrderId(claim.orderId()) : null;
+		if (result instanceof TossClient.Failure failure && failure.status() != 404) {
+			// 없는지 알 수 없으니 승인을 다시 부르지 않고 기다린다
+			result = new TossClient.Failure(failure.status(), failure.code(), true);
 		}
-		else {
-			result = claim.attempts() > 1 ? toss.paymentByOrderId(claim.orderId()) : null;
-			if (result instanceof TossClient.Failure failure && failure.status() != 404) {
-				// 없는지 알 수 없으니 승인을 다시 부르지 않고 기다린다
-				result = new TossClient.Failure(failure.status(), failure.code(), true);
-			}
-			else if (result instanceof TossClient.Failure && claim.attempts() >= MAX_ATTEMPTS) {
-				// 마지막 승인 요청이 끝나고 한참 지나도 주문이 없으면 승인되지 않은 것으로 끝낸다. 다시 부르지 않는다
-				// 기본 간격이면 마지막 승인 뒤 160초로 승인 제한 시간 65초보다 길다
-				result = new TossClient.Failure(0, "NOT_FOUND_PAYMENT", false);
-			}
-			else if (!(result instanceof TossClient.Paid paid && paid.status().equals("DONE"))) {
+		else if (result instanceof TossClient.Failure && claim.attempts() >= MAX_ATTEMPTS) {
+			// 마지막 승인 요청이 끝나고 한참 지나도 주문이 없으면 승인되지 않은 것으로 끝낸다. 다시 부르지 않는다
+			// 기본 간격이면 마지막 승인 뒤 160초로 승인 제한 시간 65초보다 길다
+			result = new TossClient.Failure(0, "NOT_FOUND_PAYMENT", false);
+		}
+		else if (!(result instanceof TossClient.Paid paid && paid.status().equals("DONE"))) {
+			if (billingKey != null) {
 				result = toss.approve(billingKey, claim.customerKey(), claim.orderId(), claim.amountMinor(), claim.orderName(),
 						"approve-" + claim.id());
+			}
+			else if (result instanceof TossClient.Failure) {
+				// 앞 승인이 아직 조회되지 않을 수 있어 다시 부를 수 없어도 끝까지 확인한다
+				result = new TossClient.Failure(404, "NOT_FOUND_PAYMENT", true);
+			}
+			else {
+				result = new TossClient.Failure(0, "BILLING_KEY_UNREADABLE", false);
 			}
 		}
 		TossClient.Result outcome = result;
@@ -611,7 +615,7 @@ public class CheckoutService {
 		return token;
 	}
 
-	private static byte[] sha256(String value) {
+	static byte[] sha256(String value) {
 		try {
 			return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
 		}
@@ -629,7 +633,7 @@ public class CheckoutService {
 		return value == null || value.length() <= max ? value : value.substring(0, max);
 	}
 
-	private static LocalDateTime utc(Instant instant) {
+	static LocalDateTime utc(Instant instant) {
 		return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
 	}
 }

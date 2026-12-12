@@ -12,7 +12,12 @@ public class AuthSettings {
 
 	private final Environment env;
 
-	public AuthSettings(Environment env) { this.env = env; }
+	public AuthSettings(Environment env) {
+		this.env = env;
+		// 잘못된 한도는 요청 때가 아니라 서버를 시작할 때 드러나게 한다
+		if (challengesPerAddress() < 1 || anonymousSessionsPerAddress() < 1)
+			throw new IllegalStateException("주소별 인증 요청 한도는 1 이상이어야 합니다");
+	}
 
 	public String value(String key) { return env.getProperty("teamplespace.auth." + key, ""); }
 
@@ -21,6 +26,12 @@ public class AuthSettings {
 	public String secret() { return value("secret"); }
 
 	public String proxySecret() { return value("proxy-secret"); }
+
+	// 접속 주소 하나가 한 시간에 보낼 수 있는 인증 코드 요청 수
+	public int challengesPerAddress() { return env.getProperty("teamplespace.auth.challenges-per-address", Integer.class, 30); }
+
+	// 접속 주소 하나가 한 시간에 받을 수 있는 익명 세션 수
+	public int anonymousSessionsPerAddress() { return env.getProperty("teamplespace.auth.anonymous-sessions-per-address", Integer.class, 120); }
 
 	public boolean secureCookie() { return !value("secure-cookie").equals("false"); }
 

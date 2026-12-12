@@ -56,6 +56,7 @@ public class Presence {
 		}
 		check("x", x);
 		check("y", y);
+		access.requireActiveSlide(projectId, slideId);
 		projects.computeIfAbsent(projectId, key -> new ConcurrentHashMap<>())
 			.put(actor.userId(), new Entry(new Cursor(actor.userId(), slideId, x, y), clock.instant()));
 	}

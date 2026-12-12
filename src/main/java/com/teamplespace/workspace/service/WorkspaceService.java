@@ -124,7 +124,8 @@ public class WorkspaceService {
 		var member=jdbc.sql("SELECT state,version FROM project_memberships WHERE project_id=UUID_TO_BIN(?) AND user_id=UUID_TO_BIN(?)")
 			.params(id.toString(),target.toString()).query().listOfRows().stream().findFirst().orElseThrow(()->new ApiException(ErrorCode.MEMBER_NOT_ACTIVE));
 		if(!member.get("state").equals("active"))throw new ApiException(ErrorCode.MEMBER_NOT_ACTIVE);
-		if(input.expectedMembershipVersion()==null || ((Number)member.get("version")).longValue()!=input.expectedMembershipVersion())throw new ApiException(ErrorCode.VERSION_CONFLICT);
+		long membershipVersion=((Number)member.get("version")).longValue();
+		if(input.expectedMembershipVersion()==null || membershipVersion!=input.expectedMembershipVersion())throw ApiException.conflict("membershipVersion",membershipVersion);
 		if(input.clientMutationId()==null || input.clientMutationId().isBlank() || input.clientMutationId().length()>64)throw new ApiException(ErrorCode.VALIDATION_FAILED);
 		long next=((Number)member.get("version")).longValue()+1;
 		jdbc.sql("UPDATE project_memberships SET state=?,version=version+1,left_at=UTC_TIMESTAMP(6) WHERE project_id=UUID_TO_BIN(?) AND user_id=UUID_TO_BIN(?)")
@@ -215,7 +216,7 @@ public class WorkspaceService {
 	}
 	private boolean activeMember(UUID actor,UUID id) { return jdbc.sql("SELECT COUNT(*) FROM project_memberships WHERE project_id=UUID_TO_BIN(?) AND user_id=UUID_TO_BIN(?) AND state='active'").params(id.toString(),actor.toString()).query(Integer.class).single()==1; }
 	private void owner(UUID actor,UUID id) { access(actor,id);if(!project(id).get("ownerId").equals(actor.toString()))throw new ApiException(ErrorCode.FORBIDDEN); }
-	private void version(UUID id,Long expected) { if(expected==null||expected<1)throw new ApiException(ErrorCode.VALIDATION_FAILED);if(((Number)project(id).get("version")).longValue()!=expected)throw new ApiException(ErrorCode.VERSION_CONFLICT); }
+	private void version(UUID id,Long expected) { if(expected==null||expected<1)throw new ApiException(ErrorCode.VALIDATION_FAILED);long current=((Number)project(id).get("version")).longValue();if(current!=expected)throw ApiException.conflict("projectVersion",current); }
 	private void lockProject(UUID id) { jdbc.sql("SELECT id FROM projects WHERE id=UUID_TO_BIN(?) AND status='active' FOR UPDATE").param(id.toString()).query().listOfRows().stream().findFirst().orElseThrow(()->new ApiException(ErrorCode.NOT_FOUND)); }
 	private void lockUsers(UUID...ids) { lockUserRows(ids).values().forEach(this::requireReadyUser); }
 	private Map<UUID,Map<String,Object>> lockUserRows(UUID...ids) {

@@ -112,7 +112,7 @@ public class AuthService {
 	// 익명 세션은 모두 여기서 만든다. 쿠키를 버려도 같은 주소에서는 계속 받지 못한다
 	public Session createAnonymousSession(HttpServletRequest request, HttpServletResponse response) {
 		String client = clientKey(request, settings.proxySecret());
-		if (client != null) rateLimit("anon-ip:" + client, 120, 3600);
+		if (client != null) rateLimit("anon-ip:" + client, settings.anonymousSessionsPerAddress(), 3600);
 		return createSession(null, response);
 	}
 
@@ -168,7 +168,7 @@ public class AuthService {
 		Map<String, Integer> limits = new LinkedHashMap<>();
 		if (client != null) {
 			// 한 주소에서 다른 사람 주소의 몫을 다 쓰지 못하게 주소별로 나눈다
-			limits.put("ip:" + client, 30);
+			limits.put("ip:" + client, settings.challengesPerAddress());
 			limits.put("email-ip:" + normalized + ":" + client, 5);
 			limits.put("email:" + normalized, 15);
 		}
@@ -330,7 +330,8 @@ public class AuthService {
 		if (name == null || name.isBlank() || name.length() > 100 || version == null || version < 1) throw new ApiException(ErrorCode.VALIDATION_FAILED);
 		jdbc.sql("SELECT id FROM users WHERE id=UUID_TO_BIN(?) FOR UPDATE").param(session.userId().toString()).query().singleRow();
 		Map<String,Object> current = user(session.userId());
-		if (((Number)current.get("version")).longValue() != version) throw new ApiException(ErrorCode.VERSION_CONFLICT);
+		long currentVersion = ((Number)current.get("version")).longValue();
+		if (currentVersion != version) throw ApiException.conflict("userVersion", currentVersion);
 		if (!current.get("onboardingStatus").equals("completed") || consents != null) {
 			if (settings.legalDocuments().isEmpty()) throw new ApiException(ErrorCode.LEGAL_DOCUMENTS_UNAVAILABLE);
 			for (Map<String,String> document : settings.legalDocuments()) {
@@ -369,6 +370,15 @@ public class AuthService {
 		jdbc.sql("INSERT INTO account_deletion_requests(id,user_id,state) VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),'completed')").params(id.toString(),session.userId().toString()).update();
 		clearCookie(response);
 		return Map.of("deletionRequestId",id,"status","completed");
+	}
+
+	// 구독처럼 오래 열린 연결이 로그인 세션이 아직 유효한지 다시 확인한다
+	public boolean active(UUID sessionId) {
+		return jdbc.sql("""
+				SELECT COUNT(*) FROM auth_sessions s JOIN users u ON u.id = s.user_id
+				WHERE s.id = UUID_TO_BIN(?) AND s.state IN ('anonymous','active') AND s.expires_at > UTC_TIMESTAMP(6)
+				AND u.status = 'active'
+				""").param(sessionId.toString()).query(Integer.class).single() > 0;
 	}
 
 	public void revoke(UUID sessionId) { jdbc.sql("UPDATE auth_sessions SET state='revoked' WHERE id=UUID_TO_BIN(?)").param(sessionId.toString()).update(); }

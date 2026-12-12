@@ -53,7 +53,9 @@ import tools.jackson.databind.ObjectMapper;
 	"teamplespace.auth.privacy-version=test-v1",
 	"teamplespace.auth.privacy-url=http://localhost:5174/legal/privacy",
 	"teamplespace.auth.google.client-id=test-client",
-	"teamplespace.auth.google.client-secret=test-secret"
+	"teamplespace.auth.google.client-secret=test-secret",
+	"teamplespace.auth.challenges-per-address=8",
+	"teamplespace.auth.anonymous-sessions-per-address=12"
 })
 @AutoConfigureMockMvc
 class AuthIntegrationTests {
@@ -121,7 +123,9 @@ class AuthIntegrationTests {
 		var accepted=browser.send(patch("/v1/me"),Map.of("name","정혁","version",1,"consentVersions",Map.of("terms","test-v1","privacy","test-v1")));
 		assertThat(accepted.getStatus()).isEqualTo(200);assertThat(body(accepted).get("onboardingStatus").asString()).isEqualTo("completed");
 		assertThat(body(accepted).get("id").asString()).isEqualTo(user.get("id").asString());
-		assertCode(browser.send(patch("/v1/me"),Map.of("name","다른 이름","version",1)),409,"VERSION_CONFLICT");
+		var stale=browser.send(patch("/v1/me"),Map.of("name","다른 이름","version",1));
+		assertCode(stale,409,"VERSION_CONFLICT");
+		assertThat(body(stale).at("/error/currentVersions/userVersion").asLong()).isEqualTo(body(accepted).get("version").asLong());
 	}
 
 	@Test void csrfAndOriginAreCheckedBeforeSendingEmail() throws Exception {
@@ -209,9 +213,10 @@ class AuthIntegrationTests {
 		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),429,"RATE_LIMITED");
 	}
 
+	// 주소별 한도는 설정 값을 따른다. 이 시험은 8로 둔다
 	@Test void challengeLimitSurvivesNewSessions() throws Exception {
 		String address=publicAddress();
-		for(int i=0;i<30;i++)new Browser(address).challenge("login");
+		for(int i=0;i<8;i++)new Browser(address).challenge("login");
 		var browser=new Browser(address);
 		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),429,"RATE_LIMITED");
 		assertThat(codes).doesNotContainKey(browser.email);
@@ -220,7 +225,7 @@ class AuthIntegrationTests {
 	@Test void anonymousSessionIssuanceIsLimitedPerAddress() throws Exception {
 		String address=publicAddress();
 		var kept=new Browser(address);
-		for(int i=1;i<120;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
+		for(int i=1;i<12;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
 		assertCode(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse(),429,"RATE_LIMITED");
 		kept.bootstrap();
 		new Browser(publicAddress());
@@ -228,7 +233,7 @@ class AuthIntegrationTests {
 
 	@Test void socialLoginStartSharesTheAnonymousSessionLimit() throws Exception {
 		String address=publicAddress();
-		for(int i=0;i<120;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
+		for(int i=0;i<12;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
 		// 쿠키 없이 소셜 로그인을 시작해도 같은 주소의 익명 세션 한도에 걸린다
 		var refused=mvc.perform(get("/v1/auth/oauth/google/authorize").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse();
 		assertCode(refused,429,"RATE_LIMITED");
