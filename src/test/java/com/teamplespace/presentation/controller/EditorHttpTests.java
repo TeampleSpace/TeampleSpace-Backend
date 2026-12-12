@@ -52,6 +52,14 @@ class EditorHttpTests extends HttpIntegrationSupport {
 					}
 					return super.after(actor, projectId, cursor, limit);
 				}
+
+				@Override
+				public long currentSeq(UUID projectId) {
+					if (projectId.equals(failingLookup.get())) {
+						throw new DataAccessResourceFailureException("조회 실패");
+					}
+					return super.currentSeq(projectId);
+				}
 			};
 		}
 
@@ -365,6 +373,16 @@ class EditorHttpTests extends HttpIntegrationSupport {
 		String project = createProject(owner, "연결 한도");
 		String other = createProject(member, "다른 연결");
 		join(owner, member, project);
+		// 구독을 여는 중에 조회가 실패하면 자리를 잡아 두지 않는다
+		failingLookup.set(UUID.fromString(project));
+		try {
+			for (int i = 0; i <= EventStreams.PER_USER; i++) {
+				member.request("GET", "/projects/" + project + "/events", null, 500);
+			}
+		}
+		finally {
+			failingLookup.set(null);
+		}
 		List<HttpResponse<Stream<String>>> streams = new ArrayList<>();
 		for (int i = 0; i < EventStreams.PER_USER; i++) {
 			streams.add(member.lines("/projects/" + project + "/events", Map.of()));
