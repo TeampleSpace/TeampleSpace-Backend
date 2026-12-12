@@ -140,7 +140,7 @@ public class AuthService {
 			mail.send(normalized, code);
 		}
 		catch (RuntimeException ex) {
-			// 보내지 못한 코드는 지우고 요청 제한 횟수도 돌려줘 메일이 회복되면 바로 다시 요청할 수 있게 한다
+			// 보내지 못한 코드는 지우고 이메일 기준 횟수를 돌려줘 메일이 회복되면 바로 다시 요청할 수 있게 한다
 			transaction.executeWithoutResult(status -> {
 				jdbc.sql("DELETE FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(stored.id().toString()).update();
 				// 그 사이 새 구간이 시작됐으면 새 구간의 횟수는 그대로 둔다
@@ -152,7 +152,7 @@ public class AuthService {
 		return Map.of("challengeId", stored.id(), "expiresAt", expires, "retryAfter", 60);
 	}
 
-	// 저장한 코드와 이번 요청을 센 요청 제한 이름별 구간 시작 시각
+	// 저장한 코드와 메일 실패 때 돌려줄 이메일 기준 요청 제한 이름별 구간 시작 시각
 	private record Stored(UUID id, Map<String, Object> windows) {
 	}
 
@@ -179,7 +179,8 @@ public class AuthService {
 		Map<String, Object> windows = new LinkedHashMap<>();
 		limits.forEach((bucket, max) -> {
 			rateLimit(bucket, max, 3600);
-			windows.put(bucket, jdbc.sql("SELECT window_started_at FROM auth_rate_limits WHERE bucket_hash=?").param(secrets.hash(bucket)).query().singleValue());
+			// 메일을 보내지 못하면 이메일 기준 횟수만 돌려준다. 접속 주소와 브라우저 기준 상한은 그대로 센다
+			if (bucket.startsWith("email:") || bucket.startsWith("email-ip:")) windows.put(bucket, jdbc.sql("SELECT window_started_at FROM auth_rate_limits WHERE bucket_hash=?").param(secrets.hash(bucket)).query().singleValue());
 		});
 		if (jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=? AND created_at > UTC_TIMESTAMP(6)-INTERVAL 60 SECOND")
 				.param(normalized).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.RATE_LIMITED,60);
