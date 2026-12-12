@@ -962,6 +962,28 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void upgradeQuotesCountAPartOfADayAsAWholeDay() throws Exception {
+		Browser user = signup("상위 견적 올림");
+		confirmed(user);
+		onlyRenew(user);
+		// 하루와 1초 미만이 남으면 이틀로 센다
+		Instant end = Instant.now().truncatedTo(ChronoUnit.MICROS).plus(Duration.ofDays(1)).plusMillis(800);
+		ZonedDateTime start = end.atZone(ZoneId.of("Asia/Seoul")).minusMonths(1);
+		jdbc.sql("""
+				UPDATE subscriptions SET billing_anchor = :start, current_period_start = :start, current_period_end = :end,
+				       next_charge_at = :end
+				WHERE id = UUID_TO_BIN(:id)
+				""").param("start", utc(start)).param("end", utc(end.atZone(ZoneId.of("Asia/Seoul"))))
+			.param("id", subscriptionId(user)).update();
+		JsonNode quote = user.get("/billing/upgrade-quote?planKey=pro");
+		long periodDays = ChronoUnit.DAYS.between(start, end.atZone(ZoneId.of("Asia/Seoul")));
+		// 요청이 늦어 하루 경계를 넘겼으면 하루로 센다
+		long expected = Instant.now().isBefore(end.minus(Duration.ofDays(1))) ? 2 : 1;
+		assertThat(quote.path("remainingDays").asLong()).isEqualTo(expected);
+		assertThat(quote.path("amountDueMinor").asLong()).isEqualTo(4000 * expected / periodDays);
+	}
+
+	@Test
 	void renewalsWaitForAnUpgradeInProgress() throws Exception {
 		// 상위 변경 승인이 늦어지는 사이 결제일이 지나도 정기 결제는 그 결과를 기다려 새 요금제 금액으로 결제한다
 		Browser user = signup("상위 변경 중 결제일");
