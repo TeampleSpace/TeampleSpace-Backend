@@ -22,6 +22,14 @@ class MaterialVerificationTests {
 		assertThat(MaterialVerification.passages(filler, java.util.List.of("zz"), 100)).isEqualTo(filler.substring(0, 100));
 	}
 
+	// 소문자로 바꾸면 길이가 달라지는 글자가 있어도 문장이 있는 구간을 고른다
+	@Test
+	void caseFoldingThatChangesLengthKeepsPassagePositions() {
+		String picked = MaterialVerification.passages("İ ".repeat(3000) + "끝 사실은 조사 기간이다.",
+				java.util.List.of("조사 기간이 길다"), 4000);
+		assertThat(picked).contains("끝 사실은 조사 기간이다");
+	}
+
 	@Test
 	void appendedResearchPairsEachSectionWithItsOwnSourceList() {
 		String markdown = """
