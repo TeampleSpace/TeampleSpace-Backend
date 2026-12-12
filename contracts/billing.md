@@ -38,6 +38,7 @@
 - 결제 시작 본문은 `{ kind, planKey, planVersion, termsVersion, termsAccepted }`이고 `Idempotency-Key`가 필요하다. 금액, 요금제, 약관 버전은 이때 서버 값으로 고정하고 클라이언트가 보낸 금액은 쓰지 않는다
 - 무료 요금제나 모르는 요금제는 `VALIDATION_FAILED`, 약관에 동의하지 않으면 `REQUIRED_CONSENT`, `planVersion`이나 `termsVersion`이 지금 값과 다르면 `VERSION_CONFLICT`다. 요금제 조회를 다시 읽고 시작한다
 - 같은 요금제의 대기 중인 결제가 있으면 새로 만들지 않고 그 결제를 200으로 돌려준다. 다른 요금제로 시작하면 앞의 대기 결제는 `expired`가 된다. 처리 중인 결제가 있으면 `BILLING_CHECKOUT_IN_PROGRESS`(409)다
+- 새 결제는 사용자마다 시간당 10번까지 연다. 넘으면 `RATE_LIMITED`(429)이고 `Retry-After`만큼 기다린다. 대기 중인 같은 결제를 돌려받는 것은 세지 않는다
 - `toss.authUrl`이 null이면 토스 SDK로 `tossPayments.payment({ customerKey })`를 만든 뒤 `requestBillingAuth({ method: "CARD", successUrl, failUrl })`를 부른다. successUrl과 failUrl에는 checkoutId를 붙여 돌아올 결제를 안다. 고객 이메일과 이름은 보내지 않는다
 - `toss.authUrl`이 있으면 로컬 대역이다. `authUrl?customerKey=&successUrl=&failUrl=`로 이동하고 값은 URL 인코딩한다. 돌아오는 값은 토스와 같다
 - 카드 등록에 성공하면 successUrl에 `customerKey`와 `authKey`가 붙어 돌아온다. 두 값을 그대로 확인 요청 본문 `{ authKey, customerKey }`로 보낸다. 실패하면 failUrl에 `code`와 `message`가 붙어 돌아오고 서버를 거치지 않는다. 결제는 대기 중으로 남아 같은 결제로 카드 등록을 다시 열 수 있다
