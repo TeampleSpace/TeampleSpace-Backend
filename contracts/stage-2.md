@@ -93,6 +93,7 @@
 - `rewrite`는 앞선 답변의 형태만 바꾸고 저장하지 않는다. `markdown`은 다시 쓴 본문, `sources`는 앞선 출처이며 apply나 저장 요청으로 저장할 수 있다. 다시 쓴 본문의 인용 번호는 앞선 출처 범위 안의 것만 남긴다
 - 저장하는 자료의 제목은 요청에서 말한 제목이고 없으면 대화에서 가장 최근에 조사한 질문이다. 다시 쓴 본문이 비었거나 8000자를 넘으면 `JOB_RESEARCH_INVALID_RESULT`로 끝나고 저장하지 않는다
 - 새 조사 결과는 서버에 보관하고 요청한 팀원이 제목을 정해 apply로 한 번만 저장한다. 중복 요청은 기존 자료를 돌려준다
+- 저장한 자료가 삭제됐으면 apply에 title을 보내거나 대화로 그대로 저장을 요청할 때 새 메모 자료를 만들고 appliedMaterialId를 새 자료로 바꾼다. 빈 객체로 apply하면 `MATERIAL_DELETED`다
 - 기존 자료를 지정하면 완료 트랜잭션에서 개정과 작업을 함께 저장한다. 파일과 링크의 원본은 보존하고 팀 메모를 바꾼다. 다른 팀원이 먼저 수정했으면 결과를 보관하고 research.applicationConflict를 true로 내려준다
 - 공동 편집 중인 메모는 저장된 원문과 편집기의 본문이 일치할 때 expectedVersion, expectedMemoEpoch와 expectedMemoSeq를 보낸다. 등록 시와 완료 시 각각 버전을 비교한다
 - 메모 본문을 갱신하면 협업 조각의 epoch가 증가한다. memo.reset 신호와 조각 목록에 새 epoch가 담긴다. 편집기는 현재 본문으로 다시 시작하고 새 epoch를 조각 추가와 압축에 전달한다. 메모 자료의 memoEpoch를 본문 변경 PATCH의 expectedMemoEpoch에도 전달한다. 이전 epoch의 입력은 VERSION_CONFLICT다
