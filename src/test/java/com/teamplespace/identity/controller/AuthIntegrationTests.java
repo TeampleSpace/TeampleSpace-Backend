@@ -71,15 +71,20 @@ class AuthIntegrationTests {
 		Cookie cookie;
 		String csrf;
 		String email=UUID.randomUUID()+"@example.test";
-		Browser() throws Exception { bootstrap(); }
+		final String address;
+		Browser() throws Exception { this(null); }
+		Browser(String address) throws Exception { this.address=address;bootstrap(); }
+		MockHttpServletRequestBuilder from(MockHttpServletRequestBuilder request) {
+			return address==null ? request : request.with(r->{r.setRemoteAddr(address);return r;});
+		}
 		void bootstrap() throws Exception {
-			var req=get("/v1/auth/bootstrap");if(cookie!=null)req.cookie(cookie);
+			var req=from(get("/v1/auth/bootstrap"));if(cookie!=null)req.cookie(cookie);
 			var response=mvc.perform(req).andReturn().getResponse();assertThat(response.getStatus()).isEqualTo(200);
 			if(response.getCookie(AuthService.COOKIE)!=null)cookie=response.getCookie(AuthService.COOKIE);
 			csrf=body(response).get("csrfToken").asString();
 		}
 		MockHttpServletResponse send(MockHttpServletRequestBuilder request,Object value) throws Exception {
-			request.cookie(cookie).header("Origin","http://localhost:5174").header("X-CSRF-Token",csrf);
+			from(request).cookie(cookie).header("Origin","http://localhost:5174").header("X-CSRF-Token",csrf);
 			if(value!=null)request.contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(value));
 			return mvc.perform(request).andReturn().getResponse();
 		}
@@ -141,6 +146,43 @@ class AuthIntegrationTests {
 	@Test void challengeCooldownIsEnforced() throws Exception {
 		var browser=new Browser();browser.challenge("login");
 		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),429,"RATE_LIMITED");
+	}
+
+	@Test void challengeLimitSurvivesNewSessions() throws Exception {
+		String address=publicAddress();
+		for(int i=0;i<30;i++)new Browser(address).challenge("login");
+		var browser=new Browser(address);
+		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),429,"RATE_LIMITED");
+		assertThat(codes).doesNotContainKey(browser.email);
+	}
+
+	@Test void anonymousSessionIssuanceIsLimitedPerAddress() throws Exception {
+		String address=publicAddress();
+		var kept=new Browser(address);
+		for(int i=1;i<120;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
+		assertCode(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse(),429,"RATE_LIMITED");
+		kept.bootstrap();
+		new Browser(publicAddress());
+	}
+
+	@Test void oneAddressCannotUseUpTheEmailOwnersQuota() throws Exception {
+		String email=UUID.randomUUID()+"@example.test";
+		var attacker=new Browser(publicAddress());attacker.email=email;
+		for(int i=0;i<5;i++){attacker.challenge("login");allowNextChallenge(email);}
+		assertCode(attacker.send(post("/v1/auth/challenges"),Map.of("email",email,"purpose","login")),429,"RATE_LIMITED");
+		var owner=new Browser(publicAddress());owner.email=email;
+		owner.challenge("login");
+	}
+
+	// 같은 주소의 60초 재요청 간격만 건너뛴다
+	void allowNextChallenge(String email) {
+		jdbc.sql("UPDATE auth_challenges SET created_at=created_at-INTERVAL 2 MINUTE WHERE email_normalized=?").param(email).update();
+	}
+
+	// 실행마다 다른 공인 주소를 써서 요청 제한 기록이 섞이지 않게 한다
+	static String publicAddress() {
+		var random=java.util.concurrent.ThreadLocalRandom.current();
+		return "198.18."+random.nextInt(256)+"."+random.nextInt(1,255);
 	}
 
 	@Test void corsOnlyAcceptsConfiguredCredentialOrigin() throws Exception {
