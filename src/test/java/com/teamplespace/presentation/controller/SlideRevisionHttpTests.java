@@ -7,6 +7,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterAll;
@@ -36,6 +37,8 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 	// 제공자가 돌려줄 글상자 번호와 글
 	private static final AtomicReference<Map<Integer, String>> answer = new AtomicReference<>();
 	private static final AtomicReference<JsonNode> providerRequest = new AtomicReference<>();
+	// 남은 횟수만큼 제공자가 503으로 답한다
+	private static final AtomicInteger remainingFailures = new AtomicInteger();
 	private static final HttpServer provider = startProvider();
 
 	@Autowired
@@ -54,6 +57,7 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 	void reset() {
 		new DocumentFixture(jdbc).reset();
 		providerRequest.set(null);
+		remainingFailures.set(0);
 	}
 
 	@AfterAll
@@ -161,6 +165,47 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 				UUID.randomUUID().toString());
 	}
 
+	@Test
+	void providerFailureRetriesAndFinallyFailsWithoutTouchingTheSlide() throws Exception {
+		Browser owner = signup("재시도 소유자");
+		String project = createProject(owner, "AI 수정 재시도");
+		JsonNode slide = slide(owner, project, 1);
+		String url = "/slides/" + slide.get("id").asString() + "/ai-revision-jobs";
+		answer.set(Map.of(1, "다시 만든 제목"));
+
+		// 제공자 오류는 다시 시도해 제안을 만든다
+		remainingFailures.set(1);
+		JsonNode retried = owner.request("POST", url, request("다시"), 202, UUID.randomUUID().toString());
+		jobs.run(claim(retried));
+		assertThat(owner.get("/jobs/" + retried.get("id").asString()).get("status").asString()).isEqualTo("queued");
+		runUntilDone(retried);
+		assertThat(owner.get("/jobs/" + retried.get("id").asString()).get("status").asString()).isEqualTo("succeeded");
+
+		// 계속 실패하면 다시 시도할 수 있는 실패로 끝나고 문서는 그대로다
+		remainingFailures.set(99);
+		JsonNode failed = owner.request("POST", url, request("다시"), 202, UUID.randomUUID().toString());
+		runUntilDone(failed);
+		assertFailure(owner, failed, "JOB_REVISION_PROVIDER_UNAVAILABLE");
+		assertThat(owner.get("/jobs/" + failed.get("id").asString()).get("error").get("retryable").asBoolean()).isTrue();
+		owner.request("POST", "/ai-proposals/" + failed.get("id").asString() + "/apply", null, 422,
+				UUID.randomUUID().toString());
+		assertThat(texts(slide(owner, project, 1))).containsExactly("역할 나누기", "자료 조사\n발표 구성\n슬라이드 제작");
+
+		// 같은 요청을 다시 보내면 새로 만든다
+		remainingFailures.set(0);
+		JsonNode again = owner.request("POST", url, request("다시"), 202, UUID.randomUUID().toString());
+		runUntilDone(again);
+		assertThat(owner.get("/jobs/" + again.get("id").asString()).get("status").asString()).isEqualTo("succeeded");
+	}
+
+	// 테스트의 재시도 대기는 0초라 다시 대기열에 오른 작업을 바로 꺼낸다
+	private void runUntilDone(JsonNode job) {
+		for (var claim = jobs.claim("revision-test"); claim.isPresent(); claim = jobs.claim("revision-test")) {
+			assertThat(claim.get().job().id().toString()).isEqualTo(job.get("id").asString());
+			jobs.run(claim.get());
+		}
+	}
+
 	private Map<String, Object> request(String prompt) {
 		return Map.of("generation", 1, "prompt", prompt);
 	}
@@ -209,6 +254,10 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 	private static void reply(HttpExchange http) throws IOException {
 		try (http) {
 			providerRequest.set(PROVIDER_JSON.readTree(http.getRequestBody()));
+			if (remainingFailures.getAndUpdate(value -> Math.max(value - 1, 0)) > 0) {
+				http.sendResponseHeaders(503, -1);
+				return;
+			}
 			var result = PROVIDER_JSON.createObjectNode();
 			var elements = result.putArray("elements");
 			answer.get().entrySet().stream().sorted(Map.Entry.comparingByKey())
