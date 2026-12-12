@@ -3,7 +3,7 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `983f82a`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `394786b`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-12 조사 자료의 팀원 확인 표시와 출처 대조
 
@@ -11,6 +11,19 @@
 - `PUT /v1/materials/{materialId}/verification`으로 현재 개정에 확인 표시를 붙이거나 뗀다. 본문이 바뀌면 `unverified`로 돌아간다
 - `POST /v1/materials/{materialId}/verification-jobs`로 인용 문장과 출처를 대조한다. 결과는 `MaterialVerificationResult`이고 확인 표시를 바꾸지 않는다
 - `featureFlags.materialVerification`과 작업 오류 코드 `JOB_VERIFICATION_PROVIDER_UNAVAILABLE`, `JOB_VERIFICATION_INVALID_RESULT`, `JOB_VERIFICATION_ACCESS_REVOKED`를 추가
+
+## 2026-12-12 요금제 사용량 한도 적용
+
+기준 커밋은 `394786b`다.
+
+- 구독이 켜져 있으면 작업 등록, 프로젝트 생성, 업로드 준비에서 한도를 확인한다. 넘으면 아무것도 만들지 않고 `USAGE_LIMIT_EXCEEDED`(403)다
+- `ErrorResponse`의 error에 `metric`, `limit`, `used`, `resetsAt`, `planKey`가 추가됐다. 이 오류에서만 오고 프로젝트 수와 용량의 `resetsAt`은 null이다. 예제는 `error-usage-limit-exceeded.json`이다
+- 같은 멱등키로 다시 보낸 요청은 다시 세지 않는다. 구독이 꺼져 있으면 지금처럼 한도를 적용하지 않는다
+## 2026-12-12 네이버 이메일을 대표 이메일로 쓰지 않음
+
+- 네이버로 새로 가입하면 대표 이메일 없이 계정이 만들어진다. `/v1/me`의 email은 null이고 연결 계정 목록에는 가려진 네이버 이메일이 그대로 보인다
+- 이미 네이버 이메일이 대표 이메일인 계정은 대표 이메일만 비운다. 스키마와 오류 코드는 바뀌지 않는다
+- 네이버 가입자와 같은 주소로 이메일, 구글, 카카오 가입을 해도 `IDENTITY_CONFLICT`가 나지 않고 서로 다른 계정이 된다
 
 ## 2026-12-12 요금제와 내 구독 조회
 

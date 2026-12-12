@@ -26,6 +26,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.collaboration.service.ProjectEvents;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
@@ -76,6 +77,8 @@ public class JobQueue {
 
 	private final ProjectEvents events;
 
+	private final BillingService billing;
+
 	private final TransactionTemplate transaction;
 
 	// 처리기가 이 큐에 작업을 등록하는 서비스를 쓰기도 해서 처음 쓸 때 모은다
@@ -90,7 +93,7 @@ public class JobQueue {
 	private final int maxAttempts;
 
 	public JobQueue(JdbcClient jdbc, ObjectMapper json, Clock clock, ProjectAccess access, ProjectEvents events,
-			TransactionTemplate transaction, ObjectProvider<JobHandler> handlers,
+			TransactionTemplate transaction, ObjectProvider<JobHandler> handlers, BillingService billing,
 			@Value("${teamplespace.jobs.lease:60s}") Duration lease,
 			@Value("${teamplespace.jobs.retry-delay:5s}") Duration retryDelay,
 			@Value("${teamplespace.jobs.max-attempts:3}") int maxAttempts) {
@@ -101,6 +104,7 @@ public class JobQueue {
 		this.events = events;
 		this.transaction = transaction;
 		this.handlerBeans = handlers;
+		this.billing = billing;
 		this.lease = lease;
 		this.retryDelay = retryDelay;
 		this.maxAttempts = maxAttempts;
@@ -109,6 +113,7 @@ public class JobQueue {
 	// 프로젝트 잠금을 잡은 트랜잭션 안에서 호출한다. 대상 변경과 함께 커밋된다
 	public UUID register(UUID projectId, UUID requesterId, String type, String targetType, UUID targetId,
 			ObjectNode input) {
+		billing.checkJob(requesterId, type);
 		UUID id = UUID.randomUUID();
 		jdbc.sql("""
 				INSERT INTO jobs (id, project_id, requester_id, type, target_type, target_id, input_snapshot, input_hash,
