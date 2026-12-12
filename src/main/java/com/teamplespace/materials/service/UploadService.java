@@ -160,9 +160,9 @@ public class UploadService {
 	}
 
 	// 전송한 파일을 검사해 바뀌지 않는 원본으로 확정하고 자료와 분석 작업을 만든다
+	// 파일 이동과 검사는 프로젝트 잠금 밖에서 하고 잠금 안에서는 기록만 한다
 	public Map<String, Object> createFile(UUID actor, UUID projectId, FileRequest input, String keyValue) {
 		Object outcome = transaction.execute(status -> {
-			access.lock(projectId);
 			access.requireMember(projectId, actor);
 			if (input.uploadId() == null) {
 				throw ApiException.field(ErrorCode.VALIDATION_FAILED, "uploadId", "REQUIRED", "업로드를 먼저 준비해 주세요.");
@@ -183,6 +183,8 @@ public class UploadService {
 			if (reason != null) {
 				return rejected(reason);
 			}
+			// 검사하는 사이 팀에서 빠졌으면 기록하지 않는다
+			access.requireMember(projectId, actor);
 			UUID materialId = materials.insert(projectId, actor, "file", title.isEmpty() ? upload.name() : title,
 					description.isEmpty() ? null : description, "processing", null);
 			jdbc.sql("UPDATE materials SET source_file_id = UUID_TO_BIN(?) WHERE id = UUID_TO_BIN(?)")
@@ -201,9 +203,9 @@ public class UploadService {
 	}
 
 	// 메모에 넣을 이미지를 검사해 프로젝트 이미지로 확정한다
+	// 파일 자료 등록과 같이 업로드 행을 먼저 잠그고 검사가 끝난 뒤 프로젝트를 잠근다. 순서가 다르면 같은 업로드로 동시에 요청할 때 교착된다
 	public Map<String, Object> createImage(UUID actor, UUID projectId, ImageRequest input, String keyValue) {
 		Object outcome = transaction.execute(status -> {
-			access.lock(projectId);
 			access.requireMember(projectId, actor);
 			if (input.uploadId() == null) {
 				throw ApiException.field(ErrorCode.VALIDATION_FAILED, "uploadId", "REQUIRED", "업로드를 먼저 준비해 주세요.");
@@ -220,6 +222,7 @@ public class UploadService {
 			if (reason != null) {
 				return rejected(reason);
 			}
+			access.requireMember(projectId, actor);
 			Map<String, Object> result = new LinkedHashMap<>();
 			result.put("fileObjectId", fileId.toString());
 			result.put("url", imageUrl(projectId, fileId));
@@ -364,6 +367,8 @@ public class UploadService {
 			idempotency.complete(key, false, 422, json.writeValueAsString(Map.of("reason", reason)), upload.id());
 			return reason;
 		}
+		// 기록은 프로젝트 잠금 안에서 한다. 원본 기록이 프로젝트를 참조해 잠금보다 먼저 쓰면 같은 프로젝트의 등록끼리 교착될 수 있다
+		access.lock(projectId);
 		jdbc.sql("""
 				INSERT INTO file_objects (id, project_id, purpose, bucket_key, checksum, mime_type, size_bytes, state,
 				                          verified_at)
