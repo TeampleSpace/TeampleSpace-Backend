@@ -111,6 +111,7 @@ set -a && source .env && set +a
 | 자료 요약 | `MATERIAL_SUMMARY_AI_ENABLED` | `MATERIAL_SUMMARY_AI_MODEL` |
 | 발표 구성 생성 | `OUTLINE_AI_ENABLED` | `OUTLINE_AI_MODEL` |
 | 발표 자료 생성, 슬라이드 수정 | `PRESENTATION_AI_ENABLED` | `PRESENTATION_AI_MODEL` |
+| 발표 대본 키워드 | `PRESENTATION_SCRIPT_AI_ENABLED` | `PRESENTATION_SCRIPT_AI_MODEL` |
 | 웹 자료 조사 | `MATERIAL_RESEARCH_AI_ENABLED` | `MATERIAL_RESEARCH_AI_MODEL` |
 
 웹 자료 조사 모델은 Responses API의 `web_search` 도구와 구조화된 출력을 함께 지원해야 한다. 설정을 바꾼 뒤 위 홈 개발 서버 배포 명령으로 현재 이미지를 다시 적용한다.

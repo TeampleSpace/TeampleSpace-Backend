@@ -18,6 +18,7 @@ import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.web.RequestIdFilter;
 import com.teamplespace.presentation.infra.OpenAiPresentationClient;
+import com.teamplespace.presentation.infra.OpenAiScriptClient;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -43,9 +44,10 @@ public class AuthController {
 	private final OpenAiPresentationClient presentationAi;
 	private final OpenAiResearchClient researchAi;
 	private final OpenAiVerificationClient verificationAi;
+	private final OpenAiScriptClient scriptAi;
 	private final BillingService billing;
 
-	public AuthController(AuthService auth,AuthSettings settings,OAuthService oauth,OpenAiOutlineClient outlineAi,OpenAiMaterialSummaryClient summaryAi,OpenAiPresentationClient presentationAi,OpenAiResearchClient researchAi,OpenAiVerificationClient verificationAi,BillingService billing,@org.springframework.beans.factory.annotation.Value("${teamplespace.materials.pdf-max-bytes:20971520}") long pdfMaxBytes) { this.auth=auth;this.settings=settings;this.oauth=oauth;this.outlineAi=outlineAi;this.summaryAi=summaryAi;this.presentationAi=presentationAi;this.researchAi=researchAi;this.verificationAi=verificationAi;this.billing=billing;this.pdfMaxBytes=pdfMaxBytes; }
+	public AuthController(AuthService auth,AuthSettings settings,OAuthService oauth,OpenAiOutlineClient outlineAi,OpenAiMaterialSummaryClient summaryAi,OpenAiPresentationClient presentationAi,OpenAiResearchClient researchAi,OpenAiVerificationClient verificationAi,OpenAiScriptClient scriptAi,BillingService billing,@org.springframework.beans.factory.annotation.Value("${teamplespace.materials.pdf-max-bytes:20971520}") long pdfMaxBytes) { this.auth=auth;this.settings=settings;this.oauth=oauth;this.outlineAi=outlineAi;this.summaryAi=summaryAi;this.presentationAi=presentationAi;this.researchAi=researchAi;this.verificationAi=verificationAi;this.scriptAi=scriptAi;this.billing=billing;this.pdfMaxBytes=pdfMaxBytes; }
 
 	@GetMapping("/auth/bootstrap")
 	Map<String,Object> bootstrap(HttpServletRequest req,HttpServletResponse res) { return auth.bootstrap(req,res); }
@@ -56,7 +58,7 @@ public class AuthController {
 		result.put("configVersion","stage-2");result.put("policyRevision",settings.legalDocuments().isEmpty()?"unconfigured":settings.value("terms-version"));
 		result.put("uploadTypes",MaterialFileType.capabilities(pdfMaxBytes));result.put("formats",List.of());result.put("fonts",List.of());
 		var flags=new LinkedHashMap<String,Object>(Map.of("billing",billing.enabled(),"aiRevision",presentationAi.available(),"restore",false,"accountLinking",false,"regeneration",false,"offlineDrafts",false,"outlineGeneration",outlineAi.available(),"materialSummary",summaryAi.available(),"presentationGeneration",presentationAi.available(),"materialResearch",researchAi.available()));
-		flags.put("materialVerification",verificationAi.available());result.put("featureFlags",flags);
+		flags.put("materialVerification",verificationAi.available());flags.put("presentationScript",scriptAi.available());result.put("featureFlags",flags);
 		result.put("legalDocuments",settings.legalDocuments());result.put("idempotencyRetentionSeconds",86400);
 		result.put("listLimit",Map.of("default",30,"max",100));
 		result.put("authProviders",List.of("email","kakao","naver","google").stream().map(provider->Map.of("provider",provider,"enabled",provider.equals("email")?settings.mailEnabled():settings.oauthEnabled(provider),"reauthEnabled",provider.equals("email")?settings.mailEnabled():!provider.equals("google")&&settings.oauthEnabled(provider))).toList());
