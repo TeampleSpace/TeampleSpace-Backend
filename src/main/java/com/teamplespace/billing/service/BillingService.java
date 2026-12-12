@@ -233,6 +233,62 @@ public class BillingService {
 			.orElse(null);
 	}
 
+	// 내 결제와 실패, 취소 기록을 최근 순으로 나눠 준다. 승인 중인 정기 결제는 끝난 뒤에 보인다
+	// 부분 취소된 결제는 결제가 남아 있어 done이다. 커서는 앞 페이지 마지막 기록의 식별자이고 내 기록만 받는다
+	public Map<String, Object> transactions(UUID actor, String cursor, Integer limit) {
+		int size = limit == null ? 20 : limit;
+		if (size < 1 || size > 100) {
+			throw new ApiException(ErrorCode.VALIDATION_FAILED);
+		}
+		StringBuilder sql = new StringBuilder("""
+				SELECT BIN_TO_UUID(id) AS id, kind, state, order_name, amount_minor, currency, occurred_at, receipt_url, test_mode
+				FROM billing_transactions
+				WHERE user_id = UUID_TO_BIN(:user) AND state <> 'pending'
+				""");
+		Map<String, Object> params = new LinkedHashMap<>();
+		params.put("user", actor.toString());
+		if (cursor != null && !cursor.isEmpty()) {
+			String last;
+			try {
+				last = UUID.fromString(cursor).toString();
+			}
+			catch (IllegalArgumentException ex) {
+				throw new ApiException(ErrorCode.INVALID_CURSOR);
+			}
+			LocalDateTime after = jdbc.sql("""
+					SELECT occurred_at FROM billing_transactions
+					WHERE id = UUID_TO_BIN(:id) AND user_id = UUID_TO_BIN(:user) AND state <> 'pending'
+					""")
+				.param("id", last)
+				.param("user", actor.toString())
+				.query(LocalDateTime.class)
+				.optional()
+				.orElseThrow(() -> new ApiException(ErrorCode.INVALID_CURSOR));
+			sql.append(" AND (occurred_at < :after OR (occurred_at = :after AND id < UUID_TO_BIN(:cursor)))");
+			params.put("after", after);
+			params.put("cursor", last);
+		}
+		sql.append(" ORDER BY occurred_at DESC, id DESC LIMIT :limit");
+		params.put("limit", size + 1);
+		List<Map<String, Object>> rows = jdbc.sql(sql.toString()).params(params).query((rs, row) -> {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("id", rs.getString("id"));
+			item.put("kind", rs.getString("kind").equals("charge") ? "payment" : rs.getString("kind"));
+			item.put("description", rs.getString("order_name"));
+			item.put("amountMinor", rs.getLong("amount_minor"));
+			item.put("currency", rs.getString("currency"));
+			item.put("status", rs.getString("state").equals("partial_canceled") ? "done" : rs.getString("state"));
+			item.put("occurredAt", instant(rs.getObject("occurred_at", LocalDateTime.class)));
+			item.put("receiptUrl", rs.getString("receipt_url"));
+			item.put("testMode", rs.getBoolean("test_mode"));
+			return item;
+		}).list();
+		Map<String, Object> page = new LinkedHashMap<>();
+		page.put("items", rows.subList(0, Math.min(size, rows.size())));
+		page.put("nextCursor", rows.size() > size ? rows.get(size - 1).get("id") : null);
+		return page;
+	}
+
 	private static Instant instant(LocalDateTime value) {
 		return value == null ? null : value.toInstant(ZoneOffset.UTC);
 	}

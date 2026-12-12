@@ -807,9 +807,9 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		int before = toss.approved();
 		jdbc.sql("""
 				INSERT INTO billing_transactions (id, user_id, subscription_id, provider, order_id, kind, state, amount_minor,
-				                                  currency, occurred_at, next_attempt_at, attempts, lease_expires_at)
+				                                  currency, occurred_at, next_attempt_at, attempts, lease_expires_at, test_mode)
 				SELECT UUID_TO_BIN(UUID()), user_id, id, 'toss', ?, 'charge', 'pending', amount_minor, 'KRW',
-				       UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 1, UTC_TIMESTAMP(6) - INTERVAL 1 MINUTE
+				       UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 1, UTC_TIMESTAMP(6) - INTERVAL 1 MINUTE, TRUE
 				FROM subscriptions WHERE id = UUID_TO_BIN(?)
 				""").params(stale, id).update();
 		String order = "r" + id.replace("-", "") + "-" + index + "-1";
