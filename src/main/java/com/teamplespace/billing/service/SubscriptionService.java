@@ -92,7 +92,7 @@ public class SubscriptionService {
 				throw new ApiException(ErrorCode.BILLING_CHECKOUT_IN_PROGRESS);
 			}
 			Instant now = clock.instant();
-			jdbc.sql("""
+			int rows = jdbc.sql("""
 					INSERT INTO billing_transactions (id, user_id, subscription_id, provider, order_id, payment_key, kind, state,
 					                                  amount_minor, currency, occurred_at, next_attempt_at)
 					SELECT UUID_TO_BIN(UUID()), user_id, subscription_id, provider, order_id, payment_key, 'refund', 'pending',
@@ -104,6 +104,9 @@ public class SubscriptionService {
 				.param("id", live.id().toString())
 				.param("paid", utc(refund.paidAt()))
 				.update();
+			if (rows == 0) {
+				throw new ApiException(ErrorCode.BILLING_REFUND_NOT_ALLOWED);
+			}
 		});
 	}
 

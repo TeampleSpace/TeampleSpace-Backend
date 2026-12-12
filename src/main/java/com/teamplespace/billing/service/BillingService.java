@@ -245,8 +245,10 @@ public class BillingService {
 	// 환불로 먼저 취소된 기준 결제도 승인됐던 결제라 기준으로 남겨 같은 요청의 처리 상태를 계속 보인다
 	// 기준 결제 뒤 7일 안이고 그 뒤로 한도에서 차감되는 AI 작업이 없어야 환불할 수 있다. 구독이 없으면 null이다
 	Refund refund(UUID user) {
-		Instant paid = jdbc.sql("""
-				SELECT t.approved_at FROM billing_transactions t
+		record Base(Instant paid, boolean done) {
+		}
+		Base base = jdbc.sql("""
+				SELECT t.approved_at, t.state = 'done' FROM billing_transactions t
 				JOIN subscriptions s ON s.id = t.subscription_id
 				LEFT JOIN checkout_sessions c ON c.id = t.checkout_session_id
 				WHERE s.live_user_id = UUID_TO_BIN(?) AND t.kind = 'charge' AND t.approved_at IS NOT NULL
@@ -254,12 +256,13 @@ public class BillingService {
 				ORDER BY t.approved_at DESC LIMIT 1
 				""")
 			.param(user.toString())
-			.query((rs, n) -> rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC))
+			.query((rs, n) -> new Base(rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC), rs.getBoolean(2)))
 			.optional()
 			.orElse(null);
-		if (paid == null) {
+		if (base == null) {
 			return null;
 		}
+		Instant paid = base.paid();
 		Instant deadline = paid.plus(REFUND_WINDOW);
 		List<String> states = jdbc.sql("""
 				SELECT r.state FROM billing_transactions r
@@ -273,6 +276,10 @@ public class BillingService {
 			.list();
 		if (states.contains("pending") || states.contains("failed")) {
 			return new Refund(paid, false, null, deadline, states.contains("pending") ? "processing" : "failed");
+		}
+		// 환불 요청 없이 토스에서 취소된 기준 결제는 환불할 것이 없다
+		if (states.isEmpty() && !base.done()) {
+			return new Refund(paid, false, "canceled", deadline, null);
 		}
 		if (!clock.instant().isBefore(deadline)) {
 			return new Refund(paid, false, "period_passed", deadline, null);
