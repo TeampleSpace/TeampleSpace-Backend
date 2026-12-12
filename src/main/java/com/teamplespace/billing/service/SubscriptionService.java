@@ -91,6 +91,17 @@ public class SubscriptionService {
 			if (upgrading) {
 				throw new ApiException(ErrorCode.BILLING_CHECKOUT_IN_PROGRESS);
 			}
+			// 웹훅이 기준 결제를 바꾸지 못하게 잠근 뒤 아직 승인 상태인지 다시 본다
+			boolean base = jdbc.sql("""
+					SELECT t.state = 'done' FROM billing_transactions t
+					LEFT JOIN checkout_sessions c ON c.id = t.checkout_session_id
+					WHERE t.subscription_id = UUID_TO_BIN(?) AND t.kind = 'charge' AND t.approved_at = ?
+					  AND (c.kind IS NULL OR c.kind <> 'upgrade')
+					FOR UPDATE OF t
+					""").params(live.id().toString(), utc(refund.paidAt())).query(Boolean.class).optional().orElse(false);
+			if (!base) {
+				throw new ApiException(ErrorCode.BILLING_REFUND_NOT_ALLOWED);
+			}
 			Instant now = clock.instant();
 			int rows = jdbc.sql("""
 					INSERT INTO billing_transactions (id, user_id, subscription_id, provider, order_id, payment_key, kind, state,
