@@ -44,6 +44,15 @@ public class LinkFetcher {
 	public record Page(String url, String title, String text) {
 	}
 
+	public record Image(byte[] bytes, String contentType) {
+	}
+
+	static final int IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+
+	private interface Reader<T> {
+		T read(URI uri, ClassicHttpResponse response, HttpGet request);
+	}
+
 	static final int MAX_BYTES = 2 * 1024 * 1024;
 
 	static final int MAX_REDIRECTS = 3;
@@ -97,6 +106,15 @@ public class LinkFetcher {
 	}
 
 	public Page fetch(String url) {
+		return get(url, "text/html,application/xhtml+xml,text/plain;q=0.9", this::read);
+	}
+
+	// 조사 결과의 이미지 확인용. 같은 차단 규칙으로 가져오고 형식 판별은 받는 쪽이 파일 내용으로 한다
+	public Image fetchImage(String url) {
+		return get(url, "image/png,image/jpeg,image/gif,image/webp", LinkFetcher::readImage);
+	}
+
+	private <T> T get(String url, String accept, Reader<T> reader) {
 		URI uri = parse(url);
 		long deadline = System.nanoTime() + timeout.toNanos();
 		for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -117,7 +135,7 @@ public class LinkFetcher {
 				.setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(Timeout.ofSeconds(5))
 					.setSocketTimeout(Timeout.ofMilliseconds(timeout.toMillis())).build()).build();
 			HttpGet request = new HttpGet(uri);
-			request.setHeader("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9");
+			request.setHeader("Accept", accept);
 			request.setHeader("Accept-Encoding", "gzip");
 			request.setHeader("User-Agent", "TeampleSpace-LinkFetcher/1.0");
 			// 헤더와 본문, 모든 리다이렉트를 하나의 시간 예산으로 제한한다
@@ -136,7 +154,7 @@ public class LinkFetcher {
 				}
 				if (status >= 500 || status == 429 || status == 408) { request.cancel(); throw failed(true); }
 				if (status < 200 || status >= 300) { request.cancel(); throw failed(false); }
-				return read(uri, response, request);
+				return reader.read(uri, response, request);
 			}
 			catch (IOException ex) { throw failed(true); }
 			finally { request.cancel(); watchdog.cancel(false); manager.close(); }
@@ -191,6 +209,33 @@ public class LinkFetcher {
 		return value == null ? "" : value.getValue();
 	}
 
+	private static Image readImage(URI uri, ClassicHttpResponse response, HttpGet request) {
+		String contentType = header(response, "Content-Type").toLowerCase(Locale.ROOT);
+		if (!contentType.startsWith("image/") || contentType.contains("svg")) {
+			request.cancel();
+			throw new JobFailure("LINK_UNSUPPORTED_CONTENT", "이미지가 아니에요.", false);
+		}
+		return new Image(body(response, request, IMAGE_MAX_BYTES), contentType);
+	}
+
+	// 압축을 푼 크기로 한도를 잰다
+	private static byte[] body(ClassicHttpResponse response, HttpGet request, int max) {
+		if ((response.getEntity() == null ? 0 : response.getEntity().getContentLength()) > max) {
+			request.cancel();
+			throw tooLarge();
+		}
+		try (InputStream raw = response.getEntity() == null ? InputStream.nullInputStream() : response.getEntity().getContent();
+				InputStream input = header(response, "Content-Encoding").equalsIgnoreCase("gzip")
+						? new GZIPInputStream(raw) : raw) {
+			byte[] body = input.readNBytes(max + 1);
+			if (body.length > max) { request.cancel(); throw tooLarge(); }
+			return body;
+		}
+		catch (IOException ex) {
+			throw failed(true);
+		}
+	}
+
 	private Page read(URI uri, ClassicHttpResponse response, HttpGet request) {
 		String contentType = header(response, "Content-Type").toLowerCase(Locale.ROOT);
 		boolean html = contentType.startsWith("text/html") || contentType.startsWith("application/xhtml+xml");
@@ -198,21 +243,7 @@ public class LinkFetcher {
 			request.cancel();
 			throw new JobFailure("LINK_UNSUPPORTED_CONTENT", "글로 읽을 수 없는 문서예요.", false);
 		}
-		if ((response.getEntity() == null ? 0 : response.getEntity().getContentLength()) > MAX_BYTES) {
-			request.cancel();
-			throw tooLarge();
-		}
-		byte[] body;
-		try (InputStream raw = response.getEntity() == null ? InputStream.nullInputStream() : response.getEntity().getContent();
-				InputStream input = header(response, "Content-Encoding").equalsIgnoreCase("gzip")
-						? new GZIPInputStream(raw) : raw) {
-			// 압축을 푼 크기로 한도를 잰다
-			body = input.readNBytes(MAX_BYTES + 1);
-			if (body.length > MAX_BYTES) { request.cancel(); throw tooLarge(); }
-		}
-		catch (IOException ex) {
-			throw failed(true);
-		}
+		byte[] body = body(response, request, MAX_BYTES);
 		String charset = contentType.contains("charset=")
 				? contentType.substring(contentType.indexOf("charset=") + 8).split("[;\\s]")[0].replace("\"", "") : null;
 		String title = null;

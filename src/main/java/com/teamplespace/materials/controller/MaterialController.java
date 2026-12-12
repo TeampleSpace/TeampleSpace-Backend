@@ -3,6 +3,12 @@ package com.teamplespace.materials.controller;
 import java.util.Map;
 import java.util.UUID;
 
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,6 +37,7 @@ import com.teamplespace.materials.service.MaterialService.VerificationRequest;
 import com.teamplespace.materials.service.MaterialService;
 import com.teamplespace.materials.service.MaterialSummary;
 import com.teamplespace.materials.service.UploadService.FileRequest;
+import com.teamplespace.materials.service.UploadService.ImageRequest;
 import com.teamplespace.materials.service.UploadService.UploadRequest;
 import com.teamplespace.materials.service.UploadService;
 
@@ -71,6 +78,25 @@ public class MaterialController {
 	ResponseEntity<?> prepareUpload(@PathVariable UUID projectId, @RequestBody UploadRequest input,
 			HttpServletRequest request) {
 		return ResponseEntity.status(201).body(uploads.prepare(actor(request), projectId, input));
+	}
+
+	@PostMapping("/projects/{projectId}/images")
+	ResponseEntity<?> createImage(@PathVariable UUID projectId, @RequestBody ImageRequest input,
+			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {
+		return ResponseEntity.status(201).body(uploads.createImage(actor(request), projectId, input, key));
+	}
+
+	// 확인한 형식으로만 내려 주고 팀원 탈퇴가 바로 반영되도록 캐시를 다시 확인하게 한다
+	@GetMapping("/projects/{projectId}/images/{fileObjectId}")
+	ResponseEntity<Resource> image(@PathVariable UUID projectId, @PathVariable UUID fileObjectId,
+			HttpServletRequest request) {
+		var file = uploads.image(actor(request), projectId, fileObjectId);
+		return ResponseEntity.ok()
+			.contentType(MediaType.parseMediaType(file.mimeType()))
+			.cacheControl(CacheControl.noCache().cachePrivate())
+			.header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().build().toString())
+			.header("X-Content-Type-Options", "nosniff")
+			.body(new FileSystemResource(file.path()));
 	}
 
 	@PostMapping("/projects/{projectId}/materials/file")

@@ -93,6 +93,9 @@
 - `rewrite`는 앞선 답변의 형태만 바꾸고 저장하지 않는다. `markdown`은 다시 쓴 본문, `sources`는 앞선 출처이며 apply나 저장 요청으로 저장할 수 있다. 다시 쓴 본문의 인용 번호는 앞선 출처 범위 안의 것만 남긴다
 - 저장하는 자료의 제목은 요청에서 말한 제목이고 없으면 대화에서 가장 최근에 조사한 질문이다. 다시 쓴 본문이 비었거나 8000자를 넘으면 `JOB_RESEARCH_INVALID_RESULT`로 끝나고 저장하지 않는다
 - 새 조사 결과는 서버에 보관하고 요청한 팀원이 제목을 정해 apply로 한 번만 저장한다. 중복 요청은 기존 자료를 돌려준다
+- 새 조사와 이어 묻는 조사의 결과 `images`에 검색한 페이지에서 찾은 이미지가 최대 6장 담긴다. 서버가 링크 자료와 같은 차단 규칙으로 가져와 내용이 PNG, JPEG, GIF, WebP인 https 주소만 남기고 없으면 빈 배열이다. 확인에 실패해도 조사는 실패하지 않는다. 기존 자료에 반영하는 조사는 빈 배열이다
+- 대화 화면은 `images`의 원래 주소를 그대로 보여 준다. apply나 대화로 새 자료를 저장하면 이미지를 프로젝트 이미지로 복사해 본문 끝, 출처 목록 앞에 넣고 바로 다음 줄에 `이미지 출처: <페이지 주소>`를 적는다. 복사는 확인할 때 받은 파일로 하며 올린 이미지와 같은 형식 확인과 10MB 상한을 다시 적용한다. 확인 요청은 리디렉션으로 옮겨 간 주소마다 같은 차단 규칙을 적용한다. 복사하지 못한 이미지는 빼고 저장은 계속한다
+- 올린 메모 이미지는 올린 사람의 업로드 용량에 들어간다. 조사 결과를 저장하며 서버가 복사한 웹 이미지는 세지 않는다
 - 저장한 자료가 삭제됐으면 apply에 title을 보내거나 대화로 그대로 저장을 요청할 때 새 메모 자료를 만들고 appliedMaterialId를 새 자료로 바꾼다. 빈 객체로 apply하면 `MATERIAL_DELETED`다
 - 기존 자료를 지정하면 완료 트랜잭션에서 개정과 작업을 함께 저장한다. 파일과 링크의 원본은 보존하고 팀 메모를 바꾼다. 다른 팀원이 먼저 수정했으면 결과를 보관하고 research.applicationConflict를 true로 내려준다
 - 공동 편집 중인 메모는 저장된 원문과 편집기의 본문이 일치할 때 expectedVersion, expectedMemoEpoch와 expectedMemoSeq를 보낸다. 등록 시와 완료 시 각각 버전을 비교한다
@@ -152,6 +155,21 @@
 - 수집에 실패해도 자료의 주소와 설명은 `source.url`과 `description`에 남는다
 - 마크다운 자료는 작업 없이 첫 개정을 만든다. 응답의 `job`은 null이다
 - 제목은 255자, 설명은 2000자, 마크다운 본문은 100000자, 주소는 2048자까지다
+- 표는 GFM 마크다운 그대로 저장하고 돌려준다
+
+## 메모 이미지
+
+| 단계 | 요청 | 본문 | 성공 응답 |
+| --- | --- | --- | --- |
+| 업로드 준비 | POST /v1/projects/{projectId}/uploads | UploadRequest, kind는 image | 201 UploadTicket |
+| 파일 전송 | PUT uploadUrl | 파일 바이트 | 204 |
+| 이미지 등록 | POST /v1/projects/{projectId}/images | ProjectImageRequest | 201 ProjectImage |
+| 이미지 받기 | GET /v1/projects/{projectId}/images/{fileObjectId} | 없음 | 200 이미지 바이트 |
+
+- PNG, JPEG, GIF, WebP를 한 장에 10MB까지 받는다. SVG는 받지 않는다. 형식과 한도는 `uploadTypes`의 kind image 항목으로 알린다
+- 이미지 등록은 활성 팀원만 할 수 있고 `Idempotency-Key`가 필수다. 실제 크기, 체크섬과 파일 내용의 형식을 검사해 다르면 `UPLOAD_REJECTED`다. 자료 파일로 준비한 업로드로 이미지를 등록하거나 그 반대면 `VALIDATION_FAILED`다
+- 메모 본문에는 `![설명](/v1/projects/{projectId}/images/{fileObjectId})`로 넣는다
+- 이미지 받기는 그 프로젝트의 활성 팀원만 할 수 있다. 팀원이 아니거나 다른 프로젝트의 주소면 `NOT_FOUND`다. 확인한 형식의 `Content-Type`과 `X-Content-Type-Options: nosniff`로 응답하고 캐시는 매번 다시 확인한다
 
 ## 팀 메모
 

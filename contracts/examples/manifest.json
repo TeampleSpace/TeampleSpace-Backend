@@ -675,6 +675,16 @@
     "valid": true
   },
   {
+    "example": "project-image-request.json",
+    "schema": "stage-2.schema.json#/$defs/ProjectImageRequest",
+    "valid": true
+  },
+  {
+    "example": "project-image.json",
+    "schema": "stage-2.schema.json#/$defs/ProjectImage",
+    "valid": true
+  },
+  {
     "example": "material-verification-response.json",
     "schema": "stage-2.schema.json#/$defs/MaterialVerificationResponse",
     "valid": true

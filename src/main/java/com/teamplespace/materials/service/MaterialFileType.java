@@ -27,7 +27,13 @@ public enum MaterialFileType {
 	PPT("application/vnd.ms-powerpoint", "ppt"),
 	DOC("application/msword", "doc"),
 	PNG("image/png", "png"),
-	JPEG("image/jpeg", "jpg");
+	JPEG("image/jpeg", "jpg"),
+	GIF("image/gif", "gif"),
+	WEBP("image/webp", "webp");
+
+	// 메모 이미지 한 장의 한도
+	static final long IMAGE_MAX_BYTES = 10L * 1024 * 1024;
+	private static final List<MaterialFileType> IMAGES = List.of(PNG, JPEG, GIF, WEBP);
 
 	final String mime;
 	final String extension;
@@ -43,7 +49,17 @@ public enum MaterialFileType {
 	}
 
 	String kind() {
-		return this == PDF ? "material_pdf" : "material_file";
+		return this == PDF ? "material_pdf" : this == GIF || this == WEBP ? "image" : "material_file";
+	}
+
+	// PNG와 JPEG는 자료 파일과 메모 이미지 두 용도로 받는다
+	boolean allows(String kind) {
+		return kind().equals(kind) || ("image".equals(kind) && IMAGES.contains(this));
+	}
+
+	// 파일 내용으로 이미지 형식을 판별한다. SVG와 그 밖의 형식은 null
+	static MaterialFileType image(Path path) {
+		return IMAGES.stream().filter(type -> type.matches(path)).findFirst().orElse(null);
 	}
 
 	static MaterialFileType fromMime(String mime) {
@@ -51,8 +67,11 @@ public enum MaterialFileType {
 	}
 
 	public static List<Map<String, Object>> capabilities(long maxBytes) {
-		return Arrays.stream(values()).map(type -> Map.<String, Object>of(
-			"kind", type.kind(), "mimeType", type.mime, "maxBytes", maxBytes)).toList();
+		var materials = Arrays.stream(values()).filter(type -> !type.kind().equals("image")).map(type -> Map.<String, Object>of(
+			"kind", type.kind(), "mimeType", type.mime, "maxBytes", maxBytes));
+		var images = IMAGES.stream().map(type -> Map.<String, Object>of(
+			"kind", "image", "mimeType", type.mime, "maxBytes", IMAGE_MAX_BYTES));
+		return java.util.stream.Stream.concat(materials, images).toList();
 	}
 
 	boolean matches(Path path) {
@@ -66,7 +85,8 @@ public enum MaterialFileType {
 				}
 				case PPTX, DOCX -> validPackage(path);
 				case PPT, DOC -> validLegacyOffice(path);
-				case PNG, JPEG -> validImage(path);
+				case PNG, JPEG, GIF -> validImage(path);
+				case WEBP -> validWebp(path);
 			};
 		} catch (IOException | RuntimeException ex) {
 			return false;
@@ -105,6 +125,21 @@ public enum MaterialFileType {
 		} catch (InvalidFormatException ex) {
 			return false;
 		}
+	}
+
+	// ponytail: 기본 이미지 읽기가 WebP를 몰라 RIFF 머리와 첫 조각, 선언한 길이만 본다. WebP 읽기 라이브러리를 들이면 전체 디코딩으로 바꾼다
+	private static boolean validWebp(Path path) throws IOException {
+		byte[] head;
+		try (var stream = Files.newInputStream(path)) {
+			head = stream.readNBytes(16);
+		}
+		if (head.length < 16) return false;
+		String riff = new String(head, 0, 4, java.nio.charset.StandardCharsets.ISO_8859_1);
+		String webp = new String(head, 8, 4, java.nio.charset.StandardCharsets.ISO_8859_1);
+		String chunk = new String(head, 12, 4, java.nio.charset.StandardCharsets.ISO_8859_1);
+		long declared = (head[4] & 0xffL) | (head[5] & 0xffL) << 8 | (head[6] & 0xffL) << 16 | (head[7] & 0xffL) << 24;
+		return riff.equals("RIFF") && webp.equals("WEBP") && List.of("VP8 ", "VP8L", "VP8X").contains(chunk)
+				&& declared + 8 == Files.size(path);
 	}
 
 	private boolean validImage(Path path) throws IOException {
