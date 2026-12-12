@@ -371,6 +371,25 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 				.path("material").path("id").asString()).isEqualTo(materialId);
 		assertThat(owner.get("/projects/" + project + "/materials").path("items")).hasSize(1);
 		assertThat(calls.get()).isZero();
+
+		// 저장한 자료를 지우면 같은 답변을 추가 버튼과 대화로 다시 저장할 수 있다
+		delete(member, materialId);
+		String apply = path + "/" + first.path("id").asString() + "/apply";
+		member.post(apply, Map.of(), 410);
+		String reapplied = member.post(apply, Map.of("title", "다시 저장"), 200).path("material").path("id").asString();
+		assertThat(reapplied).isNotEqualTo(materialId);
+		assertThat(member.get(jobPath(first)).path("research").path("appliedMaterialId").asString()).isEqualTo(reapplied);
+		delete(member, reapplied);
+		JsonNode resaved = followUp(member, path, first, "다시 저장해줘");
+		String resavedId = resaved.path("research").path("appliedMaterialId").asString();
+		assertThat(resavedId).isNotIn(materialId, reapplied);
+		assertThat(member.get(jobPath(first)).path("research").path("appliedMaterialId").asString()).isEqualTo(resavedId);
+		assertThat(owner.get("/projects/" + project + "/materials").path("items")).hasSize(1);
+	}
+
+	private static void delete(Browser member, String materialId) throws Exception {
+		long version = member.get("/materials/" + materialId).path("version").asLong();
+		member.request("DELETE", "/materials/" + materialId, Map.of("expectedVersion", version), 200);
 	}
 
 	@Test
