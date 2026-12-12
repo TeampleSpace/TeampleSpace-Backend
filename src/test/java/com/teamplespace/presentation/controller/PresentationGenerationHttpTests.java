@@ -47,6 +47,8 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 	private static final AtomicReference<String> firstLayout = new AtomicReference<>("cards");
 	private static final AtomicReference<String> slideFigure = new AtomicReference<>("");
 	private static final AtomicReference<JsonNode> providerRequest = new AtomicReference<>();
+	// 첫 항목 슬라이드가 고르는 출처 번호
+	private static final AtomicInteger sourceNumber = new AtomicInteger(1);
 	// 비어 있으면 항목 번호 없이 slideCount만큼 보낸다
 	private static final AtomicReference<List<Integer>> itemNumbers = new AtomicReference<>(List.of());
 	private static final HttpServer provider = startProvider();
@@ -76,6 +78,7 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		slideFigure.set("");
 		firstLayout.set("cards");
 		providerRequest.set(null);
+		sourceNumber.set(1);
 	}
 
 	@AfterAll
@@ -322,6 +325,20 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 			var image = owner.raw("GET", url, null, Map.of());
 			assertThat(image.statusCode()).isEqualTo(200);
 			assertThat(image.headers().firstValue("Content-Type")).hasValue("image/png");
+
+			// 자료를 지우면 원본을 받지 못하고 슬라이드에 다시 놓을 수도 없다
+			owner.request("DELETE", "/materials/" + material,
+					Map.of("expectedVersion", owner.get("/materials/" + material).get("version").asLong()), 200);
+			assertThat(owner.raw("GET", url, null, Map.of()).statusCode()).isEqualTo(410);
+			var place = PROVIDER_JSON.createObjectNode().put("generation", presentation.get("generation").asLong())
+				.put("clientMutationId", UUID.randomUUID().toString());
+			var element = place.putObject("element").put("id", UUID.randomUUID().toString()).put("type", "image");
+			element.putObject("geometry").put("x", 100).put("y", 100).put("width", 320).put("height", 240)
+				.put("rotation", 0).put("z", 9);
+			element.putObject("content").put("fileObjectId", file).put("alt", "설명");
+			element.putObject("style");
+			owner.request("POST", "/slides/" + slides.get(1).get("id").asString() + "/elements", place, 422,
+					UUID.randomUUID().toString());
 		}
 	}
 
@@ -359,6 +376,24 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		for (JsonNode slide : slides) {
 			assertThat(texts(slide)).noneMatch(text -> text.contains("2025년 12월"));
 		}
+	}
+
+	@Test
+	void rejectsSourceNumbersOutsideTheEvidenceAsAnInvalidResult() throws Exception {
+		Browser owner = signup("출처 번호 소유자");
+		String project = createProject(owner, "출처 번호");
+		String source = memo(owner, project, "참고 원문");
+		saveOutline(owner, project, 1, source);
+		saveTemplate(owner, project, 1, owner.get("/templates").get("items").get(0));
+		String url = "/projects/" + project + "/presentation-jobs";
+
+		for (int number : List.of(0, 2)) {
+			sourceNumber.set(number);
+			JsonNode job = owner.request("POST", url, request(2, 2, source), 202, UUID.randomUUID().toString());
+			runUntilDone(job);
+			assertFailure(owner, job, "JOB_PRESENTATION_INVALID_RESULT");
+		}
+		assertThat(presentations(project)).isZero();
 	}
 
 	@Test
@@ -557,7 +592,7 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 				var slide = slides.addObject();
 				var used = slide.putArray("sourceNumbers");
 				if ((numbered.isEmpty() ? index : numbered.get(index - 1)) == 1) {
-					used.add(1);
+					used.add(sourceNumber.get());
 				}
 				if (!numbered.isEmpty()) {
 					slide.put("item", numbered.get(index - 1));
