@@ -63,6 +63,9 @@ class PresenceTests {
 		Actor stranger = new Actor(UUID.randomUUID(), UUID.randomUUID());
 		doThrow(new ApiException(ErrorCode.NOT_FOUND)).when(access).requireMember(project, stranger.userId());
 		assertThatThrownBy(() -> presence.update(stranger, project, slide, 1.0, 1.0)).isInstanceOf(ApiException.class);
+		UUID elsewhere = UUID.randomUUID();
+		doThrow(new ApiException(ErrorCode.NOT_FOUND)).when(access).requireActiveSlide(project, elsewhere);
+		assertThatThrownBy(() -> presence.update(owner, project, elsewhere, 1.0, 1.0)).isInstanceOf(ApiException.class);
 		assertThat(presence.others(project, owner.userId())).isEmpty();
 	}
 

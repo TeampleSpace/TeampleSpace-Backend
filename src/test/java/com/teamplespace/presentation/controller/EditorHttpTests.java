@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.http.HttpResponse;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.TestPropertySource;
 
+import com.teamplespace.collaboration.service.EventStreams;
 import com.teamplespace.collaboration.service.ProjectEvents;
 import com.teamplespace.contracts.ContractSchemas;
 import com.teamplespace.platform.security.Actor;
@@ -334,9 +336,54 @@ class EditorHttpTests extends HttpIntegrationSupport {
 
 		// 팀원이 아니면 보낼 수 없고 잘못된 좌표는 입력 오류다
 		stranger.request("POST", path, position, 404);
+		// 이 프로젝트의 슬라이드가 아니면 받지 않는다
+		String other = sampleElement(owner, createProject(owner, "다른 커서"), 0, 1).get("slideId").asString();
+		for (String wrong : List.of(other, UUID.randomUUID().toString())) {
+			owner.request("POST", path, json.createObjectNode().put("slideId", wrong).put("x", 1).put("y", 1), 404);
+		}
 		JsonNode invalid = owner.request("POST", path,
 				json.createObjectNode().put("slideId", slide).put("x", 99999).put("y", 0), 422);
 		assertThat(invalid.get("error").get("code").asString()).isEqualTo("VALIDATION_FAILED");
+	}
+
+	// 로그아웃한 세션의 구독은 다음 조회에서 끝난다
+	@Test
+	void subscriptionEndsWhenSessionEnds() throws Exception {
+		Browser owner = signup("소유자");
+		String project = createProject(owner, "세션 종료");
+		HttpResponse<Stream<String>> stream = owner.lines("/projects/" + project + "/events", Map.of());
+		assertThat(stream.statusCode()).isEqualTo(200);
+		owner.request("DELETE", "/auth/session", null, 204);
+		assertThat(messages(stream, null)).isEmpty();
+	}
+
+	// 한 사용자의 구독은 프로젝트와 관계없이 정한 수까지 열리고 끝난 구독의 자리는 바로 다시 쓴다
+	@Test
+	void subscriptionsPerUserAreLimited() throws Exception {
+		Browser owner = signup("소유자");
+		Browser member = signup("팀원");
+		String project = createProject(owner, "연결 한도");
+		String other = createProject(member, "다른 연결");
+		join(owner, member, project);
+		List<HttpResponse<Stream<String>>> streams = new ArrayList<>();
+		for (int i = 0; i < EventStreams.PER_USER; i++) {
+			streams.add(member.lines("/projects/" + project + "/events", Map.of()));
+			assertThat(streams.get(i).statusCode()).isEqualTo(200);
+		}
+		JsonNode limited = member.request("GET", "/projects/" + other + "/events", null, 429);
+		assertThat(limited.get("error").get("code").asString()).isEqualTo("RATE_LIMITED");
+		// 다른 사용자는 영향을 받지 않는다
+		HttpResponse<Stream<String>> others = owner.lines("/projects/" + project + "/events", Map.of());
+		assertThat(others.statusCode()).isEqualTo(200);
+		others.body().close();
+
+		removeMember(owner, project, member.userId);
+		for (HttpResponse<Stream<String>> stream : streams) {
+			assertThat(messages(stream, null)).isEmpty();
+		}
+		HttpResponse<Stream<String>> again = member.lines("/projects/" + other + "/events", Map.of());
+		assertThat(again.statusCode()).isEqualTo(200);
+		again.body().close();
 	}
 
 	@Test
