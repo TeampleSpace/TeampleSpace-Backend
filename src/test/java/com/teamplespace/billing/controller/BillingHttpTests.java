@@ -123,6 +123,28 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void uploadedMemoImagesCountButResearchCopiesDoNot() throws Exception {
+		Browser user = signup("이미지 용량");
+		String project = createProject(user, "이미지 용량");
+		var out = new java.io.ByteArrayOutputStream();
+		javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(7, 5, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+		byte[] png = out.toByteArray();
+		var body = Map.<String, Object>of("kind", "image", "fileName", "그림.png", "mimeType", "image/png",
+				"sizeBytes", png.length, "checksumSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png)));
+		JsonNode ticket = user.request("POST", "/projects/" + project + "/uploads", body, 201);
+		user.raw("PUT", ticket.path("uploadUrl").asString(), png, Map.of("Content-Type", "image/png"));
+		user.post("/projects/" + project + "/images", Map.of("uploadId", ticket.path("uploadId").asString()), 201);
+		assertUsage(user.get("/me/subscription").path("usage"), "uploadBytes", png.length, 104857600);
+
+		// 조사 저장으로 복사한 이미지는 업로드 기록이 없어 더하지 않는다
+		jdbc.sql("""
+				INSERT INTO file_objects (id, project_id, purpose, bucket_key, checksum, mime_type, size_bytes, state)
+				VALUES (UUID_TO_BIN(UUID()), UUID_TO_BIN(?), 'research_image', CONCAT('images/', UUID()), ?, 'image/png', 999, 'ready')
+				""").params(project, new byte[32]).update();
+		assertUsage(user.get("/me/subscription").path("usage"), "uploadBytes", png.length, 104857600);
+	}
+
+	@Test
 	void deletingAProjectReleasesItsPreparedUploads() throws Exception {
 		Browser user = signup("프로젝트 삭제 용량");
 		String project = createProject(user, "삭제할 프로젝트");

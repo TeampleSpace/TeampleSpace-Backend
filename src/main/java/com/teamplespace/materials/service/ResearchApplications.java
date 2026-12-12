@@ -40,9 +40,11 @@ public class ResearchApplications {
 	private final ProjectAccess access;
 	private final MemoUpdates updates;
 	private final Signals signals;
+	private final ResearchImages images;
 
 	public ResearchApplications(MaterialService materials, JdbcClient jdbc, ObjectMapper json, ProjectAccess access,
-			MemoUpdates updates, Signals signals) {
+			MemoUpdates updates, Signals signals, ResearchImages images) {
+		this.images = images;
 		this.materials = materials;
 		this.jdbc = jdbc;
 		this.json = json;
@@ -181,7 +183,7 @@ public class ResearchApplications {
 		requireFields(body, "title");
 		if (!body.path("title").isString()) throw new ApiException(ErrorCode.VALIDATION_FAILED);
 		String title = materials.title(body.path("title").asString(), true);
-		UUID materialId = materials.insertMemo(actor, projectId, title, markdown(job.result()), "research");
+		UUID materialId = materials.insertMemo(actor, projectId, title, withImages(projectId, job.result()), "research");
 		jdbc.sql("UPDATE jobs SET result_ref = JSON_SET(result_ref, '$.appliedMaterialId', ?) WHERE id = UUID_TO_BIN(?)")
 			.params(materialId.toString(), jobId.toString()).update();
 		return Map.of("material", materials.view(actor, materialId));
@@ -247,7 +249,7 @@ public class ResearchApplications {
 				return;
 			}
 		}
-		UUID id = materials.insertMemo(job.requesterId(), job.projectId(), title, markdown(result), "research");
+		UUID id = materials.insertMemo(job.requesterId(), job.projectId(), title, withImages(job.projectId(), result), "research");
 		if (asIs) {
 			jdbc.sql("UPDATE jobs SET result_ref = JSON_SET(result_ref, '$.appliedMaterialId', ?) WHERE id = UUID_TO_BIN(?)")
 				.params(id.toString(), previousJobId.toString()).update();
@@ -261,9 +263,18 @@ public class ResearchApplications {
 		}
 	}
 
+	// 새 자료로 저장할 때만 이미지를 복사해 본문 끝, 출처 목록 앞에 넣는다
+	private String withImages(UUID projectId, JsonNode result) {
+		return markdown(result, images.markdown(projectId, result.path("images")));
+	}
+
 	static String markdown(JsonNode result) {
+		return markdown(result, "");
+	}
+
+	static String markdown(JsonNode result, String imageBlock) {
 		StringBuilder text = new StringBuilder("> AI 자료 조사로 정리한 내용이에요. 출처에서 사실을 확인해 주세요.\n\n");
-		text.append(result.path("markdown").asString()).append("\n\n## 출처\n\n");
+		text.append(result.path("markdown").asString()).append("\n\n").append(imageBlock).append("## 출처\n\n");
 		int number = 0;
 		for (JsonNode source : result.path("sources")) {
 			String title = source.get("title").asString().replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]");

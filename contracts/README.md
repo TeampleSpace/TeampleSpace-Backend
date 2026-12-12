@@ -249,6 +249,8 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 작업 조회 | `GET /v1/jobs/{jobId}` | `Job` | 구현. 임대 선점과 내부 재시도, 시험이 있다 | 2단계 |
 | 작업 취소 | `POST /v1/jobs/{jobId}/cancel` | `Job` | 구현. 요청자와 소유자만 취소하고 완료와의 경합 시험이 있다 | 2단계 |
 | AI 자료 조사 | `POST /v1/projects/{projectId}/research-jobs` | `MaterialResearchJobRequest`, `Job`, `MaterialResearchResult` | 구현. 웹 검색으로 정리한 글과 확인한 출처를 작업 결과에 담는다. 새 결과를 한 번만 저장하거나 지정한 자료에 자동 반영한다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.materialResearch`가 false다 | 2단계 |
+| 팀원 확인 표시 | `PUT /v1/materials/{materialId}/verification` | `MaterialVerificationRequest`, `MaterialVerificationResponse` | 구현. 조사로 만든 메모의 현재 개정에 확인한 팀원과 시각을 남기고 본문이 바뀌면 확인 전으로 돌아간다 | 2단계 |
+| 출처 대조 | `POST /v1/materials/{materialId}/verification-jobs` | `MaterialVerificationJobRequest`, `Job`, `MaterialVerificationResult` | 구현. 인용 문장을 출처 페이지와 대조해 문장별 판단을 작업 결과에 담는다. 내부 주소는 요청하지 않는다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.materialVerification`이 false다 | 2단계 |
 | 자료 목록 | `GET /v1/projects/{projectId}/materials` | `MaterialList` | 검색, 필터, 유형별 개수, 커서 페이지 구현. `kind=research`는 AI 자료 조사로 저장한 메모만 돌려준다 | 2단계 |
 | 자료 상세 | `GET /v1/materials/{materialId}` | `Material` | 구현 | 2단계 |
 | 자료 이름과 본문 변경 | `PATCH /v1/materials/{materialId}` | `MaterialPatchRequest`, `Material` | 버전 비교 저장과 마크다운 개정 추가 구현 | 2단계 |
@@ -257,6 +259,8 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 팀 메모 조회 | `GET /v1/materials/{materialId}/note` | `MaterialNote` | 구현 | 2단계 |
 | 팀 메모 저장 | `PUT /v1/materials/{materialId}/note` | `MaterialNotePutRequest`, `MaterialNoteSaveResponse` | 버전 비교 저장 구현 | 2단계 |
 | 업로드 준비 | `POST /v1/projects/{projectId}/uploads` | `UploadRequest`, `UploadTicket` | 형식과 크기 검사, 서명한 전송 주소 발급 구현 | 2단계 |
+| 메모 이미지 등록 | `POST /v1/projects/{projectId}/images` | `ProjectImageRequest`, `ProjectImage` | 구현. kind image로 준비한 PNG, JPEG, GIF, WebP를 내용으로 검사해 프로젝트 이미지로 확정한다 | 2단계 |
+| 메모 이미지 받기 | `GET /v1/projects/{projectId}/images/{fileObjectId}` | 이미지 바이트 | 구현. 그 프로젝트의 활성 팀원만 받고 다른 프로젝트 주소는 `NOT_FOUND`다 | 2단계 |
 | 파일 자료 등록 | `POST /v1/projects/{projectId}/materials/file` | `FileMaterialRequest`, `MaterialCreated` | 크기, 체크섬, PDF 형식 검사 뒤 원본 확정과 멱등 등록 구현 | 2단계 |
 | 분석 다시 시도 | `POST /v1/materials/{materialId}/reprocess` | `MaterialCreated` | 보관한 원본으로 새 작업을 만드는 멱등 요청 구현 | 2단계 |
 | 원문 조회 | `GET /v1/materials/{materialId}/source` | `MaterialSource` | 구현. 파일은 짧게 유효한 주소, 마크다운과 링크는 본문을 돌려준다 | 2단계 |

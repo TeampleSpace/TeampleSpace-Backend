@@ -43,7 +43,7 @@ class ResearchApplicationsTests {
 	void workerPublishesTheRequestedChangeToTheExistingNote(String operation) {
 		var json = new ObjectMapper();
 		var materials = mock(MaterialService.class);
-		var applications = new ResearchApplications(materials, null, json, null, null, null);
+		var applications = new ResearchApplications(materials, null, json, null, null, null, null);
 		UUID project = UUID.randomUUID(), actor = UUID.randomUUID(), material = UUID.randomUUID(), revision = UUID.randomUUID();
 		var target = new ResearchApplications.Target(material, operation, "참고 문헌", "file", revision, 2, 3, "기존 메모", 0, 0);
 		var snapshot = json.createObjectNode();

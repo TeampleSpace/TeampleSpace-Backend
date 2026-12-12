@@ -43,12 +43,15 @@ public class UploadService {
 	public record FileRequest(UUID uploadId, String title, String description) {
 	}
 
+	public record ImageRequest(UUID uploadId) {
+	}
+
 	// 내려 줄 원문 파일
 	public record StoredFile(Path path, String mimeType, String fileName) {
 	}
 
-	private record Upload(UUID id, UUID userId, String name, String mime, long size, byte[] checksum, String stagingKey,
-			String state, LocalDateTime expiresAt) {
+	private record Upload(UUID id, UUID userId, String kind, String name, String mime, long size, byte[] checksum,
+			String stagingKey, String state, LocalDateTime expiresAt) {
 	}
 
 	private final JdbcClient jdbc;
@@ -95,7 +98,7 @@ public class UploadService {
 	@Transactional
 	public Map<String, Object> prepare(UUID actor, UUID projectId, UploadRequest input) {
 		access.requireMember(projectId, actor);
-		if (!"material_pdf".equals(input.kind()) && !"material_file".equals(input.kind())) {
+		if (!"material_pdf".equals(input.kind()) && !"material_file".equals(input.kind()) && !"image".equals(input.kind())) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "kind", "NOT_ALLOWED", "올릴 수 없는 종류예요.");
 		}
 		String name = input.fileName() == null ? "" : input.fileName().replace('\\', '/');
@@ -104,15 +107,16 @@ public class UploadService {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "fileName", "INVALID", "파일 이름을 확인해 주세요.");
 		}
 		MaterialFileType type = MaterialFileType.fromMime(input.mimeType());
-		if (type == null || !type.kind().equals(input.kind()) || !type.acceptsName(name)) {
+		if (type == null || !type.allows(input.kind()) || !type.acceptsName(name)) {
 			throw ApiException.field(ErrorCode.UPLOAD_TYPE_NOT_ALLOWED, "file", "TYPE_NOT_ALLOWED", "지원하지 않는 파일 형식이에요.");
 		}
 		if (input.sizeBytes() == null || input.sizeBytes() < 1) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "sizeBytes", "INVALID", "빈 파일은 올릴 수 없어요.");
 		}
-		if (input.sizeBytes() > pdfMaxBytes) {
+		long maxBytes = "image".equals(input.kind()) ? MaterialFileType.IMAGE_MAX_BYTES : pdfMaxBytes;
+		if (input.sizeBytes() > maxBytes) {
 			throw ApiException.field(ErrorCode.UPLOAD_TOO_LARGE, "file", "TOO_LARGE",
-					(pdfMaxBytes / 1024 / 1024) + "MB까지 올릴 수 있어요.");
+					(maxBytes / 1024 / 1024) + "MB까지 올릴 수 있어요.");
 		}
 		if (input.checksumSha256() == null || !input.checksumSha256().matches("[0-9a-f]{64}")) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "checksumSha256", "INVALID", "파일 확인 값을 다시 계산해 주세요.");
@@ -125,7 +129,7 @@ public class UploadService {
 				                     staging_key, state, expires_at)
 				VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, ?, 'prepared', ?)
 				""")
-			.params(id.toString(), projectId.toString(), actor.toString(), type.kind(), name, type.mime, input.sizeBytes(),
+			.params(id.toString(), projectId.toString(), actor.toString(), input.kind(), name, type.mime, input.sizeBytes(),
 					HexFormat.of().parseHex(input.checksumSha256()), "staging/" + id,
 					LocalDateTime.ofInstant(expiresAt, ZoneOffset.UTC))
 			.update();
@@ -170,46 +174,12 @@ public class UploadService {
 				return stored.get().status() == 201 ? materials.read(stored.get().body())
 						: rejected(materials.read(stored.get().body()).get("reason").toString());
 			}
-			Upload upload = find(input.uploadId(), projectId, true);
-			if (upload == null || !upload.userId().equals(actor)) {
-				throw new ApiException(ErrorCode.NOT_FOUND);
-			}
-			requireOpen(upload);
-			if (!storage.exists(upload.stagingKey())) {
-				throw new ApiException(ErrorCode.UPLOAD_INCOMPLETE);
-			}
+			Upload upload = open(input.uploadId(), projectId, actor, false);
 			UUID fileId = UUID.randomUUID();
-			MaterialFileType type = MaterialFileType.fromMime(upload.mime());
-			String finalKey = "files/" + projectId + "/" + fileId + "." + type.extension;
-			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-				@Override
-				public void afterCompletion(int completion) {
-					if (completion == STATUS_COMMITTED) storage.delete(upload.stagingKey());
-					else if (completion == STATUS_ROLLED_BACK) storage.delete(finalKey);
-				}
-			});
-			storage.promote(upload.stagingKey(), finalKey);
-			String reason = inspect(upload, finalKey, type);
+			String reason = accept(upload, projectId, fileId, "files/", key);
 			if (reason != null) {
-				storage.delete(finalKey);
-				jdbc.sql("UPDATE uploads SET state = 'rejected' WHERE id = UUID_TO_BIN(?)")
-					.param(upload.id().toString())
-					.update();
-				idempotency.complete(key, false, 422, json.writeValueAsString(Map.of("reason", reason)), upload.id());
 				return rejected(reason);
 			}
-			jdbc.sql("""
-					INSERT INTO file_objects (id, project_id, purpose, bucket_key, checksum, mime_type, size_bytes, state,
-					                          verified_at)
-					VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, 'ready', UTC_TIMESTAMP(6))
-					""")
-				.params(fileId.toString(), projectId.toString(), type.kind(), finalKey, upload.checksum(), type.mime,
-						upload.size())
-				.update();
-			jdbc.sql("""
-					UPDATE uploads SET state = 'consumed', consumed_at = UTC_TIMESTAMP(6), file_object_id = UUID_TO_BIN(?)
-					WHERE id = UUID_TO_BIN(?)
-					""").params(fileId.toString(), upload.id().toString()).update();
 			UUID materialId = materials.insert(projectId, actor, "file", title.isEmpty() ? upload.name() : title,
 					description.isEmpty() ? null : description, "processing", null);
 			jdbc.sql("UPDATE materials SET source_file_id = UUID_TO_BIN(?) WHERE id = UUID_TO_BIN(?)")
@@ -225,6 +195,110 @@ public class UploadService {
 		@SuppressWarnings("unchecked")
 		Map<String, Object> result = (Map<String, Object>) outcome;
 		return result;
+	}
+
+	// 메모에 넣을 이미지를 검사해 프로젝트 이미지로 확정한다
+	public Map<String, Object> createImage(UUID actor, UUID projectId, ImageRequest input, String keyValue) {
+		Object outcome = transaction.execute(status -> {
+			access.lock(projectId);
+			access.requireMember(projectId, actor);
+			if (input.uploadId() == null) {
+				throw ApiException.field(ErrorCode.VALIDATION_FAILED, "uploadId", "REQUIRED", "업로드를 먼저 준비해 주세요.");
+			}
+			var key = materials.key(actor, "/v1/projects/" + projectId + "/images", keyValue);
+			var stored = idempotency.findOrClaim(key, CanonicalJson.sha256(json.valueToTree(input)));
+			if (stored.isPresent()) {
+				return stored.get().status() == 201 ? materials.read(stored.get().body())
+						: rejected(materials.read(stored.get().body()).get("reason").toString());
+			}
+			Upload upload = open(input.uploadId(), projectId, actor, true);
+			UUID fileId = UUID.randomUUID();
+			String reason = accept(upload, projectId, fileId, "images/", key);
+			if (reason != null) {
+				return rejected(reason);
+			}
+			Map<String, Object> result = new LinkedHashMap<>();
+			result.put("fileObjectId", fileId.toString());
+			result.put("url", imageUrl(projectId, fileId));
+			idempotency.complete(key, true, 201, json.writeValueAsString(result), fileId);
+			return result;
+		});
+		if (outcome instanceof ApiException rejection) {
+			throw rejection;
+		}
+		@SuppressWarnings("unchecked")
+		Map<String, Object> result = (Map<String, Object>) outcome;
+		return result;
+	}
+
+	static String imageUrl(UUID projectId, UUID fileId) {
+		return "/v1/projects/" + projectId + "/images/" + fileId;
+	}
+
+	// 프로젝트 이미지는 그 프로젝트의 활성 팀원만 받는다
+	@Transactional(readOnly = true)
+	public StoredFile image(UUID actor, UUID projectId, UUID fileId) {
+		access.requireMember(projectId, actor);
+		return jdbc.sql("""
+				SELECT bucket_key, mime_type FROM file_objects
+				WHERE id = UUID_TO_BIN(?) AND project_id = UUID_TO_BIN(?) AND purpose IN ('image', 'research_image')
+				  AND state = 'ready'
+				""").params(fileId.toString(), projectId.toString())
+			.query((rs, n) -> new StoredFile(storage.path(rs.getString("bucket_key")), rs.getString("mime_type"), null))
+			.optional()
+			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+	}
+
+	// 내 업로드이고 용도가 맞으며 전송을 마쳤는지 확인한다
+	private Upload open(UUID uploadId, UUID projectId, UUID actor, boolean image) {
+		Upload upload = find(uploadId, projectId, true);
+		if (upload == null || !upload.userId().equals(actor)) {
+			throw new ApiException(ErrorCode.NOT_FOUND);
+		}
+		if (image != upload.kind().equals("image")) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "uploadId", "KIND_MISMATCH", "다른 용도로 준비한 업로드예요.");
+		}
+		requireOpen(upload);
+		if (!storage.exists(upload.stagingKey())) {
+			throw new ApiException(ErrorCode.UPLOAD_INCOMPLETE);
+		}
+		return upload;
+	}
+
+	// 전송한 파일을 검사해 바뀌지 않는 원본으로 확정한다. 거절하면 사유를 남기고 돌려준다
+	private String accept(Upload upload, UUID projectId, UUID fileId, String folder, IdempotencyStore.Key key) {
+		MaterialFileType type = MaterialFileType.fromMime(upload.mime());
+		String finalKey = folder + projectId + "/" + fileId + "." + type.extension;
+		TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+			@Override
+			public void afterCompletion(int completion) {
+				if (completion == STATUS_COMMITTED) storage.delete(upload.stagingKey());
+				else if (completion == STATUS_ROLLED_BACK) storage.delete(finalKey);
+			}
+		});
+		storage.promote(upload.stagingKey(), finalKey);
+		String reason = inspect(upload, finalKey, type);
+		if (reason != null) {
+			storage.delete(finalKey);
+			jdbc.sql("UPDATE uploads SET state = 'rejected' WHERE id = UUID_TO_BIN(?)")
+				.param(upload.id().toString())
+				.update();
+			idempotency.complete(key, false, 422, json.writeValueAsString(Map.of("reason", reason)), upload.id());
+			return reason;
+		}
+		jdbc.sql("""
+				INSERT INTO file_objects (id, project_id, purpose, bucket_key, checksum, mime_type, size_bytes, state,
+				                          verified_at)
+				VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), ?, ?, ?, ?, ?, 'ready', UTC_TIMESTAMP(6))
+				""")
+			.params(fileId.toString(), projectId.toString(), upload.kind().equals("image") ? "image" : type.kind(), finalKey,
+					upload.checksum(), type.mime, upload.size())
+			.update();
+		jdbc.sql("""
+				UPDATE uploads SET state = 'consumed', consumed_at = UTC_TIMESTAMP(6), file_object_id = UUID_TO_BIN(?)
+				WHERE id = UUID_TO_BIN(?)
+				""").params(fileId.toString(), upload.id().toString()).update();
+		return null;
 	}
 
 	// 원문 주소로 온 요청. 주소가 유효해도 지금 팀원인지와 자료가 남아 있는지 다시 확인한다
@@ -302,7 +376,7 @@ public class UploadService {
 
 	private Upload find(UUID id, UUID projectId, boolean lock) {
 		return jdbc.sql("""
-				SELECT BIN_TO_UUID(id) AS id, BIN_TO_UUID(user_id) AS user_id, original_name, claimed_mime, size_bytes,
+				SELECT BIN_TO_UUID(id) AS id, BIN_TO_UUID(user_id) AS user_id, kind, original_name, claimed_mime, size_bytes,
 				       checksum, staging_key, state, expires_at
 				FROM uploads
 				WHERE id = UUID_TO_BIN(:id) AND (:project IS NULL OR project_id = UUID_TO_BIN(:project))
@@ -310,7 +384,7 @@ public class UploadService {
 			.param("id", id.toString())
 			.param("project", projectId == null ? null : projectId.toString())
 			.query((rs, n) -> new Upload(UUID.fromString(rs.getString("id")), UUID.fromString(rs.getString("user_id")),
-					rs.getString("original_name"), rs.getString("claimed_mime"), rs.getLong("size_bytes"),
+					rs.getString("kind"), rs.getString("original_name"), rs.getString("claimed_mime"), rs.getLong("size_bytes"),
 					rs.getBytes("checksum"), rs.getString("staging_key"), rs.getString("state"),
 					rs.getObject("expires_at", LocalDateTime.class)))
 			.optional()

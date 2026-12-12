@@ -3,7 +3,24 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `394786b`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `9066469`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-12 메모 이미지와 조사 웹 이미지
+
+기준 커밋은 `9066469`다.
+
+- 업로드 준비의 kind에 `image`가 추가된다. PNG, JPEG, GIF, WebP를 10MB까지 받고 `uploadTypes`에 image 항목이 생긴다
+- `POST /v1/projects/{projectId}/images`로 이미지를 등록하고 `GET /v1/projects/{projectId}/images/{fileObjectId}`로 받는다. 메모 본문에는 `![설명](url)`로 넣는다
+- 조사 결과 `MaterialResearchResult`에 `images`가 추가된다. 새 자료로 저장하면 이미지를 프로젝트 이미지로 복사해 출처 목록 앞에 넣는다
+
+## 2026-12-12 조사 자료의 팀원 확인 표시와 출처 대조
+
+기준 커밋은 `1aafca3`다.
+
+- 자료 목록과 상세에 `verification`이 추가된다. 조사로 만든 메모만 `{ status, verifiedBy, verifiedAt }`이고 그 밖의 자료는 null이다. `verifiedBy`는 `createdBy`와 같은 `{ userId, name }`이다
+- `PUT /v1/materials/{materialId}/verification`으로 현재 개정에 확인 표시를 붙이거나 뗀다. 본문이 바뀌면 `unverified`로 돌아간다
+- `POST /v1/materials/{materialId}/verification-jobs`로 인용 문장과 출처를 대조한다. 결과는 `MaterialVerificationResult`이고 확인 표시를 바꾸지 않는다
+- `featureFlags.materialVerification`과 작업 오류 코드 `JOB_VERIFICATION_PROVIDER_UNAVAILABLE`, `JOB_VERIFICATION_INVALID_RESULT`, `JOB_VERIFICATION_ACCESS_REVOKED`를 추가
 
 ## 2026-12-12 인증 요청의 접속 주소별 제한
 

@@ -84,6 +84,9 @@
     { "code": "JOB_RESEARCH_PROVIDER_UNAVAILABLE", "httpStatus": null, "retryable": true, "basis": "기술 선택", "meaning": "자료 조사 제공자 호출에 실패했다. 일시 오류만 내부 재시도한다" },
     { "code": "JOB_RESEARCH_INVALID_RESULT", "httpStatus": null, "retryable": false, "basis": "기술 선택", "meaning": "자료 조사 응답의 형식이나 길이가 맞지 않거나 검색에서 확인한 출처가 없어 결과를 만들지 않았다" },
     { "code": "JOB_RESEARCH_ACCESS_REVOKED", "httpStatus": null, "retryable": false, "basis": "권한", "meaning": "자료 조사 요청자의 프로젝트 접근이 회수되어 결과를 만들지 않았다" },
+    { "code": "JOB_VERIFICATION_PROVIDER_UNAVAILABLE", "httpStatus": null, "retryable": true, "basis": "기술 선택", "meaning": "출처 대조 제공자 호출에 실패했다. 일시 오류만 내부 재시도한다" },
+    { "code": "JOB_VERIFICATION_INVALID_RESULT", "httpStatus": null, "retryable": false, "basis": "기술 선택", "meaning": "출처 대조 응답의 형식이 맞지 않거나 일부 문장의 판단이 빠져 결과를 만들지 않았다" },
+    { "code": "JOB_VERIFICATION_ACCESS_REVOKED", "httpStatus": null, "retryable": false, "basis": "권한", "meaning": "출처 대조 요청자의 프로젝트 접근이 회수되어 결과를 만들지 않았다" },
     { "code": "JOB_TARGET_GONE", "httpStatus": null, "retryable": false, "basis": "기술 선택", "meaning": "작업 대상이 삭제되어 결과를 반영하지 않았다. 작업의 error.code로 전달한다" }
   ]
 }
