@@ -15,6 +15,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import jakarta.annotation.PreDestroy;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,6 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.teamplespace.billing.infra.TossClient;
+import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.idempotency.IdempotencyStore;
@@ -60,6 +66,9 @@ public class CheckoutService {
 
 	private static final int MAX_ATTEMPTS = 6;
 
+	// 새 결제는 사용자마다 시간당 이만큼만 연다. 실패와 재시작을 되풀이해 토스를 끝없이 부르지 못하게 한다
+	public static final int HOURLY_STARTS = 10;
+
 	// 토스 오류 코드 중 카드사 거절로 보는 것
 	private static final Set<String> DECLINED = Set.of("REJECT_CARD_PAYMENT", "REJECT_CARD_COMPANY",
 			"INVALID_STOPPED_CARD", "INVALID_REJECT_CARD", "INVALID_CARD_EXPIRATION", "INVALID_CARD_NUMBER",
@@ -90,9 +99,17 @@ public class CheckoutService {
 
 	private final Duration retryDelay;
 
+	private final AuthService auth;
+
+	// 토스 호출은 최대 65초라 공용 스케줄러가 아닌 전용 스레드에서 한다
+	private final ExecutorService worker = Executors.newSingleThreadExecutor();
+
+	private final AtomicBoolean draining = new AtomicBoolean();
+
 	public CheckoutService(JdbcClient jdbc, ObjectMapper json, Clock clock, BillingService billing, TossClient toss,
-			IdempotencyStore idempotency, TransactionTemplate transaction,
+			IdempotencyStore idempotency, TransactionTemplate transaction, AuthService auth,
 			@Value("${teamplespace.billing.retry-delay:10s}") Duration retryDelay) {
+		this.auth = auth;
 		this.jdbc = jdbc;
 		this.json = json;
 		this.clock = clock;
@@ -155,6 +172,7 @@ public class CheckoutService {
 		}
 		int status = 200;
 		if (checkout == null) {
+			auth.rateLimit("checkout:" + actor, HOURLY_STARTS, 3600);
 			UUID id = UUID.randomUUID();
 			jdbc.sql("""
 					INSERT INTO checkout_sessions (id, user_id, customer_id, kind, plan_key, plan_version, amount_minor, currency,
@@ -233,13 +251,25 @@ public class CheckoutService {
 	// 한 번에 하나씩 처리한다. 외부 호출 중에는 행 잠금 대신 임대를 쥔다
 	@Scheduled(fixedDelayString = "${teamplespace.billing.poll-interval:1s}")
 	public void poll() {
-		if (!billing.enabled()) {
+		if (!billing.enabled() || !draining.compareAndSet(false, true)) {
 			return;
 		}
-		Optional<Claim> claim;
-		while ((claim = transaction.execute(status -> claim())).isPresent()) {
-			issue(claim.get());
-		}
+		worker.execute(() -> {
+			try {
+				Optional<Claim> claim;
+				while ((claim = transaction.execute(status -> claim())).isPresent()) {
+					issue(claim.get());
+				}
+			}
+			finally {
+				draining.set(false);
+			}
+		});
+	}
+
+	@PreDestroy
+	void stop() {
+		worker.shutdownNow();
 	}
 
 	private Optional<Claim> claim() {
@@ -272,9 +302,17 @@ public class CheckoutService {
 			result = new TossClient.Failure(0, "INVALID_RESPONSE", false);
 		}
 		else {
-			String authKey = cipher().open(claim.authKey(), claim.authIv(), aad(claim.id()));
+			String authKey = null;
+			try {
+				authKey = cipher().open(claim.authKey(), claim.authIv(), aad(claim.id()));
+			}
+			catch (RuntimeException ex) {
+				// 암호화 키가 바뀌면 다시 읽을 수 없으니 임대 만료마다 되풀이하지 않고 끝낸다
+				log.error("인증 키를 복호화하지 못했습니다 checkout={}", claim.id());
+			}
 			// 같은 결제는 같은 멱등 키로 불러 빌링키가 두 번 발급되지 않는다
-			result = toss.issueBillingKey(authKey, claim.customerKey(), "issue-" + claim.id());
+			result = authKey == null ? new TossClient.Failure(0, "AUTH_KEY_UNREADABLE", false)
+					: toss.issueBillingKey(authKey, claim.customerKey(), "issue-" + claim.id());
 		}
 		TossClient.Result outcome = result;
 		transaction.executeWithoutResult(status -> finish(claim, outcome));
@@ -324,7 +362,9 @@ public class CheckoutService {
 			log.warn("빌링키 발급 결과를 알 수 없어 다시 시도합니다 checkout={} status={} code={}", claim.id(), failure.status(), failure.code());
 			return;
 		}
-		String code = failure.unknown() || failure.status() == 401 || PROVIDER.contains(failure.code()) ? "BILLING_PROVIDER_UNAVAILABLE"
+		// 본문에 코드가 없는 응답도 공급사 쪽 문제로 본다
+		String code = failure.unknown() || failure.status() == 401 || failure.code() == null || PROVIDER.contains(failure.code())
+				? "BILLING_PROVIDER_UNAVAILABLE"
 				: DECLINED.contains(failure.code()) ? "BILLING_CARD_DECLINED" : "BILLING_CARD_REGISTRATION_FAILED";
 		jdbc.sql("""
 				UPDATE checkout_sessions SET status = 'failed', failure_code = :code, provider_failure_code = :provider,
