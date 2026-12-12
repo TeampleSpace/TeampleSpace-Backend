@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "billing.schema.json",
+  "title": "TeampleSpace 구독과 사용량 계약",
+  "$defs": {
+    "Limit": {
+      "description": "한도 값. null은 무제한이다",
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "Limits": {
+      "description": "한도 이름을 키로 하는 객체. 클라이언트는 모르는 이름을 무시한다",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/Limit" }
+    },
+    "BillingPlans": {
+      "description": "GET /v1/billing/plans 응답. 금액은 서버 요금제에서만 정한다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["planVersion", "currency", "checkoutEnabled", "testMode", "plans"],
+      "properties": {
+        "planVersion": { "type": "string", "minLength": 1 },
+        "currency": { "const": "KRW" },
+        "checkoutEnabled": { "type": "boolean" },
+        "testMode": { "type": "boolean" },
+        "plans": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["planKey", "amountMinor", "interval", "limits"],
+            "properties": {
+              "planKey": { "type": "string", "minLength": 1 },
+              "amountMinor": { "type": "integer", "minimum": 0 },
+              "interval": { "const": "month" },
+              "limits": { "$ref": "#/$defs/Limits" }
+            }
+          }
+        }
+      }
+    },
+    "Subscription": {
+      "description": "GET /v1/me/subscription 응답. 사용량은 currentPeriod 안에서 센다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["planKey", "status", "currentPeriod", "cancelAtPeriodEnd", "testMode", "usage"],
+      "properties": {
+        "planKey": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1, "description": "결제를 열기 전에는 free뿐이다" },
+        "currentPeriod": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start", "end"],
+          "properties": {
+            "start": { "$ref": "document.schema.json#/$defs/Timestamp" },
+            "end": { "$ref": "document.schema.json#/$defs/Timestamp" }
+          }
+        },
+        "cancelAtPeriodEnd": { "type": "boolean" },
+        "testMode": { "type": "boolean" },
+        "usage": {
+          "description": "한도 이름을 키로 하는 사용량. 클라이언트는 모르는 이름을 무시한다",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["used", "limit"],
+            "properties": {
+              "used": { "type": "integer", "minimum": 0 },
+              "limit": { "$ref": "#/$defs/Limit" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

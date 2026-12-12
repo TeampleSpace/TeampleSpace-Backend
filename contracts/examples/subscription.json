@@ -1,0 +1,16 @@
+{
+  "planKey": "free",
+  "status": "free",
+  "currentPeriod": {
+    "start": "2026-11-30T15:00:00Z",
+    "end": "2026-12-31T15:00:00Z"
+  },
+  "cancelAtPeriodEnd": false,
+  "testMode": true,
+  "usage": {
+    "presentationGeneration": { "used": 0, "limit": 1 },
+    "materialAi": { "used": 2, "limit": 5 },
+    "ownedProjects": { "used": 1, "limit": 1 },
+    "uploadBytes": { "used": 3145728, "limit": 104857600 }
+  }
+}

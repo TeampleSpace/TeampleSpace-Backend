@@ -5,6 +5,13 @@
 
 지금의 기준 커밋은 `f7bf33c`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-12 요금제와 내 구독 조회
+
+- `GET /v1/billing/plans`와 `GET /v1/me/subscription`을 추가했다. 형식은 `billing.schema.json`의 `BillingPlans`, `Subscription`이고 설명은 `billing.md`에 있다
+- 서버에서 구독을 켜면 `featureFlags.billing`이 true가 된다. 꺼져 있으면 두 요청은 `SERVICE_UNAVAILABLE`이다
+- `limits`와 `usage`는 한도 이름을 키로 하는 객체이고 모르는 이름은 무시한다. 금액과 한도는 요금 검토에 따라 바뀌며 바뀌면 `planVersion`이 달라진다
+- 오류 코드 `USAGE_LIMIT_EXCEEDED`(403)를 추가했다. 한도 적용은 다음 변경에서 연다
+
 ## 2026-12-12 AI 자료 조사 대화로 답변 저장
 
 기준 커밋은 `f7bf33c`다.
