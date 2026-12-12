@@ -1,6 +1,8 @@
 package com.teamplespace.materials.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -17,10 +19,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.teamplespace.contracts.ContractSchemas;
+import com.teamplespace.materials.infra.LinkFetcher;
 import com.teamplespace.processing.service.JobQueue;
 import com.teamplespace.support.HttpIntegrationSupport;
 
@@ -37,7 +41,12 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 	private static final AtomicInteger intentCalls = new AtomicInteger();
 	private static final AtomicReference<JsonNode> intentRequest = new AtomicReference<>();
 	private static final AtomicReference<String> intentReply = new AtomicReference<>();
+	private static final AtomicBoolean withImages = new AtomicBoolean();
+	private static final AtomicInteger secretHits = new AtomicInteger();
 	private static final HttpServer provider = startProvider();
+
+	@MockitoSpyBean
+	private LinkFetcher fetcher;
 
 	@Autowired
 	private JobQueue jobs;
@@ -59,6 +68,50 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		intentCalls.set(0);
 		intentRequest.set(null);
 		intentReply.set(intent("research", "", ""));
+		withImages.set(false);
+		secretHits.set(0);
+	}
+
+	@Test
+	void researchKeepsVerifiedImagesAndCopiesThemIntoTheSavedMemo() throws Exception {
+		Browser owner = signup("이미지 조사 소유자");
+		Browser member = signup("이미지 조사 팀원");
+		Browser outsider = signup("이미지 조사 외부인");
+		String project = createProject(owner, "조사 이미지");
+		join(owner, member, project);
+		var out = new java.io.ByteArrayOutputStream();
+		javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(5, 3, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+		byte[] png = out.toByteArray();
+		doReturn(new LinkFetcher.Image(png, "image/png")).when(fetcher).fetchImage("https://images.example/chart.png");
+		doReturn(new LinkFetcher.Image("<html></html>".getBytes(), "image/png")).when(fetcher).fetchImage("https://images.example/page.png");
+		withImages.set(true);
+
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode queued = member.request("POST", path, Map.of("topic", "대학생 AI 활용"), 202, UUID.randomUUID().toString());
+		jobs.run(claim(queued));
+		JsonNode result = member.get(jobPath(queued)).path("resultRef");
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchResult",
+				json.writeValueAsString(result))).isEmpty();
+		// 실제 이미지만 남고 내부 주소로는 요청하지 않는다
+		assertThat(result.path("images")).hasSize(1);
+		assertThat(result.path("images").get(0).path("url").asString()).isEqualTo("https://images.example/chart.png");
+		assertThat(result.path("images").get(0).path("sourceUrl").asString()).isEqualTo("https://example.com/survey");
+		verify(fetcher).fetchImage(secretImage());
+		assertThat(secretHits.get()).isZero();
+
+		JsonNode saved = member.post(path + "/" + queued.path("id").asString() + "/apply", Map.of("title", "이미지 자료"), 200);
+		String markdown = owner.get("/materials/" + saved.path("material").path("id").asString() + "/source").path("markdown").asString();
+		var copied = java.util.regex.Pattern.compile("!\\[조사 \\\\\\[도표\\\\\\]\\]\\((/v1/projects/" + project + "/images/[0-9a-f-]{36})\\)\\n\\n이미지 출처: <https://example.com/survey>\\n\\n## 출처")
+			.matcher(markdown);
+		assertThat(copied.find()).as(markdown).isTrue();
+		var image = owner.raw("GET", copied.group(1), null, Map.of());
+		assertThat(image.statusCode()).isEqualTo(200);
+		assertThat(image.body()).isEqualTo(png);
+		assertThat(outsider.raw("GET", copied.group(1), null, Map.of()).statusCode()).isEqualTo(404);
+	}
+
+	private static String secretImage() {
+		return "https://127.0.0.1:" + provider.getAddress().getPort() + "/secret.png";
 	}
 
 	@AfterAll
@@ -501,6 +554,13 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		try {
 			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 			server.createContext("/responses", MaterialResearchHttpTests::reply);
+			// 내부 주소 이미지 요청이 나가면 여기서 센다
+			server.createContext("/secret.png", http -> {
+				secretHits.incrementAndGet();
+				try (http) {
+					http.sendResponseHeaders(200, -1);
+				}
+			});
 			server.start();
 			return server;
 		}
@@ -538,6 +598,14 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 				output.remove("markdown");
 				output.putArray("edits").addObject().put("block", 0).put("before", "").put("after", "## 조사한 근거 {{research:1}}\n\n");
 				output.putArray("order");
+			}
+			if (withImages.get()) {
+				var images = output.putArray("images");
+				images.addObject().put("url", "https://images.example/chart.png").put("alt", "조사 [도표]").put("sourceUrl", "https://example.com/survey");
+				images.addObject().put("url", "https://images.example/page.png").put("alt", "페이지").put("sourceUrl", "https://example.com/survey");
+				images.addObject().put("url", secretImage()).put("alt", "내부").put("sourceUrl", "https://example.com/survey");
+				images.addObject().put("url", "http://images.example/plain.png").put("alt", "암호화 안 됨").put("sourceUrl", "https://example.com/survey");
+				images.addObject().put("url", "https://images.example/orphan.png").put("alt", "검색 안 한 페이지").put("sourceUrl", "https://invented.example/page");
 			}
 			var sources = output.putArray("sources");
 			sources.addObject().put("title", "대학생 AI 이용 조사").put("url", "https://example.com/survey");

@@ -318,6 +318,19 @@ class LinkFetcherTests {
 	}
 
 	@Test
+	void imagesUseTheSameRulesAndOnlyImageResponses() {
+		assertThat(local.fetchImage(base + "/image").bytes()).containsExactly(1, 2, 3);
+		assertThat(catchThrowableOfType(JobFailure.class, () -> local.fetchImage(base + "/page")).code())
+			.isEqualTo("LINK_UNSUPPORTED_CONTENT");
+		LinkFetcher strict = new LinkFetcher();
+		assertThat(catchThrowableOfType(JobFailure.class, () -> strict.fetchImage(base + "/internal")).code())
+			.isEqualTo("LINK_BLOCKED");
+		assertThat(catchThrowableOfType(JobFailure.class, () -> strict.fetchImage("https://169.254.169.254/x.png")).code())
+			.isEqualTo("LINK_BLOCKED");
+		assertThat(internalHits.get()).isZero();
+	}
+
+	@Test
 	void limitsSizeTimeAndContentType() {
 		assertThat(failure(local, base + "/large").code()).isEqualTo("LINK_TOO_LARGE");
 		assertThat(failure(local, base + "/bomb").code()).isEqualTo("LINK_TOO_LARGE");
