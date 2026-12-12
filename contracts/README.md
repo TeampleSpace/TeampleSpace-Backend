@@ -149,7 +149,10 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 
 모든 오류는 `ErrorResponse` 형식이다. 코드와 상태는 `error-codes.json`에 있다.
 
-- 충돌이면 `currentVersions`, 입력 내용 오류면 `fieldErrors`가 함께 온다
+- 충돌이면 `currentVersions`, 입력 내용 오류면 `fieldErrors`가 함께 온다. `VERSION_CONFLICT`에는 그 요청이 비교한 범위의 현재 버전이 늘 담긴다
+- `RATE_LIMITED`와 `REQUEST_IN_PROGRESS`에는 늘 `Retry-After`가 온다. 같은 종류의 변경 요청이 이미 기다리고 있을 때의 `REQUEST_IN_PROGRESS`도 같다
+- 여러 요청이 같은 데이터를 동시에 잠가 DB 교착이나 잠금 대기 초과가 나면 아무것도 저장하지 않고 503 `SERVICE_UNAVAILABLE`과 `Retry-After`로 응답한다. 같은 멱등키로 다시 보내면 된다
+- `1e400`처럼 서버가 수로 다룰 수 없는 값은 422 `VALIDATION_FAILED`다
 - 잘못된 JSON, 허용하지 않는 메서드, 지원하지 않는 본문 형식처럼 프레임워크가 거절한 요청도 같은 형식이다. HTTP 상태와 `Allow` 같은 헤더는 원래대로 온다
 - 응답의 `message`는 코드마다 정해 둔 문구다. 파서 메시지, 예외 이름, 요청 내용은 들어가지 않는다
 - 예상하지 못한 오류는 `INTERNAL_ERROR`와 500으로 오고 원인은 같은 요청 식별자로 서버 로그에서 찾는다
