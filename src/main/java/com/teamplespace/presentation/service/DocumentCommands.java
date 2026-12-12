@@ -238,9 +238,8 @@ public class DocumentCommands {
 					// 슬라이드 이미지는 이 프로젝트의 PNG, JPEG, WebP 파일만 놓고 지운 자료의 원본은 놓지 않는다
 					ElementPatchRequest.require(!type.equals("image") || jdbc.sql("""
 							SELECT COUNT(*) FROM file_objects f
-							WHERE f.id = UUID_TO_BIN(?) AND f.project_id = UUID_TO_BIN(?) AND f.state = 'ready'
-							  AND f.mime_type IN ('image/png', 'image/jpeg', 'image/webp') AND NOT %s
-							""".formatted(UploadService.DELETED_SOURCE)).params(content.get("fileObjectId").asString(), projectId.toString())
+							WHERE f.id = UUID_TO_BIN(?) AND f.project_id = UUID_TO_BIN(?) AND %s
+							""".formatted(UploadService.PLACEABLE_IMAGE)).params(content.get("fileObjectId").asString(), projectId.toString())
 						.query(Integer.class).single() > 0);
 					jdbc.sql("""
 							INSERT INTO slide_elements (id, project_id, slide_id, type, x, y, width, height, rotation,
