@@ -117,6 +117,34 @@ set -a && source .env && set +a
 
 `GET /v1/capabilities`는 활성화 설정과 키, 모델 이름의 입력 여부를 확인한다. 만료된 키도 입력된 값으로 인식하므로 전용 검증 프로젝트에서 실제 요청을 실행해 작업 완료를 확인한다. 자료 조사는 결과 본문과 검색 출처까지 확인한다.
 
+### 구독 결제 설정
+
+토스페이먼츠 API 개별 연동 키(`test_ck_`, `test_sk_`)를 쓴다. 운영 서버는 결제 약관과 심사 전까지 `BILLING_ENABLED=false`로 둔다.
+
+| 이름 | 용도 |
+| --- | --- |
+| `BILLING_ENABLED` | 구독과 결제를 켠다. 키 두 개가 모두 있어야 켜진다 |
+| `TOSS_CLIENT_KEY`, `TOSS_SECRET_KEY` | 토스페이먼츠 클라이언트 키와 시크릿 키. 둘 다 테스트 키이거나 둘 다 라이브 키여야 한다 |
+| `BILLING_KEY_ENCRYPTION_KEY` | 빌링키 암호화 키. base64로 적은 32바이트이고 구독을 켜면 반드시 있어야 한다 |
+| `TOSS_API_BASE` | 토스 API 주소. 기본은 `https://api.tosspayments.com`이고 로컬 대역을 쓸 때만 바꾼다 |
+| `TOSS_FAKE_AUTH_URL` | 로컬 대역의 카드 등록 화면 주소. 테스트 키일 때만 쓸 수 있다 |
+
+토스 키 없이 로컬에서 결제 화면을 확인할 때는 대역 서버를 따로 띄운다. 대역은 테스트 소스에 있고 카드 정보를 받지 않는다. 카드 등록 화면에는 등록 성공, 결제 때 카드 거절, 등록 실패 버튼만 있다.
+
+```bash
+./gradlew tossFake
+```
+
+대역은 `http://127.0.0.1:18200`에서 뜨고 `TOSS_FAKE_PORT`로 포트를 바꾼다. 서버는 아래 값으로 띄운다. 키는 `test_`로 시작하는 아무 값이나 되고 대역에 `TOSS_SECRET_KEY`를 주면 그 값만 받는다.
+
+```bash
+BILLING_ENABLED=true TOSS_CLIENT_KEY=test_ck_local TOSS_SECRET_KEY=test_sk_local \
+BILLING_KEY_ENCRYPTION_KEY=$(openssl rand -base64 32) \
+TOSS_API_BASE=http://127.0.0.1:18200 TOSS_FAKE_AUTH_URL=http://127.0.0.1:18200/auth ./gradlew bootRun
+```
+
+토스 테스트 키를 받으면 키 두 개를 바꾸고 `TOSS_API_BASE`, `TOSS_FAKE_AUTH_URL`을 빼면 토스 테스트 환경으로 바뀐다.
+
 ## 프로젝트 구조
 
 소스는 `src/main/java/com/teamplespace` 아래에 기능별 패키지로 나누고, 기능 패키지 안은 계층별 하위 패키지로 나눈다. 실행 진입점은 `TeampleSpaceApplication` 하나다.

@@ -6,6 +6,9 @@
 | --- | --- |
 | GET /v1/billing/plans | 200 [BillingPlans](examples/billing-plans.json) |
 | GET /v1/me/subscription | 200 [Subscription](examples/subscription.json) |
+| POST /v1/billing/checkouts | 201 [CheckoutStart](examples/checkout-start.json), 같은 결제를 돌려주면 200 |
+| POST /v1/billing/checkouts/{checkoutId}/confirm | 202 [CheckoutStatus](examples/checkout-status.json), 이미 처리 중이거나 끝났으면 200 |
+| GET /v1/billing/checkouts/{checkoutId} | 200 [CheckoutStatus](examples/checkout-status.json) |
 
 - 로그인한 사용자만 요청할 수 있고 그 밖에는 `UNAUTHENTICATED`다
 - 서버 설정에서 구독이 켜져 있고 토스페이먼츠 키 두 개가 모두 있을 때만 `featureFlags.billing`이 true다. false면 두 요청은 `SERVICE_UNAVAILABLE`이고 사용량 한도를 적용하지 않는다
@@ -27,3 +30,21 @@
 - 오류의 error에 `metric`, `limit`, `used`, `resetsAt`, `planKey`를 담는다. `used`는 이번 요청 전까지의 양이고 `planKey`는 지금 요금제다. 프로젝트 수와 용량의 `resetsAt`은 null이다. 예제는 [error-usage-limit-exceeded.json](examples/error-usage-limit-exceeded.json)이다
 - 업로드 준비는 올릴 파일 크기를 더해 용량 한도를 넘는지 본다. 이전받거나 요금제가 바뀌어 한도를 넘은 프로젝트는 잠그지 않고 새로 만들 때만 막는다
 - 같은 멱등키로 다시 보낸 요청은 저장된 응답을 돌려주고 다시 세지 않는다. 같은 사용자가 동시에 보낸 요청도 남은 한도만큼만 만들어지고 나머지는 `USAGE_LIMIT_EXCEEDED`로 거절한다
+
+## 결제와 카드 등록
+
+결제는 checkout 하나로 다룬다. 지금은 `kind`가 `subscribe`인 구독 시작만 받고 카드 등록과 빌링키 저장까지 한다. 첫 결제 승인과 구독 시작은 다음 변경에서 열며 그때까지 `checkoutEnabled`는 false다.
+
+- 결제 시작 본문은 `{ kind, planKey, planVersion, termsVersion, termsAccepted }`이고 `Idempotency-Key`가 필요하다. 금액, 요금제, 약관 버전은 이때 서버 값으로 고정하고 클라이언트가 보낸 금액은 쓰지 않는다
+- 무료 요금제나 모르는 요금제는 `VALIDATION_FAILED`, 약관에 동의하지 않으면 `REQUIRED_CONSENT`, `planVersion`이나 `termsVersion`이 지금 값과 다르면 `VERSION_CONFLICT`다. 요금제 조회를 다시 읽고 시작한다
+- 같은 요금제의 대기 중인 결제가 있으면 새로 만들지 않고 그 결제를 200으로 돌려준다. 다른 요금제로 시작하면 앞의 대기 결제는 `expired`가 된다. 처리 중인 결제가 있으면 `BILLING_CHECKOUT_IN_PROGRESS`(409)다
+- 새 결제는 사용자마다 시간당 10번까지 연다. 넘으면 `RATE_LIMITED`(429)이고 `Retry-After`만큼 기다린다. 대기 중인 같은 결제를 돌려받는 것은 세지 않는다
+- `toss.authUrl`이 null이면 토스 SDK로 `tossPayments.payment({ customerKey })`를 만든 뒤 `requestBillingAuth({ method: "CARD", successUrl, failUrl })`를 부른다. successUrl과 failUrl에는 checkoutId를 붙여 돌아올 결제를 안다. 고객 이메일과 이름은 보내지 않는다
+- `toss.authUrl`이 있으면 로컬 대역이다. `authUrl?customerKey=&successUrl=&failUrl=`로 이동하고 값은 URL 인코딩한다. 돌아오는 값은 토스와 같다
+- 카드 등록에 성공하면 successUrl에 `customerKey`와 `authKey`가 붙어 돌아온다. 두 값을 그대로 확인 요청 본문 `{ authKey, customerKey }`로 보낸다. 실패하면 failUrl에 `code`와 `message`가 붙어 돌아오고 서버를 거치지 않는다. 결제는 대기 중으로 남아 같은 결제로 카드 등록을 다시 열 수 있다
+- 확인 요청은 202로 바로 돌아오고 빌링키 발급은 서버가 따로 한다. 화면은 상태 조회를 `succeeded`나 `failed`가 될 때까지 2초 간격으로 부른다. 이 변경에서는 빌링키를 저장하면 `processing`에 머물고 승인을 여는 변경부터 `succeeded`가 된다
+- 확인을 여러 번 보내거나 두 탭에서 보내도 빌링키 발급은 한 번이다. 이미 처리 중이거나 끝난 결제는 바꾸지 않고 지금 상태를 200으로 돌려준다. `customerKey`가 이 결제의 값과 다르면 `VALIDATION_FAILED`다
+- 대기 중인 결제는 `expiresAt`(시작 뒤 30분)까지 카드 등록을 마쳐야 한다. 지나면 상태 조회에서 `expired`로 보이고 확인 요청은 `BILLING_CHECKOUT_EXPIRED`(409)다. 결제 시작부터 다시 한다
+- 다른 사용자의 결제는 `NOT_FOUND`다
+- `failed`의 `failure.code`는 `BILLING_CARD_DECLINED`(카드사 거절), `BILLING_CARD_REGISTRATION_FAILED`(카드 등록 인증 만료나 불일치), `BILLING_PROVIDER_UNAVAILABLE`(결제 대행사 설정이나 응답 문제)이다. 실패한 결제는 열린 결제가 아니라서 바로 다시 시작할 수 있다
+- 빌링키와 인증 키는 응답에 담지 않는다. 카드 번호는 저장하지 않고 카드사와 끝 네 자리만 둔다

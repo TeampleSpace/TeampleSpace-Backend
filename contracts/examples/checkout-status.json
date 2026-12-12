@@ -1,0 +1,19 @@
+{
+  "checkout": {
+    "id": "2f6c1f5e-7a52-4c1b-9d43-8e0a6b3c2d11",
+    "kind": "subscribe",
+    "status": "failed",
+    "planKey": "basic",
+    "planVersion": "2026-12-draft",
+    "amountMinor": 3500,
+    "currency": "KRW",
+    "orderName": "TeampleSpace basic 요금제 1개월",
+    "expiresAt": "2026-12-12T09:30:00Z",
+    "failure": {
+      "code": "BILLING_CARD_DECLINED",
+      "message": "카드사에서 카드를 받지 않았어요. 다른 카드로 다시 시도해 주세요.",
+      "retryable": true
+    }
+  },
+  "subscription": null
+}

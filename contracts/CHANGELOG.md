@@ -14,6 +14,16 @@
 - 발표 생성은 슬라이드 근거 자료가 이미지 파일이면 그 슬라이드의 빈 자리에 이미지 요소를 놓는다. 다른 요소와 겹치지 않는 자리가 없으면 놓지 않는다
 - 이미지 받기는 지운 이미지 파일 자료의 원본이면 `MATERIAL_DELETED` 410이다. 지운 자료의 원본은 이미지 요소로 놓을 수 없어 `VALIDATION_FAILED`다. 메모 이미지와 조사 이미지는 그대로다
 
+## 2026-12-12 결제 시작과 카드 등록
+
+기준 커밋은 `d5204fa`다.
+
+- `POST /v1/billing/checkouts`, `POST /v1/billing/checkouts/{checkoutId}/confirm`, `GET /v1/billing/checkouts/{checkoutId}`를 추가했다. 형식은 `billing.schema.json`의 `CheckoutStart`, `CheckoutStatus`이고 설명은 `billing.md`의 결제와 카드 등록에 있다
+- 요금제 조회에 `termsVersion`이 추가됐다. 결제를 시작할 때 이 값과 `planVersion`을 함께 보낸다
+- 오류 코드 `BILLING_CHECKOUT_IN_PROGRESS`, `BILLING_CHECKOUT_EXPIRED`(409)와 결제 실패 코드 `BILLING_CARD_DECLINED`, `BILLING_CARD_REGISTRATION_FAILED`, `BILLING_PROVIDER_UNAVAILABLE`을 추가했다
+- 새 결제는 사용자마다 시간당 10번까지 연다. 넘으면 `RATE_LIMITED`(429)다
+- 승인 전이라 결제는 `processing`에서 멈추고 `checkoutEnabled`는 계속 false다. 로컬 대역의 카드 등록 화면을 쓰면 `toss.authUrl`에 주소가 온다
+
 ## 2026-12-12 동시 요청의 사용량 한도 판정
 
 - 같은 사용자가 동시에 보낸 요청도 남은 한도만큼만 만들어지고 나머지는 `USAGE_LIMIT_EXCEEDED`로 거절한다. 작업 등록, 프로젝트 생성, 업로드 준비에 모두 적용된다

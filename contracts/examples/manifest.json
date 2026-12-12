@@ -713,5 +713,15 @@
     "example": "subscription.json",
     "schema": "billing.schema.json#/$defs/Subscription",
     "valid": true
+  },
+  {
+    "example": "checkout-start.json",
+    "schema": "billing.schema.json#/$defs/CheckoutStart",
+    "valid": true
+  },
+  {
+    "example": "checkout-status.json",
+    "schema": "billing.schema.json#/$defs/CheckoutStatus",
+    "valid": true
   }
 ]
