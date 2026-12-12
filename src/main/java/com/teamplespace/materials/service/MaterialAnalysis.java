@@ -100,7 +100,7 @@ public class MaterialAnalysis implements JobHandler {
 			return switch (type) {
 				case PDF -> pdf(id, key, checksum);
 				case DOCX, PPTX -> office(id, key, checksum, type);
-				case JPEG, PNG, DOC, PPT -> new Analysis(id, checksum, null, "", List.of(), "original-1", null, null);
+				case JPEG, PNG, GIF, WEBP, DOC, PPT -> new Analysis(id, checksum, null, "", List.of(), "original-1", null, null);
 			};
 		}
 		if (source.get("kind").equals("link")) {

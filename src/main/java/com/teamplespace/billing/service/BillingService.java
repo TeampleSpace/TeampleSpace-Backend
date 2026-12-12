@@ -176,11 +176,14 @@ public class BillingService {
 	}
 
 	// 더할 양까지 넣어 한도를 넘으면 거절한다. 구독이 꺼져 있으면 보지 않는다
-	// 판정과 생성 사이에 같은 사용자의 동시 요청이 끼면 한두 건 넘을 수 있다. 지금은 허용하고 막으려면 사용자 행을 잠근다
+	// 사용자 행을 잠가 같은 사용자의 판정과 생성을 줄 세운다. 커밋된 읽기라 잠근 뒤에 세면 앞 요청이 만든 것까지 보인다
+	// 호출하는 쪽은 프로젝트를 먼저 잠가 프로젝트 다음 사용자 순서를 지킨다
 	public void check(UUID user, String metric, long adding) {
 		if (!enabled || user == null) {
 			return;
 		}
+		jdbc.sql("SELECT 1 FROM users WHERE id = UUID_TO_BIN(?) FOR UPDATE").param(user.toString()).query(Integer.class)
+			.optional();
 		Period period = period();
 		Usage usage = usage(user, metric, period);
 		if (usage.limit() == null || usage.used() + adding <= usage.limit()) {
@@ -211,14 +214,15 @@ public class BillingService {
 				.param(user.toString()).query(Long.class).single();
 		}
 		if (metric.equals(UPLOAD_BYTES)) {
-			// 살아 있는 프로젝트의 전송 중인 업로드와 지우지 않은 자료의 파일을 올린 사람 기준으로 더한다
+			// 살아 있는 프로젝트의 전송 중인 업로드, 지우지 않은 자료의 파일, 올린 메모 이미지를 올린 사람 기준으로 더한다
+			// 조사 결과를 저장하며 서버가 복사한 웹 이미지는 업로드가 아니라 세지 않는다
 			return jdbc.sql("""
 					SELECT COALESCE(SUM(u.size_bytes), 0) FROM uploads u
 					JOIN projects p ON p.id = u.project_id AND p.status = 'active'
 					LEFT JOIN materials m ON m.source_file_id = u.file_object_id
 					WHERE u.user_id = UUID_TO_BIN(:user)
 					  AND ((u.state = 'prepared' AND u.expires_at > :now)
-					    OR (u.state = 'consumed' AND m.id IS NOT NULL AND m.deleted_at IS NULL))
+					    OR (u.state = 'consumed' AND (u.kind = 'image' OR (m.id IS NOT NULL AND m.deleted_at IS NULL))))
 					""")
 				.param("user", user.toString())
 				.param("now", utc(clock.instant()))

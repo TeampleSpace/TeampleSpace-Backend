@@ -12,7 +12,30 @@
 - `POST /v1/billing/checkouts`, `POST /v1/billing/checkouts/{checkoutId}/confirm`, `GET /v1/billing/checkouts/{checkoutId}`를 추가했다. 형식은 `billing.schema.json`의 `CheckoutStart`, `CheckoutStatus`이고 설명은 `billing.md`의 결제와 카드 등록에 있다
 - 요금제 조회에 `termsVersion`이 추가됐다. 결제를 시작할 때 이 값과 `planVersion`을 함께 보낸다
 - 오류 코드 `BILLING_CHECKOUT_IN_PROGRESS`, `BILLING_CHECKOUT_EXPIRED`(409)와 결제 실패 코드 `BILLING_CARD_DECLINED`, `BILLING_CARD_REGISTRATION_FAILED`, `BILLING_PROVIDER_UNAVAILABLE`을 추가했다
+- 새 결제는 사용자마다 시간당 10번까지 연다. 넘으면 `RATE_LIMITED`(429)다
 - 승인 전이라 결제는 `processing`에서 멈추고 `checkoutEnabled`는 계속 false다. 로컬 대역의 카드 등록 화면을 쓰면 `toss.authUrl`에 주소가 온다
+
+## 2026-12-12 동시 요청의 사용량 한도 판정
+
+- 같은 사용자가 동시에 보낸 요청도 남은 한도만큼만 만들어지고 나머지는 `USAGE_LIMIT_EXCEEDED`로 거절한다. 작업 등록, 프로젝트 생성, 업로드 준비에 모두 적용된다
+- 스키마와 오류 코드는 바뀌지 않는다
+
+## 2026-12-12 메모 이미지와 조사 웹 이미지
+
+기준 커밋은 `9066469`다.
+
+- 업로드 준비의 kind에 `image`가 추가된다. PNG, JPEG, GIF, WebP를 10MB까지 받고 `uploadTypes`에 image 항목이 생긴다
+- `POST /v1/projects/{projectId}/images`로 이미지를 등록하고 `GET /v1/projects/{projectId}/images/{fileObjectId}`로 받는다. 메모 본문에는 `![설명](url)`로 넣는다
+- 조사 결과 `MaterialResearchResult`에 `images`가 추가된다. 새 자료로 저장하면 이미지를 프로젝트 이미지로 복사해 출처 목록 앞에 넣는다
+
+## 2026-12-12 조사 자료의 팀원 확인 표시와 출처 대조
+
+기준 커밋은 `1aafca3`다.
+
+- 자료 목록과 상세에 `verification`이 추가된다. 조사로 만든 메모만 `{ status, verifiedBy, verifiedAt }`이고 그 밖의 자료는 null이다. `verifiedBy`는 `createdBy`와 같은 `{ userId, name }`이다
+- `PUT /v1/materials/{materialId}/verification`으로 현재 개정에 확인 표시를 붙이거나 뗀다. 본문이 바뀌면 `unverified`로 돌아간다
+- `POST /v1/materials/{materialId}/verification-jobs`로 인용 문장과 출처를 대조한다. 결과는 `MaterialVerificationResult`이고 확인 표시를 바꾸지 않는다
+- `featureFlags.materialVerification`과 작업 오류 코드 `JOB_VERIFICATION_PROVIDER_UNAVAILABLE`, `JOB_VERIFICATION_INVALID_RESULT`, `JOB_VERIFICATION_ACCESS_REVOKED`를 추가
 
 ## 2026-12-12 인증 요청의 접속 주소별 제한
 

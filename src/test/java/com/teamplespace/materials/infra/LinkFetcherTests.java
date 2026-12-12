@@ -76,6 +76,8 @@ class LinkFetcherTests {
 		server.createContext("/large", exchange -> respond(exchange, 200, "text/html",
 				"가".repeat(LinkFetcher.MAX_BYTES).getBytes(StandardCharsets.UTF_8)));
 		server.createContext("/image", exchange -> respond(exchange, 200, "image/png", new byte[] { 1, 2, 3 }));
+		server.createContext("/gzip-image", exchange -> gzipped(exchange, "image/png", new byte[] { 1, 2, 3 }));
+		server.createContext("/image-bomb", exchange -> gzipped(exchange, "image/png", new byte[LinkFetcher.IMAGE_MAX_BYTES + 1]));
 		server.createContext("/empty", exchange -> respond(exchange, 200, "text/html",
 				"<html><body><script>render()</script></body></html>".getBytes(StandardCharsets.UTF_8)));
 		server.createContext("/missing", exchange -> respond(exchange, 404, "text/html", new byte[0]));
@@ -132,6 +134,15 @@ class LinkFetcherTests {
 			exchange.getResponseBody().write(body);
 		}
 		exchange.close();
+	}
+
+	private static void gzipped(HttpExchange exchange, String contentType, byte[] body) throws java.io.IOException {
+		ByteArrayOutputStream packed = new ByteArrayOutputStream();
+		try (GZIPOutputStream gzip = new GZIPOutputStream(packed)) {
+			gzip.write(body);
+		}
+		exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+		respond(exchange, 200, contentType, packed.toByteArray());
 	}
 
 	private static void redirect(HttpExchange exchange, String location) throws java.io.IOException {
@@ -318,6 +329,28 @@ class LinkFetcherTests {
 	}
 
 	@Test
+	void imagesUseTheSameRulesAndOnlyImageResponses() {
+		assertThat(local.fetchImage(base + "/image").bytes()).containsExactly(1, 2, 3);
+		// 압축한 응답은 풀어서 돌려주고 푼 크기로 상한을 잰다
+		assertThat(local.fetchImage(base + "/gzip-image").bytes()).containsExactly(1, 2, 3);
+		assertThat(catchThrowableOfType(JobFailure.class, () -> local.fetchImage(base + "/image-bomb")).code())
+			.isEqualTo("LINK_TOO_LARGE");
+		// 리디렉션으로 옮겨 간 주소에도 같은 차단 규칙을 적용한다
+		server.createContext("/to-image", exchange -> redirect(exchange, "/image"));
+		assertThat(local.fetchImage(base + "/to-image").bytes()).containsExactly(1, 2, 3);
+		assertThat(catchThrowableOfType(JobFailure.class, () -> local.fetchImage(base + "/to-metadata")).code())
+			.isEqualTo("LINK_BLOCKED");
+		assertThat(catchThrowableOfType(JobFailure.class, () -> local.fetchImage(base + "/page")).code())
+			.isEqualTo("LINK_UNSUPPORTED_CONTENT");
+		LinkFetcher strict = new LinkFetcher();
+		assertThat(catchThrowableOfType(JobFailure.class, () -> strict.fetchImage(base + "/internal")).code())
+			.isEqualTo("LINK_BLOCKED");
+		assertThat(catchThrowableOfType(JobFailure.class, () -> strict.fetchImage("https://169.254.169.254/x.png")).code())
+			.isEqualTo("LINK_BLOCKED");
+		assertThat(internalHits.get()).isZero();
+	}
+
+	@Test
 	void limitsSizeTimeAndContentType() {
 		assertThat(failure(local, base + "/large").code()).isEqualTo("LINK_TOO_LARGE");
 		assertThat(failure(local, base + "/bomb").code()).isEqualTo("LINK_TOO_LARGE");
@@ -358,10 +391,10 @@ class LinkFetcherTests {
 	void publicAddressCheckCoversReservedRanges() throws Exception {
 		for (String address : new String[] { "127.0.0.1", "10.1.2.3", "172.31.255.255", "192.168.1.1", "169.254.1.1",
 				"100.64.0.1", "0.0.0.0", "192.0.0.8", "198.18.0.1", "224.0.0.1", "255.255.255.255", "::1", "::",
-				"fe80::1", "fc00::1", "fd12:3456::1", "2002:7f00:1::1" }) {
+				"fe80::1", "fc00::1", "fd12:3456::1", "2002:7f00:1::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2" }) {
 			assertThat(LinkFetcher.isPublic(InetAddress.getByName(address))).as(address).isFalse();
 		}
-		for (String address : new String[] { "8.8.8.8", "93.184.216.34", "172.32.0.1", "2606:4700:4700::1111" }) {
+		for (String address : new String[] { "8.8.8.8", "93.184.216.34", "172.32.0.1", "2606:4700:4700::1111", "2001:4860:4860::8888" }) {
 			assertThat(LinkFetcher.isPublic(InetAddress.getByName(address))).as(address).isTrue();
 		}
 	}

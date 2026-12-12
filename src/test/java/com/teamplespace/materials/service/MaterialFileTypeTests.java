@@ -89,4 +89,22 @@ class MaterialFileTypeTests {
 		Files.write(file, java.util.Arrays.copyOf(jpeg, jpeg.length - 2));
 		assertThat(MaterialFileType.JPEG.matches(file)).isFalse();
 	}
+
+	@Test
+	void imageUploadsAcceptGifAndWebpButNotSvg() throws Exception {
+		var file = directory.resolve("picture");
+		ImageIO.write(new BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB), "gif", file.toFile());
+		assertThat(MaterialFileType.image(file)).isEqualTo(MaterialFileType.GIF);
+		// 1x1 무손실 WebP
+		byte[] webp = java.util.HexFormat.of().parseHex(
+				"524946461a000000574542505650384c0d0000002f00000010071011118888fe0700");
+		Files.write(file, webp);
+		assertThat(MaterialFileType.image(file)).isEqualTo(MaterialFileType.WEBP);
+		Files.write(file, java.util.Arrays.copyOf(webp, webp.length - 1));
+		assertThat(MaterialFileType.image(file)).isNull();
+		Files.writeString(file, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+		assertThat(MaterialFileType.image(file)).isNull();
+		assertThat(MaterialFileType.PNG.allows("image")).isTrue();
+		assertThat(MaterialFileType.GIF.allows("material_file")).isFalse();
+	}
 }

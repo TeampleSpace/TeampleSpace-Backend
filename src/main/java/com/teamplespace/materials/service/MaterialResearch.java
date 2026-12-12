@@ -1,5 +1,6 @@
 package com.teamplespace.materials.service;
 
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -52,10 +53,13 @@ public class MaterialResearch implements JobHandler {
 	private final AuthService auth;
 	private final OpenAiResearchClient provider;
 	private final ResearchApplications applications;
+	private final ResearchImages images;
 	private final JdbcClient jdbc;
 
 	public MaterialResearch(ObjectMapper json, ProjectAccess access, JobQueue jobs, IdempotencyStore idempotency,
-			AuthService auth, OpenAiResearchClient provider, ResearchApplications applications, JdbcClient jdbc) {
+			AuthService auth, OpenAiResearchClient provider, ResearchApplications applications, JdbcClient jdbc,
+			ResearchImages images) {
+		this.images = images;
 		this.applications = applications;
 		this.jdbc = jdbc;
 		this.json = json;
@@ -129,7 +133,10 @@ public class MaterialResearch implements JobHandler {
 			}
 		}
 		var context = applications.context(job);
-		return provider.research(input.model(), input.topic(), context, conversation.get("turns"));
+		var result = provider.research(input.model(), input.topic(), context, conversation.get("turns"));
+		// 기존 자료에 반영하는 조사는 이미지를 담지 않는다
+		return new OpenAiResearchClient.Result(result.markdown(), result.sources(),
+				context == null ? images.verify(job.projectId(), result.images()) : List.of());
 	}
 
 	@Override
@@ -145,6 +152,8 @@ public class MaterialResearch implements JobHandler {
 			// 다시 쓴 본문도 앞선 출처를 그대로 쓴다
 			node.set("sources", reply.previous().path("sources").isArray() ? reply.previous().get("sources")
 					: json.createArrayNode());
+			node.set("images", reply.previous().path("images").isArray() ? reply.previous().get("images")
+					: json.createArrayNode());
 			if ("save".equals(intent.action())) {
 				var conversation = job.input().path("conversation");
 				applications.save(job, UUID.fromString(conversation.path("previousJobId").asString()),
@@ -155,6 +164,7 @@ public class MaterialResearch implements JobHandler {
 		var result = (OpenAiResearchClient.Result) output;
 		node.put("action", "research").put("markdown", result.markdown());
 		node.set("sources", json.valueToTree(result.sources()));
+		node.set("images", json.valueToTree(result.images()));
 		applications.publish(job, node);
 		return node;
 	}

@@ -14,7 +14,11 @@
     { "kind": "material_file", "mimeType": "application/vnd.ms-powerpoint", "maxBytes": 20971520 },
     { "kind": "material_file", "mimeType": "application/msword", "maxBytes": 20971520 },
     { "kind": "material_file", "mimeType": "image/png", "maxBytes": 20971520 },
-    { "kind": "material_file", "mimeType": "image/jpeg", "maxBytes": 20971520 }
+    { "kind": "material_file", "mimeType": "image/jpeg", "maxBytes": 20971520 },
+    { "kind": "image", "mimeType": "image/png", "maxBytes": 10485760 },
+    { "kind": "image", "mimeType": "image/jpeg", "maxBytes": 10485760 },
+    { "kind": "image", "mimeType": "image/gif", "maxBytes": 10485760 },
+    { "kind": "image", "mimeType": "image/webp", "maxBytes": 10485760 }
   ],
   "formats": [],
   "fonts": [],
