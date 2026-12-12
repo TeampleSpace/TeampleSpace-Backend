@@ -202,7 +202,7 @@ class MaterialVerificationHttpTests extends HttpIntegrationSupport {
 		assertThat(marked.path("version").asLong()).isEqualTo(version + 1);
 		JsonNode verification = marked.path("verification");
 		assertThat(verification.path("status").asString()).isEqualTo("verified");
-		assertThat(verification.path("verifiedBy").path("id").asString()).isEqualTo(member.userId);
+		assertThat(verification.path("verifiedBy").path("userId").asString()).isEqualTo(member.userId);
 		assertThat(verification.path("verifiedBy").path("name").asString()).isEqualTo("확인 팀원");
 		assertThat(verification.path("verifiedAt").isString()).isTrue();
 		// 다시 들어와도 상세와 목록에 남는다
