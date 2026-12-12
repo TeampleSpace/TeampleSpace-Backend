@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -78,6 +79,39 @@ public class BillingKeyDeletionService {
 			.param("hash", CheckoutService.sha256(billingKey))
 			.param("now", utc(clock.instant()))
 			.update();
+	}
+
+	// 탈퇴하는 사용자의 저장한 빌링키를 토스에서 지우도록 맡기고 결제 고객 기록의 빌링키와 카드 표시 정보를 비운다
+	// 부른 쪽의 트랜잭션에 같이 저장된다. 결제가 꺼져 있거나 빌링키를 읽지 못해도 탈퇴는 막지 않고 저장 값은 비운다
+	public void forget(UUID user) {
+		record Saved(UUID customer, byte[] billingKey, byte[] billingIv) {
+		}
+		List<Saved> saved = jdbc.sql("""
+				SELECT BIN_TO_UUID(id), billing_key_ciphertext, billing_key_iv FROM billing_customers
+				WHERE user_id = UUID_TO_BIN(?) AND billing_key_hash IS NOT NULL FOR UPDATE
+				""")
+			.param(user.toString())
+			.query((rs, n) -> new Saved(UUID.fromString(rs.getString(1)), rs.getBytes(2), rs.getBytes(3)))
+			.list();
+		for (Saved card : saved) {
+			String billingKey = null;
+			try {
+				billingKey = new BillingCipher(billing.encryptionKey()).open(card.billingKey(), card.billingIv(),
+						CheckoutService.aad(card.customer()));
+			}
+			catch (RuntimeException ex) {
+				// 빌링키 값은 남기지 않는다. 고객 키가 남아 있어 운영에서 토스에서 직접 지울 수 있다
+				log.error("탈퇴한 사용자의 빌링키를 읽지 못해 토스에서 지우지 않습니다 customer={}", card.customer());
+			}
+			if (billingKey != null) {
+				enqueue(user, billingKey);
+			}
+			jdbc.sql("""
+					UPDATE billing_customers SET billing_key_ciphertext = NULL, billing_key_iv = NULL, billing_key_version = NULL,
+					       billing_key_hash = NULL, card_issuer_code = NULL, card_last4 = NULL
+					WHERE id = UUID_TO_BIN(?)
+					""").param(card.customer().toString()).update();
+		}
 	}
 
 	@Scheduled(fixedDelayString = "${teamplespace.billing.poll-interval:1s}")

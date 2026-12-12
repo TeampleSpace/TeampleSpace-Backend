@@ -27,6 +27,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.teamplespace.billing.service.BillingKeyDeletionService;
 import com.teamplespace.identity.config.AuthSettings;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
@@ -50,10 +51,12 @@ public class AuthService {
 	private final AuthSecrets secrets;
 	private final ChallengeMail mail;
 	private final TransactionTemplate transaction;
+	private final BillingKeyDeletionService billingKeys;
 
 	public AuthService(JdbcClient jdbc, AuthSettings settings, AuthSecrets secrets, ChallengeMail mail,
-			TransactionTemplate transaction) {
+			TransactionTemplate transaction, BillingKeyDeletionService billingKeys) {
 		this.jdbc = jdbc; this.settings = settings; this.secrets = secrets; this.mail = mail; this.transaction = transaction;
+		this.billingKeys = billingKeys;
 	}
 
 	public Session session(HttpServletRequest request) {
@@ -372,6 +375,8 @@ public class AuthService {
 		if (proof == null || jdbc.sql("UPDATE auth_transactions SET consumed=TRUE WHERE secret_hash=? AND user_id=UUID_TO_BIN(?) AND session_id=UUID_TO_BIN(?) AND type='reauth' AND consumed=FALSE AND expires_at>UTC_TIMESTAMP(6)")
 			.params(secrets.hash(proof),session.userId().toString(),session.id().toString()).update() != 1) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 		jdbc.sql("UPDATE project_memberships SET state='left',version=version+1,left_at=UTC_TIMESTAMP(6) WHERE user_id=UUID_TO_BIN(?) AND state='active'").param(session.userId().toString()).update();
+		// 저장한 결제 카드는 토스에서 지우도록 맡기고 카드 정보를 비운다. 결제 기록은 남긴다
+		billingKeys.forget(session.userId());
 		jdbc.sql("DELETE FROM auth_identities WHERE user_id=UUID_TO_BIN(?)").param(session.userId().toString()).update();
 		jdbc.sql("UPDATE users SET status='deleted',display_name='탈퇴한 사용자',primary_email=NULL,deleted_at=UTC_TIMESTAMP(6),version=version+1 WHERE id=UUID_TO_BIN(?)").param(session.userId().toString()).update();
 		jdbc.sql("UPDATE auth_sessions SET state='revoked' WHERE user_id=UUID_TO_BIN(?)").param(session.userId().toString()).update();
