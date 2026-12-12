@@ -34,7 +34,7 @@ public class RenewalService {
 	}
 
 	private record Charge(UUID id, UUID subscription, UUID customerId, String customerKey, byte[] billingKey,
-			byte[] billingIv, String orderId, long amountMinor, String planKey, int attempts, byte[] token) {
+			byte[] billingIv, String orderId, long amountMinor, String planKey, int attempts, byte[] token, Instant periodEnd) {
 	}
 
 	private static final Logger log = LoggerFactory.getLogger(RenewalService.class);
@@ -179,7 +179,7 @@ public class RenewalService {
 		LocalDateTime now = utc(clock.instant());
 		Optional<Charge> found = jdbc.sql("""
 				SELECT BIN_TO_UUID(t.id), BIN_TO_UUID(s.id), BIN_TO_UUID(b.id), b.customer_key, b.billing_key_ciphertext,
-				       b.billing_key_iv, t.order_id, t.amount_minor, s.plan_key, t.attempts
+				       b.billing_key_iv, t.order_id, t.amount_minor, s.plan_key, t.attempts, s.current_period_end
 				FROM billing_transactions t
 				JOIN subscriptions s ON s.id = t.subscription_id
 				JOIN billing_customers b ON b.id = s.customer_id
@@ -190,7 +190,8 @@ public class RenewalService {
 			.param("now", now)
 			.query((rs, n) -> new Charge(UUID.fromString(rs.getString(1)), UUID.fromString(rs.getString(2)),
 					UUID.fromString(rs.getString(3)), rs.getString(4), rs.getBytes(5), rs.getBytes(6), rs.getString(7),
-					rs.getLong(8), rs.getString(9), rs.getInt(10) + 1, CheckoutService.uuidBytes()))
+					rs.getLong(8), rs.getString(9), rs.getInt(10) + 1, CheckoutService.uuidBytes(),
+					rs.getObject(11, LocalDateTime.class).toInstant(ZoneOffset.UTC)))
 			.optional();
 		found.ifPresent(charge -> jdbc.sql("""
 				UPDATE billing_transactions SET lease_token = :token, lease_expires_at = :until, attempts = attempts + 1
@@ -204,6 +205,21 @@ public class RenewalService {
 	}
 
 	private void charge(Charge charge) {
+		if (!charge.periodEnd().isAfter(clock.instant())) {
+			// 승인 전에 서버가 멈춰 기간이 지난 시도는 새로 승인하지 않는다. 앞 시도가 승인됐는지만 찾는다
+			TossClient.Result found = charge.attempts() > 1 ? toss.paymentByOrderId(charge.orderId()) : null;
+			if (found instanceof TossClient.Paid paid && paid.status().equals("DONE")) {
+				transaction.executeWithoutResult(status -> finish(charge, paid));
+			}
+			else if (found instanceof TossClient.Failure failure && failure.status() != 404) {
+				transaction.executeWithoutResult(
+						status -> finish(charge, new TossClient.Failure(failure.status(), failure.code(), true)));
+			}
+			else {
+				transaction.executeWithoutResult(status -> skip(charge));
+			}
+			return;
+		}
 		String billingKey = null;
 		try {
 			billingKey = charge.billingKey() == null ? null
@@ -219,11 +235,29 @@ public class RenewalService {
 		transaction.executeWithoutResult(status -> finish(charge, result));
 	}
 
-	private void finish(Charge charge, TossClient.Result result) {
-		boolean held = jdbc.sql("""
+	// 승인되지 않은 지난 기간의 시도를 닫고 결제일로 돌려 지금이 든 기간을 처음 시도부터 결제하게 한다
+	private void skip(Charge charge) {
+		if (!held(charge)) {
+			return;
+		}
+		jdbc.sql("""
+				UPDATE billing_transactions SET state = 'failed', failure_code = 'BILLING_PERIOD_ENDED', occurred_at = :now,
+				       lease_token = NULL, lease_expires_at = NULL
+				WHERE id = UUID_TO_BIN(:id)
+				""").param("now", utc(clock.instant())).param("id", charge.id().toString()).update();
+		jdbc.sql("UPDATE subscriptions SET next_charge_at = ? WHERE id = UUID_TO_BIN(?)")
+			.params(utc(clock.instant()), charge.subscription().toString()).update();
+		log.warn("기간이 지난 정기 결제 시도를 건너뜁니다 subscription={}", charge.subscription());
+	}
+
+	private boolean held(Charge charge) {
+		return jdbc.sql("""
 				SELECT 1 FROM billing_transactions WHERE id = UUID_TO_BIN(?) AND state = 'pending' AND lease_token = ? FOR UPDATE
 				""").params(charge.id().toString(), charge.token()).query(Integer.class).optional().isPresent();
-		if (!held) {
+	}
+
+	private void finish(Charge charge, TossClient.Result result) {
+		if (!held(charge)) {
 			return;
 		}
 		int retries = jdbc.sql("SELECT retry_count FROM subscriptions WHERE id = UUID_TO_BIN(?) FOR UPDATE")
