@@ -58,7 +58,7 @@ public class BillingWebhookService {
 
 	private static final Duration MAX_RETRY_DELAY = Duration.ofHours(1);
 
-	// 기본 간격이면 마지막 시도까지 1시간 넘게 걸린다. 빌링키 발급 재시도가 끝나는 시간보다 길다
+	// 기본 간격이면 마지막 시도까지 1시간 넘게 걸린다. 빌링키 발급과 승인 재시도가 끝나는 시간보다 길다
 	private static final int MAX_ATTEMPTS = 10;
 
 	// 결제 기록은 이 순서로만 바뀐다
@@ -208,7 +208,15 @@ public class BillingWebhookService {
 		boolean ours = jdbc.sql("SELECT 1 FROM billing_transactions WHERE provider = 'toss' AND payment_key = ? LIMIT 1")
 			.param(event.paymentKey()).query(Integer.class).optional().isPresent();
 		if (!ours) {
-			transaction.executeWithoutResult(status -> finish(event, "ignored", null));
+			// 승인 응답을 저장하기 전에 올 수 있어 한동안 다시 찾는다. 그동안 토스는 부르지 않는다
+			transaction.executeWithoutResult(status -> {
+				if (event.attempts() < MAX_ATTEMPTS) {
+					retry(event, "TRANSACTION_NOT_FOUND");
+				}
+				else {
+					finish(event, "ignored", "TRANSACTION_NOT_FOUND");
+				}
+			});
 			return;
 		}
 		// 웹훅 본문 대신 토스에서 지금 상태를 읽는다. 순서가 바뀌어 와도 마지막 상태로 맞춰진다
