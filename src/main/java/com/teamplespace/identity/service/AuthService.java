@@ -1,14 +1,20 @@
 package com.teamplespace.identity.service;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.ResponseCookie;
@@ -29,6 +35,7 @@ import jakarta.servlet.http.HttpServletResponse;
 public class AuthService {
 
 	public static final String COOKIE = "teamplespace_session";
+	private static final Pattern IPV4 = Pattern.compile("((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])");
 	public record Session(UUID id, UUID userId, String token, Instant expiresAt) { }
 	private final JdbcClient jdbc;
 	private final AuthSettings settings;
@@ -82,7 +89,12 @@ public class AuthService {
 	public Map<String, Object> bootstrap(HttpServletRequest request, HttpServletResponse response) {
 		if (!settings.configured()) throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE, 60);
 		Session session = session(request);
-		if (session == null) session = createSession(null, response);
+		if (session == null) {
+			// 쿠키를 버려도 같은 주소에서는 익명 세션을 계속 받지 못한다
+			String client = clientKey(request, settings.proxySecret());
+			if (client != null) rateLimit("anon-ip:" + client, 120, 3600);
+			session = createSession(null, response);
+		}
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("status", session.userId() == null ? "anonymous" : "authenticated");
 		result.put("csrfToken", secrets.csrf(session.token()));
@@ -119,7 +131,16 @@ public class AuthService {
 			if (jdbc.sql("SELECT COUNT(*) FROM auth_identities WHERE user_id=UUID_TO_BIN(?) AND email_verified=TRUE AND email=?")
 					.params(session.userId().toString(), normalized).query(Integer.class).single() == 0) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 		}
-		rateLimit("email:" + normalized, 5, 3600);
+		String client = clientKey(request, settings.proxySecret());
+		if (client != null) {
+			// 한 주소에서 다른 사람 주소의 몫을 다 쓰지 못하게 주소별로 나눈다
+			rateLimit("ip:" + client, 30, 3600);
+			rateLimit("email-ip:" + normalized + ":" + client, 5, 3600);
+			rateLimit("email:" + normalized, 15, 3600);
+		}
+		else {
+			rateLimit("email:" + normalized, 5, 3600);
+		}
 		rateLimit("browser:" + session.id(), 10, 3600);
 		if (jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=? AND created_at > UTC_TIMESTAMP(6)-INTERVAL 60 SECOND")
 				.param(normalized).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.RATE_LIMITED,60);
@@ -132,6 +153,47 @@ public class AuthService {
 					secrets.hmac(id + ":" + code), Timestamp.from(expires)).update();
 		mail.send(normalized, code);
 		return Map.of("challengeId", id, "expiresAt", expires, "retryAfter", 60);
+	}
+
+	// 인증 요청 제한에 쓰는 접속 주소. 사용자를 구분할 수 없는 주소면 null이다
+	static String clientKey(HttpServletRequest request, String proxySecret) {
+		String remote = request.getRemoteAddr();
+		if (!proxySecret.isEmpty()) {
+			// Vercel이 붙인 비밀이 맞을 때만 방문자 주소 헤더를 믿는다
+			String given = request.getHeader("x-origin-secret");
+			if (given != null && MessageDigest.isEqual(given.getBytes(StandardCharsets.UTF_8), proxySecret.getBytes(StandardCharsets.UTF_8))) {
+				InetAddress visitor = ipLiteral(request.getHeader("x-real-ip"));
+				if (visitor != null) return addressKey(visitor);
+			}
+			// 비밀 없이 들어온 요청은 원격 주소 하나로 묶는다
+			InetAddress address = ipLiteral(remote);
+			return address == null ? String.valueOf(remote) : addressKey(address);
+		}
+		InetAddress address = ipLiteral(remote);
+		if (address == null || address.isLoopbackAddress() || address.isSiteLocalAddress() || address.isLinkLocalAddress()
+				|| address.isAnyLocalAddress() || (address.getAddress().length == 16 && (address.getAddress()[0] & 0xfe) == 0xfc)) {
+			return null;
+		}
+		return addressKey(address);
+	}
+
+	// 주소 형식만 받아 이름 조회를 하지 않는다
+	private static InetAddress ipLiteral(String value) {
+		if (value == null || value.length() > 45 || !(IPV4.matcher(value).matches() || (value.contains(":") && value.matches("[0-9A-Fa-f:.]+")))) {
+			return null;
+		}
+		try {
+			return InetAddress.getByName(value);
+		}
+		catch (UnknownHostException | IllegalArgumentException ex) {
+			return null;
+		}
+	}
+
+	// IPv6는 한 회선이 받는 64비트 단위로 묶는다
+	private static String addressKey(InetAddress address) {
+		byte[] bytes = address.getAddress();
+		return bytes.length == 4 ? address.getHostAddress() : HexFormat.of().formatHex(bytes, 0, 8) + "/64";
 	}
 
 	public void rateLimit(String bucket, int max, int seconds) {
