@@ -168,6 +168,18 @@ class AuthIntegrationTests {
 		browser.login();
 	}
 
+	// 메일을 보내는 사이 제한 구간이 새로 시작됐으면 새 구간의 횟수는 건드리지 않는다
+	@Test void failedMailKeepsCountsOfANewWindow() throws Exception {
+		var browser=new Browser();
+		byte[] bucket=secrets.hash("email:"+browser.email);
+		doAnswer(invocation->{
+			jdbc.sql("UPDATE auth_rate_limits SET window_started_at=UTC_TIMESTAMP(6)+INTERVAL 1 SECOND,requests=3 WHERE bucket_hash=?").param(bucket).update();
+			throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE,60);
+		}).when(mail).send(eq(browser.email),anyString());
+		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),503,"PROVIDER_UNAVAILABLE");
+		assertThat(jdbc.sql("SELECT requests FROM auth_rate_limits WHERE bucket_hash=?").param(bucket).query(Integer.class).single()).isEqualTo(3);
+	}
+
 	// 용도를 빼면 입력 오류다
 	@Test void challengeWithoutPurposeIsAValidationError() throws Exception {
 		var browser=new Browser();
