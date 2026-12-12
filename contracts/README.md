@@ -223,7 +223,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 슬라이드 추가 | `POST /v1/presentations/{presentationId}/slides` | `SlideCreateRequest`, `MutationResponse` | 구현 | 4단계 |
 | 슬라이드 삭제 | `DELETE /v1/slides/{slideId}` | `SlideDeleteRequest`, `MutationResponse` | 구현. 마지막 슬라이드는 지울 수 없다 | 4단계 |
 | 슬라이드 순서 변경 | `PUT /v1/presentations/{presentationId}/slide-order` | `SlideOrderRequest`, `MutationResponse` | 구현 | 4단계 |
-| AI 수정 제안 | `POST /v1/slides/{slideId}/ai-revision-jobs` | `SlideRevisionRequest`, `Job`, `SlideRevisionResult` | 구현. 슬라이드의 텍스트 요소 글만 고친 제안을 작업 결과에 담는다. 적용 전에는 문서를 바꾸지 않는다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.aiRevision`이 false다 | 4단계 |
+| AI 수정 제안 | `POST /v1/slides/{slideId}/ai-revision-jobs` | `SlideRevisionRequest`, `Job`, `SlideRevisionResult` | 구현. 슬라이드의 텍스트 요소 글만 고친 제안을 작업 결과에 담는다. 적용 전에는 문서를 바꾸지 않는다. 같은 슬라이드에 진행 중인 수정이 있으면 `REQUEST_IN_PROGRESS`다. 새 작업은 사용자마다 한 시간에 20번까지이고 넘으면 `RATE_LIMITED`와 `Retry-After`다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.aiRevision`이 false다 | 4단계 |
 | AI 수정 적용 | `POST /v1/ai-proposals/{proposalId}/apply` | `SlideRevisionApplied` | 구현. 제안 식별자는 작업 식별자다. 요청자만 적용한다. 모든 대상이 기준 버전 그대로일 때만 요소 수정 경로로 한 번에 반영하고, 하나라도 바뀌었으면 아무것도 바꾸지 않고 `VERSION_CONFLICT`다 | 4단계 |
 | 이벤트 구독 | `GET /v1/projects/{projectId}/events` | `Event`, `SnapshotRequired` | 구현. `Last-Event-ID`가 없으면 연결한 뒤의 이벤트만 보낸다. 참여 권한을 잃으면 연결을 끝낸다 | 4단계 |
 | 커서 위치 | `POST /v1/projects/{projectId}/presence` | `PresenceUpdateRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 10초 동안 새 위치가 없거나 `slideId`가 null이면 목록에서 빠진다. 같은 사람의 여러 탭은 마지막 위치 하나다 | 4단계 |
