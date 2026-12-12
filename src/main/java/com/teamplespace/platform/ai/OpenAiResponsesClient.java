@@ -99,6 +99,8 @@ public class OpenAiResponsesClient {
 		post.setHeader("Authorization", "Bearer " + apiKey);
 		post.setHeader("Accept", "application/json");
 		post.setEntity(new StringEntity(json.writeValueAsString(request), ContentType.APPLICATION_JSON));
+		// 실패한 호출도 호출 수에 넣는다
+		ProviderUsage.record(1, 0, 0, 0);
 		try {
 			return http.execute(post, response -> {
 				int status = response.getCode();
@@ -115,7 +117,9 @@ public class OpenAiResponsesClient {
 					log.warn("AI 제공자 응답이 너무 큼");
 					throw new Failure(true, false);
 				}
-				return json.readTree(body);
+				JsonNode parsed = json.readTree(body);
+				recordUsage(parsed);
+				return parsed;
 			});
 		}
 		catch (JacksonException ex) {
@@ -126,6 +130,18 @@ public class OpenAiResponsesClient {
 			log.warn("AI 제공자 연결 실패 {}", ex.getClass().getSimpleName());
 			throw new Failure(false, true);
 		}
+	}
+
+	// 토큰 수와 웹 검색 횟수만 읽는다. 사용량이 없는 응답은 0이다
+	private static void recordUsage(JsonNode response) {
+		long searches = 0;
+		for (JsonNode item : response.path("output")) {
+			if ("web_search_call".equals(item.path("type").asString(""))) {
+				searches++;
+			}
+		}
+		JsonNode usage = response.path("usage");
+		ProviderUsage.record(0, usage.path("input_tokens").asLong(0), usage.path("output_tokens").asLong(0), searches);
 	}
 
 	// 오류 본문에서 종류와 코드만 남긴다. 메시지에는 키 일부나 요청 내용이 섞일 수 있어 남기지 않는다
