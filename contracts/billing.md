@@ -27,7 +27,7 @@
 - 작업은 대기, 실행 중, 성공만 세고 실패와 취소는 세지 않는다. 목차 생성과 슬라이드 AI 수정은 세지 않는다
 - 구독이 없으면 `planKey`와 `status`가 `free`이고 기간은 한국 시간 달력 월이다. `currentPeriod.start`는 이번 달 1일 0시, `end`는 다음 달 1일 0시이고 UTC로 적는다. 남은 횟수는 이월하지 않는다
 - 구독 중이면 `planKey`가 구독한 요금제, `status`가 `active`이고 한도도 그 요금제 값이다. `currentPeriod`는 구독 기간이고 사용량도 그 기간으로 센다. 구독 기간은 승인을 확인한 시각부터 한국 시간으로 한 달이고 다음 달에 같은 날이 없으면 그 달 말일에 끝난다
-- `nextChargeAt`은 다음 정기 결제 시각이고 free면 null이다. `paymentMethod`는 `{ cardCompany, last4 }`이고 free면 null이다. `last4`는 카드사가 가린 자리를 `*`로 담을 수 있다
+- `nextChargeAt`은 다음 정기 결제 시각이고 free면 null이다. `paymentMethod`는 `{ cardCompany, last4 }`이고 free면 null이다. 카드사 앱 등에서 자동결제를 해지해 토스가 빌링키를 지우면 구독 중이어도 null이다 `last4`는 카드사가 가린 자리를 `*`로 담을 수 있다
 - 한도는 작업 등록, 프로젝트 생성, 업로드 준비에서 확인한다. 넘는 요청은 `USAGE_LIMIT_EXCEEDED`(403)로 거절하고 작업, 프로젝트, 업로드를 만들지 않는다
 - 오류의 error에 `metric`, `limit`, `used`, `resetsAt`, `planKey`를 담는다. `used`는 이번 요청 전까지의 양이고 `planKey`는 지금 요금제다. 프로젝트 수와 용량의 `resetsAt`은 null이다. 예제는 [error-usage-limit-exceeded.json](examples/error-usage-limit-exceeded.json)이다
 - 업로드 준비는 올릴 파일 크기를 더해 용량 한도를 넘는지 본다. 이전받거나 요금제가 바뀌어 한도를 넘은 프로젝트는 잠그지 않고 새로 만들 때만 막는다
@@ -51,3 +51,14 @@
 - 다른 사용자의 결제는 `NOT_FOUND`다
 - `failed`의 `failure.code`는 `BILLING_CARD_DECLINED`(카드사 거절), `BILLING_CARD_REGISTRATION_FAILED`(카드 등록 인증 만료나 불일치), `BILLING_PROVIDER_UNAVAILABLE`(결제 대행사 설정이나 응답 문제), `BILLING_PAYMENT_FAILED`(카드 거절이 아닌 승인 실패)다. 실패하면 구독은 켜지지 않는다. 실패한 결제는 열린 결제가 아니라서 바로 다시 시작할 수 있다
 - 빌링키와 인증 키는 응답에 담지 않는다. 카드 번호는 저장하지 않고 카드사와 끝 네 자리만 둔다
+
+## 토스 웹훅
+
+`POST /v1/billing/webhooks/toss`는 토스페이먼츠가 서버로 보내는 웹훅이고 화면은 부르지 않는다. 로그인, Origin, CSRF 대신 토스 서명으로만 확인한다.
+
+- `tosspayments-webhook-signature`의 `v1:` 서명 중 하나가 `{본문}:{tosspayments-webhook-transmission-time}`을 보안 키로 HMAC SHA-256 한 값과 같아야 한다. 서명이 없거나 틀리거나 발송 시각이 5분 넘게 차이 나면 `UNAUTHENTICATED`(401)다
+- 본문은 64KB까지 받고 넘으면 `PAYLOAD_TOO_LARGE`(413), JSON이 아니면 `BAD_REQUEST`(400)다. 구독이 꺼져 있거나 보안 키가 없으면 `SERVICE_UNAVAILABLE`(503)이다
+- 받으면 `{}`를 200으로 바로 돌려주고 반영은 서버가 따로 한다. 같은 웹훅은 `eventId`나 본문으로 가려 한 번만 반영한다
+- `BILLING_DELETED`는 그 빌링키를 지워 내 구독 조회의 `paymentMethod`가 null이 된다
+- `PAYMENT_STATUS_CHANGED`는 웹훅 본문을 믿지 않고 토스에서 결제를 다시 조회해 결제 기록에 반영한다. 결제 기록은 완료, 부분 취소, 취소 순으로만 바뀐다. 결제 성공은 웹훅이 아니라 승인 응답과 주문 조회로만 정한다
+- 다른 이벤트와 우리 결제가 아닌 웹훅은 200으로 받고 넘긴다
