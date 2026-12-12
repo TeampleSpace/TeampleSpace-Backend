@@ -8,6 +8,7 @@ import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 // 요소 종류별 내용과 스타일 검사. contracts/schemas/document.schema.json과 같은 규칙이다
 final class ElementRules {
@@ -67,9 +68,11 @@ final class ElementRules {
 			}
 			default -> {
 				if (content != null) {
-					fields(content, Set.of("fileObjectId", "alt"), Set.of("crop"));
-					// ponytail: 이미지 파일은 바꿀 수 없다. 파일을 확정해 연결하는 경로가 생기면 교체를 연다
-					require(content.get("fileObjectId").equals(currentContent.get("fileObjectId")));
+					// url과 materialId는 서버가 정한다. 받은 응답을 그대로 보내도 되고 값은 저장한 것을 쓴다
+					fields(content, Set.of("fileObjectId", "alt"), Set.of("crop", "url", "materialId"));
+					// ponytail: 놓은 이미지의 파일은 바꿀 수 없다. 교체가 필요하면 지우고 새로 놓는다
+					require(currentContent == null ? content.get("fileObjectId").isString()
+							: content.get("fileObjectId").equals(currentContent.get("fileObjectId")));
 					require(content.get("alt").isString());
 					if (content.has("crop")) {
 						JsonNode crop = content.get("crop");
@@ -82,6 +85,14 @@ final class ElementRules {
 				require(style == null || style.isEmpty());
 			}
 		}
+	}
+
+	// 저장할 이미지 내용. 서버가 정한 url과 근거 자료를 붙인다
+	static ObjectNode image(JsonNode content, String url, JsonNode materialId) {
+		ObjectNode stored = ((ObjectNode) content).deepCopy();
+		stored.put("url", url);
+		stored.set("materialId", materialId);
+		return stored;
 	}
 
 	// 필수 항목이 모두 있고 그 밖의 항목은 허용한 것뿐이어야 한다

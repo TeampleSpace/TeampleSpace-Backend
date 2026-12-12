@@ -209,14 +209,16 @@ public class DocumentCommands {
 		ElementPatchRequest.requireObject(element, Set.of("id", "type", "geometry", "content", "style"));
 		UUID elementId = ElementPatchRequest.uuid(element.get("id"));
 		String type = ElementPatchRequest.string(element.get("type"));
-		// 이미지는 파일을 확정해 연결하는 경로가 생길 때 연다
-		ElementPatchRequest.require(type.equals("text") || type.equals("shape"));
+		ElementPatchRequest.require(Set.of("text", "shape", "image").contains(type));
 		Geometry geometry = ElementPatchRequest.geometry(element.get("geometry"));
-		JsonNode content = element.get("content");
+		JsonNode requested = element.get("content");
 		JsonNode style = element.get("style");
-		ElementPatchRequest.require(geometry != null && content != null && style != null);
-		ElementRules.check(type, content, style, null);
+		ElementPatchRequest.require(geometry != null && requested != null && style != null);
+		ElementRules.check(type, requested, style, null);
 		UUID projectId = projectOf("slides", slideId);
+		JsonNode content = type.equals("image") ? ElementRules.image(requested,
+				"/v1/projects/" + projectId + "/images/" + ElementPatchRequest.uuid(requested.get("fileObjectId")),
+				json.nullNode()) : requested;
 
 		return run(actor, projectId, "POST", "/v1/slides/" + slideId + "/elements", idempotencyKey, body, elementId,
 				() -> {
@@ -227,6 +229,13 @@ public class DocumentCommands {
 						return reject(document, slide.version(), null);
 					}
 					ElementPatchRequest.require(count("slide_elements", elementId) == 0);
+					// 슬라이드 이미지는 이 프로젝트의 PNG, JPEG, WebP 파일만 놓는다
+					ElementPatchRequest.require(!type.equals("image") || jdbc.sql("""
+							SELECT COUNT(*) FROM file_objects
+							WHERE id = UUID_TO_BIN(?) AND project_id = UUID_TO_BIN(?) AND state = 'ready'
+							  AND mime_type IN ('image/png', 'image/jpeg', 'image/webp')
+							""").params(content.get("fileObjectId").asString(), projectId.toString())
+						.query(Integer.class).single() > 0);
 					jdbc.sql("""
 							INSERT INTO slide_elements (id, project_id, slide_id, type, x, y, width, height, rotation,
 							                            z_order, content, style)

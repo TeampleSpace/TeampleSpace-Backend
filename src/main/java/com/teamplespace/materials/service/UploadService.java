@@ -235,14 +235,14 @@ public class UploadService {
 		return "/v1/projects/" + projectId + "/images/" + fileId;
 	}
 
-	// 프로젝트 이미지는 그 프로젝트의 활성 팀원만 받는다
+	// 프로젝트 이미지는 그 프로젝트의 활성 팀원만 받는다. 슬라이드에 놓은 이미지 자료의 원본도 같은 주소로 받는다
 	@Transactional(readOnly = true)
 	public StoredFile image(UUID actor, UUID projectId, UUID fileId) {
 		access.requireMember(projectId, actor);
 		return jdbc.sql("""
 				SELECT bucket_key, mime_type FROM file_objects
-				WHERE id = UUID_TO_BIN(?) AND project_id = UUID_TO_BIN(?) AND purpose IN ('image', 'research_image')
-				  AND state = 'ready'
+				WHERE id = UUID_TO_BIN(?) AND project_id = UUID_TO_BIN(?) AND state = 'ready'
+				  AND mime_type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
 				""").params(fileId.toString(), projectId.toString())
 			.query((rs, n) -> new StoredFile(storage.path(rs.getString("bucket_key")), rs.getString("mime_type"), null))
 			.optional()
