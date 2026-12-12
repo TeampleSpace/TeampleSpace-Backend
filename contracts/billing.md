@@ -63,10 +63,10 @@
 
 - 살아 있는 구독이 없으면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다. 요금제 변경은 `past_due`일 때도 이 오류다
 - 해지 `POST /v1/me/subscription/cancel`은 본문 없이 보낸다. 기간이 끝날 때까지 지금 요금제 한도를 쓰고 다음 결제를 하지 않는다. `cancelAtPeriodEnd`가 true, `nextChargeAt`이 null이 되고 기간이 끝나면 `free`와 `lastEnded.reason` `canceled`다. 재시도 중인 구독은 결제되지 않은 기간이라 바로 끝나 응답이 `free`다
-- 되돌리기 `POST /v1/me/subscription/resume`은 본문 없이 보낸다. 기간이 끝나기 전이면 해지 예약을 지우고 다음 결제가 다시 잡힌다. 이미 끝난 구독은 되돌릴 수 없어 새로 구독한다
+- 되돌리기 `POST /v1/me/subscription/resume`은 본문 없이 보낸다. 기간이 끝나기 전이면 해지 예약을 지우고 다음 결제가 다시 잡힌다. 기간이 끝난 해지 예약은 `BILLING_SUBSCRIPTION_NOT_ACTIVE`이고 새로 구독한다
 - 상위 변경 견적 `GET /v1/billing/upgrade-quote?planKey=`는 오늘 낼 금액을 서버가 계산해 준다. 월 요금 차액 `amountDiffMinor`에 남은 일수 `remainingDays`를 곱하고 기간 일수 `periodDays`로 나눠 원 단위로 내린 값이 `amountDueMinor`다. 남은 일수는 하루가 안 되어도 하루로 센다. `usageAfter`는 바꾼 뒤 한도로 본 이번 기간 사용량이다
 - 상위 변경 결제는 `POST /v1/billing/checkouts` 본문 `{ kind: "upgrade", planKey, planVersion, expectedAmountMinor }`다. `expectedAmountMinor`에 견적의 `amountDueMinor`를 그대로 보낸다. 서버가 다시 계산한 금액과 다르거나 `planVersion`이 지금 값과 다르면 `VERSION_CONFLICT`라 견적을 다시 받는다
-- 카드 등록 없이 저장한 카드로 결제해 202 [CheckoutStatus](examples/checkout-upgrade.json)가 바로 오고 상태는 `processing`이다. 구독 시작처럼 상태 조회를 2초 간격으로 불러 `succeeded`이면 응답의 `subscription`이 새 요금제다. 결제가 확인된 뒤에만 요금제가 오르고 `failed`면 그대로다. 기간과 결제일은 그대로이고 다음 결제부터 새 요금제 금액이다
+- 카드 등록 없이 저장한 카드로 결제해 202 [CheckoutStatus](examples/checkout-upgrade.json)가 바로 오고 상태는 `processing`이다. 구독 시작처럼 상태 조회를 2초 간격으로 불러 `succeeded`이면 응답의 `subscription`이 새 요금제다. 결제가 확인된 뒤에만 요금제가 오르고 `failed`면 그대로다. 기간과 결제일은 그대로이고 다음 결제부터 새 요금제 금액이다. 차액 결제를 처리하는 사이 결제일이 되면 정기 결제는 그 결과를 기다려 바뀐 요금제 금액으로 결제한다
 - 지금보다 낮거나 같은 요금제는 `VALIDATION_FAILED`(`planKey`, `NOT_UPGRADE`)다. 토스에서 카드의 빌링키가 지워져 저장한 카드가 없으면 `BILLING_PAYMENT_METHOD_REQUIRED`(409)다. 처리 중인 결제가 있거나 정기 결제를 처리하는 중이면 `BILLING_CHECKOUT_IN_PROGRESS`(409)이고 끝난 뒤 다시 한다. 여러 번 눌러도 차액 결제는 한 번이다
 - 하위 변경 `POST /v1/me/subscription/downgrade` 본문 `{ planKey, planVersion }`은 다음 결제일부터 적용되게 예약한다. 그때까지 지금 요금제 한도를 쓰고 다음 결제는 예약한 요금제 금액이다. `pendingPlan`에 `{ planKey, effectiveAt }`이 담기고 `effectiveAt`은 지금 기간의 끝이다
 - 지금보다 낮은 유료 요금제만 예약할 수 있고 그 밖에는 `VALIDATION_FAILED`(`planKey`, `NOT_DOWNGRADE`)다. 무료로 바꾸려면 해지한다. `planVersion`이 다르면 `VERSION_CONFLICT`다. 다시 예약하면 앞의 예약을 바꾼다

@@ -9,7 +9,7 @@
 
 기준 커밋은 `ed2709d`다.
 
-- 해지 예약 `POST /v1/me/subscription/cancel`과 되돌리기 `POST /v1/me/subscription/resume`을 더했다. 기간이 끝날 때까지 지금 요금제 한도를 쓰고 다음 결제를 하지 않는다. 재시도 중인 구독은 바로 끝난다. 설명은 `billing.md`의 해지와 요금제 변경에 있다
+- 해지 예약 `POST /v1/me/subscription/cancel`과 되돌리기 `POST /v1/me/subscription/resume`을 더했다. 기간이 끝날 때까지 지금 요금제 한도를 쓰고 다음 결제를 하지 않는다. 재시도 중인 구독은 바로 끝나고 기간이 끝난 해지 예약은 되돌릴 수 없다. 설명은 `billing.md`의 해지와 요금제 변경에 있다
 - 상위 변경 견적 `GET /v1/billing/upgrade-quote?planKey=`와 상위 변경 결제 `POST /v1/billing/checkouts` 본문 `{ kind: "upgrade", planKey, planVersion, expectedAmountMinor }`를 더했다. 저장한 카드로 남은 기간의 차액을 결제하고 202 CheckoutStatus를 돌려준다. 결제가 확인된 뒤에만 요금제가 오르고 결제일은 그대로다. 금액이 견적과 다르면 `VERSION_CONFLICT`다
 - 하위 변경 예약 `POST /v1/me/subscription/downgrade` 본문 `{ planKey, planVersion }`과 지우기 `DELETE /v1/me/subscription/downgrade`를 더했다. 다음 결제일부터 적용된다
 - 해지, 되돌리기, 하위 예약과 지우기는 `Idempotency-Key`가 필요하고 응답은 `{ subscription }`이다. 스키마 `SubscriptionReply`, `UpgradeQuote`를 더했다
