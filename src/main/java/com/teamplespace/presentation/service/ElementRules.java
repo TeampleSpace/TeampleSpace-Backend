@@ -15,6 +15,13 @@ final class ElementRules {
 
 	private static final Pattern COLOR = Pattern.compile("^#[0-9A-Fa-f]{6}$");
 
+	// 입력 상한. 글 길이는 글자 수로 센다
+	static final int TEXT_MAX = 2000;
+	static final int FONT_FAMILY_MAX = 100;
+	static final int FONT_SIZE_MAX = 400;
+	static final int ALT_MAX = 255;
+	static final int ELEMENTS_PER_SLIDE = 200;
+
 	private static final Set<String> TEXT_STYLE = Set.of("fontFamily", "fontSize", "fontWeight", "color", "align",
 			"lineHeight");
 
@@ -31,12 +38,14 @@ final class ElementRules {
 			case "text" -> {
 				if (content != null) {
 					fields(content, Set.of("text"), Set.of());
-					require(content.get("text").isString());
+					require(content.get("text").isString() && length(content.get("text")) <= TEXT_MAX);
 				}
 				if (style != null) {
 					fields(style, TEXT_STYLE, Set.of());
-					require(style.get("fontFamily").isString() && !style.get("fontFamily").asString().isEmpty());
-					require(positive(style.get("fontSize")) && positive(style.get("lineHeight")));
+					require(style.get("fontFamily").isString() && !style.get("fontFamily").asString().isEmpty()
+							&& length(style.get("fontFamily")) <= FONT_FAMILY_MAX);
+					require(positive(style.get("fontSize")) && positive(style.get("lineHeight"))
+							&& style.get("fontSize").decimalValue().compareTo(BigDecimal.valueOf(FONT_SIZE_MAX)) <= 0);
 					JsonNode weight = style.get("fontWeight");
 					require(weight.isIntegralNumber() && weight.asInt() >= 100 && weight.asInt() <= 900
 							&& weight.asInt() % 100 == 0);
@@ -73,7 +82,7 @@ final class ElementRules {
 					// ponytail: 놓은 이미지의 파일은 바꿀 수 없다. 교체가 필요하면 지우고 새로 놓는다
 					require(currentContent == null ? content.get("fileObjectId").isString()
 							: content.get("fileObjectId").equals(currentContent.get("fileObjectId")));
-					require(content.get("alt").isString());
+					require(content.get("alt").isString() && length(content.get("alt")) <= ALT_MAX);
 					if (content.has("crop")) {
 						JsonNode crop = content.get("crop");
 						fields(crop, CROP, Set.of());
@@ -100,6 +109,11 @@ final class ElementRules {
 		require(node.isObject());
 		required.forEach(name -> require(node.has(name)));
 		node.properties().forEach(entry -> require(required.contains(entry.getKey()) || optional.contains(entry.getKey())));
+	}
+
+	private static int length(JsonNode node) {
+		String value = node.asString();
+		return value.codePointCount(0, value.length());
 	}
 
 	private static boolean color(JsonNode node) {

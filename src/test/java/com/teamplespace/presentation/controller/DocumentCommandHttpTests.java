@@ -164,7 +164,11 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 
 		// 같은 식별자, 종류에 맞지 않는 내용은 받지 않는다
 		owner.request("POST", path, create, 422, UUID.randomUUID().toString());
-		for (String wrong : List.of("{\"content\":{}}", "{\"type\":\"image\"}", "{\"style\":{\"fill\":\"#FFFFFF\"}}")) {
+		String style = "{\"style\":{\"fontFamily\":\"%s\",\"fontSize\":%s,\"fontWeight\":400,\"color\":\"#1F2933\","
+				+ "\"align\":\"left\",\"lineHeight\":1.4}}";
+		for (String wrong : List.of("{\"content\":{}}", "{\"type\":\"image\"}", "{\"style\":{\"fill\":\"#FFFFFF\"}}",
+				"{\"content\":{\"text\":\"" + "가".repeat(2001) + "\"}}", style.formatted("P".repeat(101), 24),
+				style.formatted("Pretendard", 401))) {
 			ObjectNode invalid = create.deepCopy();
 			invalid.put("clientMutationId", UUID.randomUUID().toString());
 			ObjectNode element = (ObjectNode) invalid.get("element");
@@ -204,6 +208,42 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		owner.request("PATCH", path + "/" + elementId, patch, 409, UUID.randomUUID().toString());
 		delete.put("baseVersion", 2);
 		owner.request("DELETE", path + "/" + elementId, delete, 409, UUID.randomUUID().toString());
+	}
+
+	// 슬라이드 하나에 요소는 200개까지 둔다. 넘는 추가는 어느 항목인지 알리고 거절한다
+	@Test
+	void slidesHoldAtMostTwoHundredElements() throws Exception {
+		Browser owner = signup("요소 상한");
+		String project = createProject(owner, "요소 상한");
+		JsonNode slide = presentation(owner, project).get("slides").get(1);
+		String path = "/slides/" + slide.get("id").asString() + "/elements";
+		String source = slide.get("elementIds").get(0).asString();
+		for (int i = slide.get("elementIds").size(); i < 199; i++) {
+			jdbc.sql("""
+					INSERT INTO slide_elements (id, project_id, slide_id, type, x, y, width, height, z_order, content, style)
+					SELECT UUID_TO_BIN(UUID()), project_id, slide_id, type, x, y, width, height, z_order, content, style
+					FROM slide_elements WHERE id = UUID_TO_BIN(?)
+					""").param(source).update();
+		}
+		owner.request("POST", path, textElement(), 200, UUID.randomUUID().toString());
+		JsonNode rejected = owner.request("POST", path, textElement(), 422, UUID.randomUUID().toString());
+		JsonNode field = rejected.get("error").get("fieldErrors").get(0);
+		assertThat(field.get("field").asString()).isEqualTo("element");
+		assertThat(field.get("code").asString()).isEqualTo("LIMIT_EXCEEDED");
+		assertThat(presentation(owner, project).get("slides").get(1).get("elementIds")).hasSize(200);
+	}
+
+	private ObjectNode textElement() {
+		ObjectNode create = json.createObjectNode();
+		create.put("generation", 1);
+		create.put("clientMutationId", UUID.randomUUID().toString());
+		create.set("element", json.readTree("""
+				{"id":"%s","type":"text","geometry":{"x":80,"y":420,"width":600,"height":80,"rotation":0,"z":9},
+				 "content":{"text":"새 글상자"},
+				 "style":{"fontFamily":"Pretendard","fontSize":24,"fontWeight":400,"color":"#1F2933","align":"left",
+				          "lineHeight":1.4}}
+				""".formatted(UUID.randomUUID())));
+		return create;
 	}
 
 	@Test
