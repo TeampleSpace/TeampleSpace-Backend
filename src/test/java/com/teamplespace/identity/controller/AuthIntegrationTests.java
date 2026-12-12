@@ -116,7 +116,9 @@ class AuthIntegrationTests {
 		var accepted=browser.send(patch("/v1/me"),Map.of("name","정혁","version",1,"consentVersions",Map.of("terms","test-v1","privacy","test-v1")));
 		assertThat(accepted.getStatus()).isEqualTo(200);assertThat(body(accepted).get("onboardingStatus").asString()).isEqualTo("completed");
 		assertThat(body(accepted).get("id").asString()).isEqualTo(user.get("id").asString());
-		assertCode(browser.send(patch("/v1/me"),Map.of("name","다른 이름","version",1)),409,"VERSION_CONFLICT");
+		var stale=browser.send(patch("/v1/me"),Map.of("name","다른 이름","version",1));
+		assertCode(stale,409,"VERSION_CONFLICT");
+		assertThat(body(stale).at("/error/currentVersions/userVersion").asLong()).isEqualTo(body(accepted).get("version").asLong());
 	}
 
 	@Test void csrfAndOriginAreCheckedBeforeSendingEmail() throws Exception {
