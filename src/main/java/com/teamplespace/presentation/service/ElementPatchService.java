@@ -25,7 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
 @Service
 public class ElementPatchService {
 
-	public record Result(int status, JsonNode body, boolean replayed) {
+	public record Result(int status, JsonNode body) {
 	}
 
 	private record Current(String type, long elementVersion, boolean elementDeleted, Geometry geometry,
@@ -86,7 +86,7 @@ public class ElementPatchService {
 		// 2. 버전 검사보다 먼저 같은 멱등키의 기존 결과를 찾는다
 		Optional<IdempotencyStore.Stored> stored = idempotency.findOrClaim(key, requestHash);
 		if (stored.isPresent()) {
-			return new Result(stored.get().status(), json.readTree(stored.get().body()), true);
+			return new Result(stored.get().status(), json.readTree(stored.get().body()));
 		}
 
 		// 3. 프로젝트, 문서, 대상 순서로 잠그고 권한을 다시 확인한다
@@ -185,7 +185,7 @@ public class ElementPatchService {
 		response.put("clientMutationId", request.clientMutationId());
 		response.put("eventId", Long.toString(eventSeq));
 		idempotency.complete(key, true, 200, json.writeValueAsString(response), elementId);
-		return new Result(200, response, false);
+		return new Result(200, response);
 	}
 
 	private Current lockCurrent(UUID elementId) {
@@ -255,7 +255,7 @@ public class ElementPatchService {
 		ObjectNode body = json.createObjectNode();
 		body.set("error", error);
 		idempotency.complete(key, false, code.httpStatus(), json.writeValueAsString(body), elementId);
-		return new Result(code.httpStatus(), body, false);
+		return new Result(code.httpStatus(), body);
 	}
 
 }
