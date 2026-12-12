@@ -28,6 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.collaboration.service.ProjectEvents;
+import com.teamplespace.platform.ai.ProviderUsage;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.json.CanonicalJson;
@@ -218,6 +219,7 @@ public class JobQueue {
 
 	// 선점한 작업 하나를 끝까지 처리한다. 어떤 실패도 실행 스레드로 던지지 않고 로그에 남긴다
 	public void run(Claim claim) {
+		ProviderUsage.start();
 		try {
 			try {
 				Object output = handlers().get(claim.job().type()).execute(claim.job());
@@ -234,6 +236,33 @@ public class JobQueue {
 		catch (Throwable ex) {
 			// 결과를 기록하지 못했다. 임대가 끝나면 회수가 다시 대기로 돌리거나 끝낸다
 			log.error("작업 결과 기록 실패 jobId={} attempt={}", claim.job().id(), claim.attempt(), ex);
+		}
+		finally {
+			saveUsage(claim, ProviderUsage.finish());
+		}
+	}
+
+	// 결과와 상관없이 실제로 쓴 만큼 더한다. 기록하지 못해도 작업 처리는 바꾸지 않고 바뀐 시각도 그대로 둔다
+	private void saveUsage(Claim claim, ProviderUsage.Totals usage) {
+		if (usage.calls() == 0) {
+			return;
+		}
+		try {
+			jdbc.sql("""
+					UPDATE jobs SET ai_calls = ai_calls + :calls, ai_input_tokens = ai_input_tokens + :input,
+					       ai_output_tokens = ai_output_tokens + :output, ai_web_searches = ai_web_searches + :searches,
+					       updated_at = updated_at
+					WHERE id = UUID_TO_BIN(:id)
+					""")
+				.param("calls", usage.calls())
+				.param("input", usage.inputTokens())
+				.param("output", usage.outputTokens())
+				.param("searches", usage.webSearches())
+				.param("id", claim.job().id().toString())
+				.update();
+		}
+		catch (RuntimeException ex) {
+			log.warn("AI 사용량 기록 실패 jobId={} attempt={}", claim.job().id(), claim.attempt(), ex);
 		}
 	}
 
