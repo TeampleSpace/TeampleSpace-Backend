@@ -265,10 +265,10 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 
 	@Test
 	void placesTheEvidenceImageOnItsSlideAndStillGeneratesWhenPlacementFails() throws Exception {
-		// 빈 자리가 있는 배치, 원본을 읽지 못한 경우, 빈 자리가 없는 카드 배치
-		for (String scenario : List.of("placed", "broken", "crowded")) {
+		// 문장 배치와 원래 빈 자리가 없던 카드 배치, 원본을 읽지 못한 경우
+		for (String scenario : List.of("placed", "broken", "cards")) {
 			boolean broken = scenario.equals("broken");
-			firstLayout.set(scenario.equals("crowded") ? "cards" : "statement");
+			firstLayout.set(scenario.equals("cards") ? "cards" : "statement");
 			Browser owner = signup(scenario + " 소유자");
 			String project = createProject(owner, scenario + " 근거 이미지");
 			String material = picture(owner, project);
@@ -290,7 +290,7 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 			JsonNode slides = presentation.get("slides");
 			List<JsonNode> images = slides.valueStream().flatMap(slide -> slide.get("elements").valueStream())
 				.filter(element -> element.get("type").asString().equals("image")).toList();
-			if (!scenario.equals("placed")) {
+			if (broken) {
 				assertThat(images).isEmpty();
 				continue;
 			}
@@ -305,6 +305,9 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 			assertThat(content.get("url").asString()).isEqualTo(url);
 			JsonNode geometry = images.get(0).get("geometry");
 			assertThat(geometry.get("width").asInt() * 3).isEqualTo(geometry.get("height").asInt() * 4);
+			// 글 영역을 줄여 비운 오른쪽 칸 가운데에 놓인다
+			assertThat(List.of(geometry.get("x").asInt(), geometry.get("y").asInt(), geometry.get("width").asInt(),
+					geometry.get("height").asInt())).containsExactly(896, 240, 320, 240);
 			assertThat(geometry.get("x").asInt() + geometry.get("width").asInt()).isLessThanOrEqualTo(1280);
 			assertThat(geometry.get("y").asInt() + geometry.get("height").asInt()).isLessThanOrEqualTo(720);
 			// 캔버스를 덮는 배경 말고는 같은 슬라이드의 어떤 요소와도 겹치지 않는다
