@@ -319,6 +319,8 @@ public final class TossFake {
 			.put("approvedAt", OffsetDateTime.now().toString());
 		payment.putObject("card").put("issuerCode", "61").put("number", "43301234****123*").put("amount",
 				body.path("amount").asLong());
+		payment.putObject("receipt").put("url", "https://dashboard.tosspayments.com/receipt/redirection?transactionId="
+				+ payment.path("paymentKey").asString());
 		payments.put(orderId, payment.toString());
 		return new Stored(200, payment.toString());
 	}
