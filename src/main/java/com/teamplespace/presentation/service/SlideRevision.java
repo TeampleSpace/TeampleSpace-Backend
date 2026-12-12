@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.teamplespace.composition.service.OutlineInput;
+import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.idempotency.IdempotencyStore;
@@ -51,6 +52,7 @@ public class SlideRevision implements JobHandler {
 	private static final String PROMPT_VERSION = "slide-revision-v1";
 	private static final int PROMPT_MAX = 500;
 	private static final int TEXT_MAX = 2_000;
+	public static final int HOURLY_LIMIT = 20;
 
 	private final JdbcClient jdbc;
 	private final ObjectMapper json;
@@ -58,11 +60,12 @@ public class SlideRevision implements JobHandler {
 	private final ProjectAccess access;
 	private final JobQueue jobs;
 	private final IdempotencyStore idempotency;
+	private final AuthService auth;
 	private final ElementPatchService patches;
 	private final OpenAiRevisionClient provider;
 
 	public SlideRevision(JdbcClient jdbc, ObjectMapper json, TransactionTemplate tx, ProjectAccess access,
-			JobQueue jobs, IdempotencyStore idempotency, ElementPatchService patches,
+			JobQueue jobs, IdempotencyStore idempotency, AuthService auth, ElementPatchService patches,
 			OpenAiRevisionClient provider) {
 		this.jdbc = jdbc;
 		this.json = json;
@@ -70,6 +73,7 @@ public class SlideRevision implements JobHandler {
 		this.access = access;
 		this.jobs = jobs;
 		this.idempotency = idempotency;
+		this.auth = auth;
 		this.patches = patches;
 		this.provider = provider;
 	}
@@ -112,6 +116,15 @@ public class SlideRevision implements JobHandler {
 			if (elements.isEmpty()) {
 				throw invalid("slideId", "고칠 글이 있는 슬라이드에서 요청해 주세요.");
 			}
+			// 같은 슬라이드의 수정이 끝나기 전에는 새로 만들지 않는다. 새 작업만 사용자별로 센다
+			boolean active = jdbc.sql("""
+					SELECT 1 FROM jobs WHERE target_type = 'slide' AND target_id = UUID_TO_BIN(?) AND type = ?
+					  AND status IN ('queued', 'running') LIMIT 1
+					""").params(slideId.toString(), TYPE).query(Integer.class).optional().isPresent();
+			if (active) {
+				throw new ApiException(ErrorCode.REQUEST_IN_PROGRESS, IdempotencyStore.RETRY_AFTER_SECONDS);
+			}
+			auth.rateLimit("revision:" + actor.userId(), HOURLY_LIMIT, 3600);
 			var input = new Input(SCHEMA_VERSION, slideId, generation, prompt, provider.model(), PROMPT_VERSION, elements);
 			ObjectNode snapshot = json.createObjectNode();
 			snapshot.set("input", json.valueToTree(input));
