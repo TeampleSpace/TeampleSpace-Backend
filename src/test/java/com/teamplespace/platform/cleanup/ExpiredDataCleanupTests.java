@@ -2,7 +2,11 @@ package com.teamplespace.platform.cleanup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -11,6 +15,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 import com.teamplespace.collaboration.service.ProjectEvents;
+import com.teamplespace.materials.infra.FileStorage;
 import com.teamplespace.support.DocumentFixture;
 
 // 만료 기록 정리가 지난 행만 묶음으로 지우고 쓰는 행은 남기는지 실제 MySQL에서 확인
@@ -29,6 +34,9 @@ class ExpiredDataCleanupTests {
 
 	@Autowired
 	JdbcClient jdbc;
+
+	@Autowired
+	FileStorage storage;
 
 	final SecureRandom random = new SecureRandom();
 
@@ -94,6 +102,44 @@ class ExpiredDataCleanupTests {
 		var replay = events.after(fixture.userB, fixture.projectId, "3", 100);
 		assertThat(replay.snapshotRequired()).isFalse();
 		assertThat(replay.events()).hasSize(1);
+	}
+
+	// 조사 때 받아 둔 이미지 원본은 7일이 지나면 지우고 다른 경로와 링크가 가리키는 파일은 두지 않는다
+	@Test
+	void oldResearchImageOriginalsAreRemovedAndOtherFilesStay() throws Exception {
+		String project = UUID.randomUUID().toString();
+		Path old = file("research-images/" + project + "/old", 8 * DAY);
+		Path recent = file("research-images/" + project + "/recent", DAY);
+		Path memoImage = file("images/" + project + "/old.png", 8 * DAY);
+		Path material = file("files/" + project + "/old.pdf", 8 * DAY);
+		Path staged = file("staging/" + project, 8 * DAY);
+		// 링크와 링크된 폴더 안의 파일은 원본이 아니라 지우지 않는다
+		Path link = Files.createSymbolicLink(storage.path("research-images/" + project + "/link"), memoImage);
+		Path linkedFolder = Files.createSymbolicLink(storage.path("research-images/" + UUID.randomUUID()), material.getParent());
+		try {
+			for (int round = 0; cleanup.run() > 0 && round < 10000; round++) {
+			}
+
+			assertThat(old).doesNotExist();
+			assertThat(recent).exists();
+			assertThat(memoImage).exists();
+			assertThat(material).exists();
+			assertThat(staged).exists();
+			assertThat(Files.isSymbolicLink(link)).isTrue();
+			assertThat(Files.isSymbolicLink(linkedFolder)).isTrue();
+		}
+		finally {
+			Files.deleteIfExists(link);
+			Files.deleteIfExists(linkedFolder);
+		}
+	}
+
+	private Path file(String key, long age) throws Exception {
+		Path path = storage.path(key);
+		Files.createDirectories(path.getParent());
+		Files.write(path, bytes());
+		Files.setLastModifiedTime(path, FileTime.from(Instant.now().minusSeconds(age)));
+		return path;
 	}
 
 	private String session(long expiresIn) {

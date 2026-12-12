@@ -31,6 +31,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.teamplespace.contracts.ContractSchemas;
 import com.teamplespace.materials.infra.FileStorage;
 import com.teamplespace.materials.infra.LinkFetcher;
+import com.teamplespace.platform.cleanup.ExpiredDataCleanup;
 import com.teamplespace.processing.service.JobQueue;
 import com.teamplespace.support.HttpIntegrationSupport;
 
@@ -59,6 +60,9 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 
 	@Autowired
 	private JobQueue jobs;
+
+	@Autowired
+	private ExpiredDataCleanup cleanup;
 
 	@DynamicPropertySource
 	static void settings(DynamicPropertyRegistry properties) {
@@ -117,6 +121,38 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		assertThat(image.statusCode()).isEqualTo(200);
 		assertThat(image.body()).isEqualTo(png);
 		assertThat(outsider.raw("GET", copied.group(1), null, Map.of()).statusCode()).isEqualTo(404);
+	}
+
+	// 받아 둔 원본이 정리된 뒤 조사 결과를 저장하면 그 이미지만 빠진다
+	@Test
+	void cleanedUpOriginalDropsOnlyThatImageAndKeepsTheMemo() throws Exception {
+		Browser owner = signup("원본 정리 소유자");
+		String project = createProject(owner, "원본 정리");
+		var out = new java.io.ByteArrayOutputStream();
+		javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(5, 3, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+		doReturn(new LinkFetcher.Image(out.toByteArray(), "image/png")).when(fetcher).fetchImage("https://images.example/chart.png");
+		withImages.set(true);
+
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode queued = owner.request("POST", path, Map.of("topic", "대학생 AI 활용"), 202, UUID.randomUUID().toString());
+		jobs.run(claim(queued));
+		assertThat(owner.get(jobPath(queued)).path("resultRef").path("images")).hasSize(1);
+		try (var originals = java.nio.file.Files.list(storage.path("research-images/" + project))) {
+			for (var original : originals.toList()) {
+				java.nio.file.Files.setLastModifiedTime(original,
+						java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(8))));
+			}
+		}
+		for (int round = 0; cleanup.run() > 0 && round < 10000; round++) {
+		}
+		try (var originals = java.nio.file.Files.list(storage.path("research-images/" + project))) {
+			assertThat(originals.toList()).isEmpty();
+		}
+
+		JsonNode saved = owner.post(path + "/" + queued.path("id").asString() + "/apply", Map.of("title", "원본 없는 자료"), 200);
+		String markdown = owner.get("/materials/" + saved.path("material").path("id").asString() + "/source")
+			.path("markdown").asString();
+		assertThat(markdown).doesNotContain("![", "이미지 출처").contains("## 출처");
 	}
 
 	@Test
