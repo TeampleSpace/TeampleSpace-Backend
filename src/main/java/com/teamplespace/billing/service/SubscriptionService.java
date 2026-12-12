@@ -23,7 +23,7 @@ import com.teamplespace.platform.json.CanonicalJson;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-// 해지 예약과 되돌리기, 하위 요금제 예약, 상위 변경 견적. 상위 변경 결제는 CheckoutService가 한다
+// 해지 예약과 되돌리기, 하위 요금제 예약, 상위 변경 견적, 환불 요청. 상위 변경 결제는 CheckoutService가, 환불은 RefundService가 한다
 @Service
 public class SubscriptionService {
 
@@ -71,6 +71,39 @@ public class SubscriptionService {
 			// 처리 중인 정기 결제가 실패하면 작업기가 이 표시를 보고 바로 끝낸다
 			jdbc.sql("UPDATE subscriptions SET cancel_at_period_end = TRUE WHERE id = UUID_TO_BIN(?)")
 				.param(live.id().toString()).update();
+		});
+	}
+
+	// 환불할 결제마다 환불 기록을 만들고 202로 답한다. 이미 처리 중이면 새로 만들지 않는다
+	@Transactional
+	public CheckoutService.Reply refund(UUID actor, String key) {
+		return write(actor, key, "POST", "/v1/me/subscription/refund", null, 202, live -> {
+			BillingService.Refund refund = billing.refund(actor);
+			if (refund != null && "processing".equals(refund.status())) {
+				return;
+			}
+			if (refund == null || !refund.eligible()) {
+				throw new ApiException(ErrorCode.BILLING_REFUND_NOT_ALLOWED);
+			}
+			// 상위 변경 결제가 처리 중이면 그 결과가 정해진 뒤에 환불한다
+			boolean upgrading = jdbc.sql("SELECT 1 FROM checkout_sessions WHERE open_user_id = UUID_TO_BIN(?) AND kind = 'upgrade'")
+				.param(actor.toString()).query(Integer.class).optional().isPresent();
+			if (upgrading) {
+				throw new ApiException(ErrorCode.BILLING_CHECKOUT_IN_PROGRESS);
+			}
+			Instant now = clock.instant();
+			jdbc.sql("""
+					INSERT INTO billing_transactions (id, user_id, subscription_id, provider, order_id, payment_key, kind, state,
+					                                  amount_minor, currency, occurred_at, next_attempt_at)
+					SELECT UUID_TO_BIN(UUID()), user_id, subscription_id, provider, order_id, payment_key, 'refund', 'pending',
+					       amount_minor, currency, :now, :now
+					FROM billing_transactions
+					WHERE subscription_id = UUID_TO_BIN(:id) AND kind = 'charge' AND state = 'done' AND approved_at >= :paid
+					""")
+				.param("now", utc(now))
+				.param("id", live.id().toString())
+				.param("paid", utc(refund.paidAt()))
+				.update();
 		});
 	}
 
@@ -131,7 +164,8 @@ public class SubscriptionService {
 	Quote quote(UUID actor, String planKey, boolean lock) {
 		billing.requireEnabled();
 		Live live = live(actor, lock);
-		if (!live.status().equals("active")) {
+		// 환불을 처리하는 구독은 바꾸지 않는다
+		if (!live.status().equals("active") || billing.current(actor).refunding()) {
 			throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE);
 		}
 		BillingProperties.Plan plan = billing.plan(planKey);
@@ -155,6 +189,11 @@ public class SubscriptionService {
 	// 결제 시작과 같은 순서로 사용자 다음 구독을 잠근다. 같은 멱등 키는 저장한 응답을 돌려준다
 	private CheckoutService.Reply write(UUID actor, String keyValue, String method, String path, JsonNode body,
 			Consumer<Live> change) {
+		return write(actor, keyValue, method, path, body, 200, change);
+	}
+
+	private CheckoutService.Reply write(UUID actor, String keyValue, String method, String path, JsonNode body, int status,
+			Consumer<Live> change) {
 		billing.requireEnabled();
 		if (keyValue == null || keyValue.isBlank() || keyValue.length() > 128) {
 			throw new ApiException(ErrorCode.IDEMPOTENCY_KEY_REQUIRED);
@@ -168,8 +207,8 @@ public class SubscriptionService {
 		Live live = live(actor, true);
 		change.accept(live);
 		JsonNode response = json.valueToTree(Map.of("subscription", billing.subscription(actor)));
-		idempotency.complete(key, true, 200, json.writeValueAsString(response), live.id());
-		return new CheckoutService.Reply(200, response);
+		idempotency.complete(key, true, status, json.writeValueAsString(response), live.id());
+		return new CheckoutService.Reply(status, response);
 	}
 
 	private Live live(UUID actor, boolean lock) {
