@@ -14,6 +14,7 @@
 | POST /v1/me/subscription/downgrade | 200 [SubscriptionReply](examples/subscription-downgrade-scheduled.json) |
 | DELETE /v1/me/subscription/downgrade | 200 SubscriptionReply |
 | GET /v1/billing/upgrade-quote?planKey= | 200 [UpgradeQuote](examples/upgrade-quote.json) |
+| GET /v1/billing/transactions?cursor=&limit= | 200 [BillingTransactionList](examples/billing-transactions.json) |
 
 - 로그인한 사용자만 요청할 수 있고 그 밖에는 `UNAUTHENTICATED`다
 - 서버 설정에서 구독이 켜져 있고 토스페이먼츠 키 두 개가 모두 있을 때만 `featureFlags.billing`이 true다. false면 두 요청은 `SERVICE_UNAVAILABLE`이고 사용량 한도를 적용하지 않는다
@@ -84,6 +85,25 @@
 - 기간마다, 시도마다 결제 기록을 먼저 만들고 고정한 주문 번호로 승인해 같은 기간에 두 번 결제하지 않는다. 결과를 모르는 결제는 같은 주문 번호로 조회해 이어 간다
 - 서버가 오래 멈췄다가 올라오면 지난 기간은 건너뛰고 지금이 든 기간 하나만 결제한다. 재시도 중이던 기간이 지났으면 그 기간은 결제하지 않고 지금이 든 기간을 처음 시도부터 결제한다
 - 정기 결제를 기다리거나 다시 시도하는 동안에는 새 결제를 시작할 수 없고 `BILLING_SUBSCRIPTION_EXISTS`(409)다
+
+## 결제 내역
+
+`GET /v1/billing/transactions`는 내 결제 기록을 최근 순으로 나눠 준다. 다른 사용자의 기록은 나오지 않는다.
+
+- `limit`은 1에서 100이고 기본 20이다. 범위 밖이면 `VALIDATION_FAILED`(422)다. 다음 페이지는 `nextCursor`를 `cursor`로 보내고 null이면 끝이다
+- 커서는 내 기록의 식별자만 받는다. 형식이 틀리거나 내 기록이 아니면 `INVALID_CURSOR`(422)이고 처음부터 다시 부른다
+- 순서는 `occurredAt`의 최근 순이다. 결제는 승인되거나 실패하거나 취소된 시각이다
+- `kind`는 결제 `payment`와 환불 `refund`다. `status`는 `done`, `failed`, `canceled`다. 정기 결제는 승인을 마친 뒤에 나오고 승인 중에는 나오지 않는다. 기간이 지나 승인하지 않고 닫은 정기 결제 시도도 `failed`로 나온다. 부분 취소된 결제는 `done`이다
+- 실패한 결제도 시도마다 하나씩 나온다. 실패 사유는 담지 않는다
+- `description`은 결제할 때 토스에 보낸 주문 이름이다. `receiptUrl`은 승인 응답의 토스 영수증 주소이고 실패했거나 받지 못했으면 null이다
+- `testMode`는 그 결제를 토스페이먼츠 테스트 키로 처리했는지다. true인 결제는 실제로 청구되지 않았다. 나중에 라이브 키로 바꿔도 앞의 기록은 그대로 true다
+
+## 탈퇴와 결제 기록
+
+- 살아 있는 구독이 있으면 `DELETE /v1/me`는 `BILLING_SUBSCRIPTION_EXISTS`(409)다. 해지를 예약해도 기간이 끝나 구독이 끝날 때까지 탈퇴할 수 없다. 재시도 중인 구독도 재시도가 끝날 때까지 살아 있다
+- 카드 등록 뒤 처리 중인 결제가 있으면 `BILLING_CHECKOUT_IN_PROGRESS`(409)다. 끝난 뒤 다시 시도한다. 카드 등록 전인 결제는 탈퇴할 때 `expired`로 닫는다
+- 이 확인은 재인증 증명을 쓰기 전에 하므로 막혀도 증명은 그대로 쓸 수 있다
+- 결제 기록은 탈퇴해도 지우지 않는다
 
 ## 토스 웹훅
 

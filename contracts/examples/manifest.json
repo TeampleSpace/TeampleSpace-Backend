@@ -763,5 +763,10 @@
     "example": "checkout-succeeded.json",
     "schema": "billing.schema.json#/$defs/CheckoutStatus",
     "valid": true
+  },
+  {
+    "example": "billing-transactions.json",
+    "schema": "billing.schema.json#/$defs/BillingTransactionList",
+    "valid": true
   }
 ]
