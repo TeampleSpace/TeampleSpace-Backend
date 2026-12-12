@@ -6,6 +6,22 @@ import org.junit.jupiter.api.Test;
 
 class MaterialVerificationTests {
 
+	// 긴 출처는 문장마다 관련 구간을 골라 한도 안에서 원문 순서로 잇고 짧은 출처는 그대로 쓴다
+	@Test
+	void longSourcesKeepPassagesNearEachClaimWithinTheLimit() {
+		String filler = "메뉴 머리말 광고 ".repeat(800);
+		String text = "첫 사실은 설문 응답률이다. " + filler + "둘째 사실은 표본 크기다. " + filler + "끝 사실은 조사 기간이다.";
+		String picked = MaterialVerification.passages(text,
+				java.util.List.of("조사 기간이 길다", "설문 응답률이 높다", "표본 크기가 크다"), 4000);
+		assertThat(picked.length()).isLessThanOrEqualTo(4000 + 10 * "\n(중략)\n".length());
+		assertThat(picked).contains("끝 사실은 조사 기간이다", "첫 사실은 설문 응답률이다", "둘째 사실은 표본 크기다");
+		assertThat(picked.indexOf("첫 사실")).isLessThan(picked.indexOf("둘째 사실"));
+		assertThat(picked.indexOf("둘째 사실")).isLessThan(picked.indexOf("끝 사실"));
+		assertThat(MaterialVerification.passages("짧은 본문", java.util.List.of("무관"), 4000)).isEqualTo("짧은 본문");
+		// 겹치는 곳이 없으면 앞부분을 보낸다
+		assertThat(MaterialVerification.passages(filler, java.util.List.of("zz"), 100)).isEqualTo(filler.substring(0, 100));
+	}
+
 	@Test
 	void appendedResearchPairsEachSectionWithItsOwnSourceList() {
 		String markdown = """
