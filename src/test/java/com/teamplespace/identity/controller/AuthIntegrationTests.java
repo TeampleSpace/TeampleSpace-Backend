@@ -165,6 +165,17 @@ class AuthIntegrationTests {
 		new Browser(publicAddress());
 	}
 
+	@Test void socialLoginStartSharesTheAnonymousSessionLimit() throws Exception {
+		String address=publicAddress();
+		for(int i=0;i<120;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
+		// 쿠키 없이 소셜 로그인을 시작해도 같은 주소의 익명 세션 한도에 걸린다
+		var refused=mvc.perform(get("/v1/auth/oauth/google/authorize").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse();
+		assertCode(refused,429,"RATE_LIMITED");
+		assertThat(refused.getHeaders("Set-Cookie")).isEmpty();
+		String other=publicAddress();
+		assertThat(mvc.perform(get("/v1/auth/oauth/google/authorize").with(r->{r.setRemoteAddr(other);return r;})).andReturn().getResponse().getStatus()).isEqualTo(302);
+	}
+
 	@Test void oneAddressCannotUseUpTheEmailOwnersQuota() throws Exception {
 		String email=UUID.randomUUID()+"@example.test";
 		var attacker=new Browser(publicAddress());attacker.email=email;
