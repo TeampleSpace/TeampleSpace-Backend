@@ -582,6 +582,21 @@ public class CheckoutService {
 	// 같은 결제는 고정한 주문 번호와 같은 멱등 키로 불러 두 번 승인되지 않는다
 	// 앞 시도의 결과를 모르면 주문 번호로 먼저 찾고 없을 때만 다시 승인을 부른다
 	private void approve(Claim claim) {
+		// 승인 전에 서버가 멈춰 재시도 중인 기간이 지났으면 새로 승인하지 않는다. 앞 시도가 승인됐는지만 찾는다
+		if (claim.kind().equals("card_change") && !overdue(claim.user())) {
+			TossClient.Result found = claim.attempts() > 1 ? toss.paymentByOrderId(claim.orderId()) : null;
+			if (found instanceof TossClient.Paid paid && paid.status().equals("DONE")) {
+				transaction.executeWithoutResult(status -> finishApprove(claim, paid));
+			}
+			else if (found instanceof TossClient.Failure failure && failure.status() != 404) {
+				transaction.executeWithoutResult(
+						status -> finishApprove(claim, new TossClient.Failure(failure.status(), failure.code(), true)));
+			}
+			else {
+				transaction.executeWithoutResult(status -> skip(claim));
+			}
+			return;
+		}
 		String billingKey = null;
 		try {
 			billingKey = claim.billingKey() == null ? null
@@ -678,7 +693,33 @@ public class CheckoutService {
 			.param("provider", clip(failure.code(), 64))
 			.param("id", claim.id().toString())
 			.update();
+		if (changed) {
+			// 승인하는 동안 해지를 예약했으면 정기 결제 작업기가 바로 끝내게 한다
+			jdbc.sql("""
+					UPDATE subscriptions SET next_charge_at = ?
+					WHERE live_user_id = UUID_TO_BIN(?) AND status = 'past_due' AND cancel_at_period_end
+					""").params(utc(now), claim.user().toString()).update();
+		}
 		log.warn("결제가 승인되지 않았습니다 checkout={} status={} code={}", claim.id(), failure.status(), failure.code());
+	}
+
+	// 재시도 중인 기간이 아직 남아 새 카드로 받을 수 있는지 본다
+	private boolean overdue(UUID user) {
+		return jdbc.sql("SELECT 1 FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?) AND status = 'past_due' AND current_period_end > ?")
+			.params(user.toString(), utc(clock.instant())).query(Integer.class).optional().isPresent();
+	}
+
+	// 새 카드로 결제하지 않고 카드 변경만 끝낸다. 지금이 든 기간은 정기 결제가 맡는다
+	private void skip(Claim claim) {
+		jdbc.sql("SELECT 1 FROM users WHERE id = UUID_TO_BIN(?) FOR UPDATE").param(claim.user().toString())
+			.query(Integer.class).optional();
+		int updated = jdbc.sql("""
+				UPDATE checkout_sessions SET status = 'succeeded', amount_minor = 0, lease_token = NULL, lease_expires_at = NULL
+				WHERE id = UUID_TO_BIN(?) AND status = 'processing' AND step = 'approve' AND lease_token = ?
+				""").params(claim.id().toString(), claim.token()).update();
+		if (updated > 0) {
+			log.warn("기간이 지나 새 카드로 밀린 결제를 하지 않습니다 checkout={}", claim.id());
+		}
 	}
 
 	// 새 카드로 밀린 결제가 승인되면 결제일은 그대로 두고 active로 돌린다
