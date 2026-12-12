@@ -2,16 +2,22 @@ package com.teamplespace.presentation.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -250,6 +256,69 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		}
 		assertThat(texts(slides.get(4))).contains("항목 4").doesNotContain("출처: 긴 원문");
 		assertThat(slides.get(5).get("layoutId").asString()).isEqualTo("summary");
+	}
+
+	@Test
+	void placesTheEvidenceImageOnItsSlideAndStillGeneratesWhenPlacementFails() throws Exception {
+		for (boolean broken : List.of(false, true)) {
+			Browser owner = signup(broken ? "배치 실패 소유자" : "근거 이미지 소유자");
+			String project = createProject(owner, broken ? "배치 실패" : "근거 이미지");
+			String material = picture(owner, project);
+			String file = jdbc.sql("SELECT BIN_TO_UUID(source_file_id) FROM materials WHERE id = UUID_TO_BIN(?)")
+				.param(material).query(String.class).single();
+			if (broken) {
+				// 원본을 읽지 못해도 이미지 없이 만든다
+				jdbc.sql("UPDATE file_objects SET bucket_key = 'missing/picture.png' WHERE id = UUID_TO_BIN(?)").param(file)
+					.update();
+			}
+			saveOutline(owner, project, 1, material);
+			saveTemplate(owner, project, 1, owner.get("/templates").get("items").get(0));
+			JsonNode queued = owner.request("POST", "/projects/" + project + "/presentation-jobs", request(2, 2, material),
+					202, UUID.randomUUID().toString());
+			jobs.run(claim(queued));
+			assertThat(owner.get(path(queued)).get("status").asString()).isEqualTo("succeeded");
+			JsonNode presentation = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation");
+			assertThat(ContractSchemas.validate("document.schema.json", presentation.toString())).isEmpty();
+			JsonNode slides = presentation.get("slides");
+			List<JsonNode> images = slides.valueStream().flatMap(slide -> slide.get("elements").valueStream())
+				.filter(element -> element.get("type").asString().equals("image")).toList();
+			if (broken) {
+				assertThat(images).isEmpty();
+				continue;
+			}
+			// 근거로 쓴 첫 내용 슬라이드에만 놓는다
+			assertThat(images).hasSize(1);
+			assertThat(slides.get(1).get("elements").valueStream().anyMatch(images.get(0)::equals)).isTrue();
+			JsonNode content = images.get(0).get("content");
+			String url = "/v1/projects/" + project + "/images/" + file;
+			assertThat(content.get("fileObjectId").asString()).isEqualTo(file);
+			assertThat(content.get("materialId").asString()).isEqualTo(material);
+			assertThat(content.get("alt").asString()).isEqualTo("근거 사진");
+			assertThat(content.get("url").asString()).isEqualTo(url);
+			JsonNode geometry = images.get(0).get("geometry");
+			assertThat(geometry.get("width").asInt() * 3).isEqualTo(geometry.get("height").asInt() * 4);
+			assertThat(geometry.get("x").asInt() + geometry.get("width").asInt()).isLessThanOrEqualTo(1280);
+			assertThat(geometry.get("y").asInt() + geometry.get("height").asInt()).isLessThanOrEqualTo(720);
+			var image = owner.raw("GET", url, null, Map.of());
+			assertThat(image.statusCode()).isEqualTo(200);
+			assertThat(image.headers().firstValue("Content-Type")).hasValue("image/png");
+		}
+	}
+
+	// 이미지 파일 자료를 올리고 분석까지 마친다
+	private String picture(Browser owner, String project) throws Exception {
+		var out = new ByteArrayOutputStream();
+		ImageIO.write(new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB), "png", out);
+		byte[] bytes = out.toByteArray();
+		var body = Map.<String, Object>of("kind", "material_file", "fileName", "근거 사진.png", "mimeType", "image/png",
+				"sizeBytes", bytes.length,
+				"checksumSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+		JsonNode ticket = owner.request("POST", "/projects/" + project + "/uploads", body, 201);
+		owner.raw("PUT", ticket.path("uploadUrl").asString(), bytes, Map.of("Content-Type", "image/png"));
+		JsonNode created = owner.post("/projects/" + project + "/materials/file",
+				Map.of("uploadId", ticket.path("uploadId").asString(), "title", "근거 사진"), 201);
+		jobs.run(claim(created.get("job")));
+		return created.get("material").get("id").asString();
 	}
 
 	@Test
