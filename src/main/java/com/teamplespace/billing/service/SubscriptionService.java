@@ -28,7 +28,7 @@ import tools.jackson.databind.ObjectMapper;
 public class SubscriptionService {
 
 	private record Live(UUID id, String planKey, long amountMinor, String status, Instant start, Instant end,
-			Instant nextChargeAt) {
+			Instant nextChargeAt, boolean cancel) {
 	}
 
 	public record Quote(String planKey, String planVersion, long amountDiffMinor, long remainingDays, long periodDays,
@@ -76,9 +76,14 @@ public class SubscriptionService {
 
 	@Transactional
 	public CheckoutService.Reply resume(UUID actor, String key) {
-		return write(actor, key, "POST", "/v1/me/subscription/resume", null,
-				live -> jdbc.sql("UPDATE subscriptions SET cancel_at_period_end = FALSE WHERE id = UUID_TO_BIN(?)")
-					.param(live.id().toString()).update());
+		return write(actor, key, "POST", "/v1/me/subscription/resume", null, live -> {
+			// 기간이 끝난 해지 예약은 작업기가 끝내기 전이어도 되돌리지 않는다
+			if (live.cancel() && !live.end().isAfter(clock.instant())) {
+				throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE);
+			}
+			jdbc.sql("UPDATE subscriptions SET cancel_at_period_end = FALSE WHERE id = UUID_TO_BIN(?)")
+				.param(live.id().toString()).update();
+		});
 	}
 
 	// 다음 결제일부터 낮은 유료 요금제로 바꾼다. 금액은 지금 값으로 고정한다
@@ -168,13 +173,14 @@ public class SubscriptionService {
 
 	private Live live(UUID actor, boolean lock) {
 		return jdbc.sql("""
-				SELECT BIN_TO_UUID(id), plan_key, amount_minor, status, current_period_start, current_period_end, next_charge_at
+				SELECT BIN_TO_UUID(id), plan_key, amount_minor, status, current_period_start, current_period_end, next_charge_at,
+				       cancel_at_period_end
 				FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?)
 				""" + (lock ? " FOR UPDATE" : ""))
 			.param(actor.toString())
 			.query((rs, n) -> new Live(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3), rs.getString(4),
 					instant(rs.getObject(5, LocalDateTime.class)), instant(rs.getObject(6, LocalDateTime.class)),
-					instant(rs.getObject(7, LocalDateTime.class))))
+					instant(rs.getObject(7, LocalDateTime.class)), rs.getBoolean(8)))
 			.optional()
 			.orElseThrow(() -> new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE));
 	}
