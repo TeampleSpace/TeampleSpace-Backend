@@ -221,6 +221,18 @@ public abstract class HttpIntegrationSupport {
 		}).get(10, TimeUnit.SECONDS);
 	}
 
+	// 탈퇴 같은 본인 확인이 필요한 요청에 쓸 재인증 증명을 받는다
+	protected String reauthProof(Browser user) throws Exception {
+		String email = jdbc.sql("SELECT primary_email FROM users WHERE id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		jdbc.sql("UPDATE auth_challenges SET created_at = UTC_TIMESTAMP(6) - INTERVAL 61 SECOND WHERE email_normalized = ?")
+			.param(email).update();
+		String challenge = user.request("POST", "/auth/challenges", Map.of("email", email, "purpose", "reauth"), 202)
+			.path("challengeId").asString();
+		return user.request("POST", "/auth/reauthentications", Map.of("challengeId", challenge, "code", codes.get(email)), 201)
+			.path("reauthProof").asString();
+	}
+
 	protected Browser signup(String name) throws Exception {
 		return new Browser().signup(name);
 	}

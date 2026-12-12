@@ -11,7 +11,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -20,6 +24,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -36,6 +43,10 @@ class BillingTransactionHttpTests extends HttpIntegrationSupport {
 
 	private static final String SECRET_KEY = "test_sk_billing_history_secret";
 
+	private static final String SECURITY_KEY = "billing_history_webhook_security_key";
+
+	private static final String REFUND = "SELECT state FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND kind = 'refund'";
+
 	private static final TossFake toss = startToss();
 
 	@DynamicPropertySource
@@ -43,7 +54,7 @@ class BillingTransactionHttpTests extends HttpIntegrationSupport {
 		properties.add("teamplespace.billing.enabled", () -> true);
 		properties.add("teamplespace.billing.toss.client-key", () -> "test_ck_billing_history_secret");
 		properties.add("teamplespace.billing.toss.secret-key", () -> SECRET_KEY);
-		properties.add("teamplespace.billing.toss.security-key", () -> "billing_history_webhook_security_key");
+		properties.add("teamplespace.billing.toss.security-key", () -> SECURITY_KEY);
 		properties.add("teamplespace.billing.encryption-key", () -> Base64.getEncoder()
 			.encodeToString("billing-history-encryption-key32".getBytes(StandardCharsets.UTF_8)));
 		properties.add("teamplespace.billing.toss.api-base", toss::base);
@@ -103,7 +114,7 @@ class BillingTransactionHttpTests extends HttpIntegrationSupport {
 		JsonNode waiting = user.get("/billing/transactions");
 		assertThat(waiting.path("items")).hasSize(1);
 		assertThat(waiting.path("items").get(0).path("status").asString()).isEqualTo("done");
-		awaitRefund(user, "done");
+		awaitValue(REFUND, user.userId, "done");
 
 		JsonNode history = user.get("/billing/transactions");
 		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/BillingTransactionList", history.toString())).isEmpty();
@@ -121,11 +132,66 @@ class BillingTransactionHttpTests extends HttpIntegrationSupport {
 		toss.refuseCancel(jdbc.sql("SELECT payment_key FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
 			.param(refused.userId).query(String.class).single(), 400, "NOT_CANCELABLE_PAYMENT");
 		refused.request("POST", "/me/subscription/refund", null, 202, UUID.randomUUID().toString());
-		awaitRefund(refused, "failed");
+		awaitValue(REFUND, refused.userId, "failed");
 		JsonNode failed = refused.get("/billing/transactions");
 		assertThat(failed.path("items")).extracting(item -> item.path("kind").asString() + " " + item.path("status").asString())
 			.containsExactly("refund failed", "payment done");
 		assertThat(failed.path("items").get(0).path("receiptUrl").isNull()).isTrue();
+	}
+
+	// 구독이 끝난 사용자가 탈퇴하면 저장한 카드를 비우고 토스 빌링키 삭제를 맡긴다. 한 번 실패해도 다시 시도해 지운다
+	@Test
+	void deletionRemovesTheSavedCardAndRetriesTheTossDelete() throws Exception {
+		Browser user = signup("탈퇴 카드 삭제");
+		checkout(user, "success", "succeeded");
+		jdbc.sql("UPDATE subscriptions SET status = 'expired', next_charge_at = NULL WHERE user_id = UUID_TO_BIN(?)")
+			.param(user.userId).update();
+		String billingKey = toss.billingKey(jdbc.sql("SELECT customer_key FROM billing_customers WHERE user_id = UUID_TO_BIN(?)")
+			.param(user.userId).query(String.class).single());
+		long records = count(user);
+		toss.failNextDelete(500, "FAILED_INTERNAL_SYSTEM_PROCESSING");
+
+		user.request("DELETE", "/me", Map.of("reauthProof", reauthProof(user), "confirmationText", "탈퇴"), 202);
+		assertThat(savedCard(user)).isEqualTo("0 0 0 0");
+		awaitValue("SELECT state FROM billing_key_deletions WHERE user_id = UUID_TO_BIN(?)", user.userId, "done");
+		assertThat(jdbc.sql("SELECT CONCAT(COUNT(*), ' ', MAX(attempts)) FROM billing_key_deletions WHERE user_id = UUID_TO_BIN(?)")
+			.param(user.userId).query(String.class).single()).isEqualTo("1 2");
+		assertThat(toss.deleted(billingKey)).isTrue();
+		assertThat(count(user)).isEqualTo(records);
+
+		// 탈퇴 뒤 토스가 보낸 그 빌링키의 삭제 웹훅은 다시 찾지 않고 끝난다
+		String event = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\""
+				+ billingKey + "\"}}";
+		String time = OffsetDateTime.now(ZoneOffset.ofHours(9)).withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+		Mac mac = Mac.getInstance("HmacSHA256");
+		mac.init(new SecretKeySpec(SECURITY_KEY.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+		String signature = "v1:" + Base64.getEncoder().encodeToString(mac.doFinal((event + ":" + time).getBytes(StandardCharsets.UTF_8)));
+		assertThat(new Browser().raw("POST", "/v1/billing/webhooks/toss", event.getBytes(StandardCharsets.UTF_8),
+				Map.of("Content-Type", "application/json", "tosspayments-webhook-transmission-time", time,
+						"tosspayments-webhook-signature", signature)).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?",
+				MessageDigest.getInstance("SHA-256").digest(("body:" + event).getBytes(StandardCharsets.UTF_8)), "processed");
+	}
+
+	// 카드를 등록한 적 없는 사용자와 저장한 빌링키를 읽지 못하는 사용자도 탈퇴는 그대로 끝난다
+	@Test
+	void deletionWithoutAReadableCardStillCompletes() throws Exception {
+		Browser plain = signup("카드 없는 탈퇴");
+		plain.request("DELETE", "/me", Map.of("reauthProof", reauthProof(plain), "confirmationText", "탈퇴"), 202);
+		assertThat(deletions(plain)).isZero();
+
+		Browser broken = signup("읽지 못하는 카드 탈퇴");
+		checkout(broken, "success", "succeeded");
+		jdbc.sql("UPDATE subscriptions SET status = 'expired', next_charge_at = NULL WHERE user_id = UUID_TO_BIN(?)")
+			.param(broken.userId).update();
+		String billingKey = toss.billingKey(jdbc.sql("SELECT customer_key FROM billing_customers WHERE user_id = UUID_TO_BIN(?)")
+			.param(broken.userId).query(String.class).single());
+		jdbc.sql("UPDATE billing_customers SET billing_key_iv = RANDOM_BYTES(12) WHERE user_id = UUID_TO_BIN(?)")
+			.param(broken.userId).update();
+		broken.request("DELETE", "/me", Map.of("reauthProof", reauthProof(broken), "confirmationText", "탈퇴"), 202);
+		assertThat(savedCard(broken)).isEqualTo("0 0 0 0");
+		assertThat(deletions(broken)).isZero();
+		assertThat(toss.deleted(billingKey)).isFalse();
 	}
 
 	// 다른 사용자의 내역은 보이지 않고 남의 커서로 건너볼 수도 없다
@@ -180,15 +246,28 @@ class BillingTransactionHttpTests extends HttpIntegrationSupport {
 		assertThat(count(user)).isEqualTo(records);
 	}
 
-	private void awaitRefund(Browser user, String state) throws Exception {
+	private void awaitValue(String sql, Object param, String expected) throws Exception {
 		long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
 		String current = "";
-		while (!current.equals(state) && System.nanoTime() < until) {
+		while (!current.equals(expected) && System.nanoTime() < until) {
 			Thread.sleep(100);
-			current = jdbc.sql("SELECT state FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND kind = 'refund'")
-				.param(user.userId).query(String.class).optional().orElse("");
+			current = jdbc.sql(sql).param(param).query(String.class).optional().orElse("");
 		}
-		assertThat(current).isEqualTo(state);
+		assertThat(current).isEqualTo(expected);
+	}
+
+	// 빌링키 암호문, 해시, 카드사, 끝 네 자리가 남아 있는지
+	private String savedCard(Browser user) {
+		return jdbc.sql("""
+				SELECT CONCAT(billing_key_ciphertext IS NOT NULL, ' ', billing_key_hash IS NOT NULL, ' ', card_issuer_code IS NOT NULL,
+				              ' ', card_last4 IS NOT NULL)
+				FROM billing_customers WHERE user_id = UUID_TO_BIN(?)
+				""").param(user.userId).query(String.class).single();
+	}
+
+	private long deletions(Browser user) {
+		return jdbc.sql("SELECT COUNT(*) FROM billing_key_deletions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single();
 	}
 
 	private long count(Browser user) {
@@ -205,17 +284,6 @@ class BillingTransactionHttpTests extends HttpIntegrationSupport {
 				FROM subscriptions WHERE id = UUID_TO_BIN(?)
 				""").params("r" + UUID.randomUUID().toString().replace("-", ""), state, code, daysAgo, testMode, subscription)
 			.update();
-	}
-
-	private String reauthProof(Browser user) throws Exception {
-		String email = jdbc.sql("SELECT primary_email FROM users WHERE id = UUID_TO_BIN(?)").param(user.userId)
-			.query(String.class).single();
-		jdbc.sql("UPDATE auth_challenges SET created_at = UTC_TIMESTAMP(6) - INTERVAL 61 SECOND WHERE email_normalized = ?")
-			.param(email).update();
-		String challenge = user.request("POST", "/auth/challenges", Map.of("email", email, "purpose", "reauth"), 202)
-			.path("challengeId").asString();
-		return user.request("POST", "/auth/reauthentications", Map.of("challengeId", challenge, "code", codes.get(email)), 201)
-			.path("reauthProof").asString();
 	}
 
 	private void checkout(Browser user, String choice, String status) throws Exception {
