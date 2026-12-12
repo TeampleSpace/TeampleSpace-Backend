@@ -10,6 +10,11 @@
     "valid": true
   },
   {
+    "example": "error-usage-limit-exceeded.json",
+    "schema": "api.schema.json#/$defs/ErrorResponse",
+    "valid": true
+  },
+  {
     "example": "error-idempotency-key-reused.json",
     "schema": "api.schema.json#/$defs/ErrorResponse",
     "valid": true

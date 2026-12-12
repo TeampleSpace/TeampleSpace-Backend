@@ -23,6 +23,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.materials.infra.FileStorage;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
@@ -69,13 +70,16 @@ public class UploadService {
 
 	private final TransactionTemplate transaction;
 
+	private final BillingService billing;
+
 	private final long pdfMaxBytes;
 
 	private final Duration uploadTtl;
 
 	public UploadService(JdbcClient jdbc, ObjectMapper json, Clock clock, ProjectAccess access,
 			IdempotencyStore idempotency, FileStorage storage, MaterialService materials,
-			TransactionTemplate transaction, @Value("${teamplespace.materials.pdf-max-bytes:20971520}") long pdfMaxBytes,
+			TransactionTemplate transaction, BillingService billing,
+			@Value("${teamplespace.materials.pdf-max-bytes:20971520}") long pdfMaxBytes,
 			@Value("${teamplespace.storage.upload-url-ttl:10m}") Duration uploadTtl) {
 		this.jdbc = jdbc;
 		this.json = json;
@@ -85,6 +89,7 @@ public class UploadService {
 		this.storage = storage;
 		this.materials = materials;
 		this.transaction = transaction;
+		this.billing = billing;
 		this.pdfMaxBytes = pdfMaxBytes;
 		this.uploadTtl = uploadTtl;
 	}
@@ -116,6 +121,7 @@ public class UploadService {
 		if (input.checksumSha256() == null || !input.checksumSha256().matches("[0-9a-f]{64}")) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "checksumSha256", "INVALID", "파일 확인 값을 다시 계산해 주세요.");
 		}
+		billing.check(actor, BillingService.UPLOAD_BYTES, input.sizeBytes());
 		UUID id = UUID.randomUUID();
 		Instant expiresAt = clock.instant().plus(uploadTtl).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
 		jdbc.sql("""

@@ -28,11 +28,13 @@ public class BillingService {
 	public static final String OWNED_PROJECTS = "ownedProjects";
 	public static final String UPLOAD_BYTES = "uploadBytes";
 
-	// 작업 유형이 차감되는 한도. 목차 생성과 슬라이드 AI 수정은 세지 않는다
+	// 작업 유형이 차감되는 한도. 목차 생성과 슬라이드 AI 수정은 세지 않는다. 출처 대조와 발표 대본은 생길 작업이다
 	public static final Map<String, String> JOB_METRICS = Map.of(
 			"presentation_generation", "presentationGeneration",
 			"material_summary", "materialAi",
-			"material_research", "materialAi");
+			"material_research", "materialAi",
+			"material_verification", "materialAi",
+			"presentation_script", "materialAi");
 
 	static final List<String> METRICS = List.of("presentationGeneration", "materialAi", OWNED_PROJECTS, UPLOAD_BYTES);
 
@@ -118,6 +120,29 @@ public class BillingService {
 		result.put("testMode", testMode);
 		result.put("usage", usage);
 		return result;
+	}
+
+	// 작업 유형에 걸린 한도를 확인한다. 세지 않는 유형은 그냥 지나간다
+	public void checkJob(UUID user, String type) {
+		String metric = JOB_METRICS.get(type);
+		if (metric != null) {
+			check(user, metric, 1);
+		}
+	}
+
+	// 더할 양까지 넣어 한도를 넘으면 거절한다. 구독이 꺼져 있으면 보지 않는다
+	// 판정과 생성 사이에 같은 사용자의 동시 요청이 끼면 한두 건 넘을 수 있다. 지금은 허용하고 막으려면 사용자 행을 잠근다
+	public void check(UUID user, String metric, long adding) {
+		if (!enabled || user == null) {
+			return;
+		}
+		Period period = period();
+		Usage usage = usage(user, metric, period);
+		if (usage.limit() == null || usage.used() + adding <= usage.limit()) {
+			return;
+		}
+		Instant resetsAt = JOB_METRICS.containsValue(metric) ? period.end() : null;
+		throw ApiException.usageLimit(metric, usage.limit(), usage.used(), resetsAt, FREE);
 	}
 
 	public Usage usage(UUID user, String metric) {

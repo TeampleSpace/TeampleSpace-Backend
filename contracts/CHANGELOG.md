@@ -3,8 +3,21 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `983f82a`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `394786b`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-12 메모 이미지와 조사 웹 이미지
+
+- 업로드 준비의 kind에 `image`가 추가된다. PNG, JPEG, GIF, WebP를 10MB까지 받고 `uploadTypes`에 image 항목이 생긴다
+- `POST /v1/projects/{projectId}/images`로 이미지를 등록하고 `GET /v1/projects/{projectId}/images/{fileObjectId}`로 받는다. 메모 본문에는 `![설명](url)`로 넣는다
+- 조사 결과 `MaterialResearchResult`에 `images`가 추가된다. 새 자료로 저장하면 이미지를 프로젝트 이미지로 복사해 출처 목록 앞에 넣는다
+
+## 2026-12-12 요금제 사용량 한도 적용
+
+기준 커밋은 `394786b`다.
+
+- 구독이 켜져 있으면 작업 등록, 프로젝트 생성, 업로드 준비에서 한도를 확인한다. 넘으면 아무것도 만들지 않고 `USAGE_LIMIT_EXCEEDED`(403)다
+- `ErrorResponse`의 error에 `metric`, `limit`, `used`, `resetsAt`, `planKey`가 추가됐다. 이 오류에서만 오고 프로젝트 수와 용량의 `resetsAt`은 null이다. 예제는 `error-usage-limit-exceeded.json`이다
+- 같은 멱등키로 다시 보낸 요청은 다시 세지 않는다. 구독이 꺼져 있으면 지금처럼 한도를 적용하지 않는다
 ## 2026-12-12 네이버 이메일을 대표 이메일로 쓰지 않음
 
 - 네이버로 새로 가입하면 대표 이메일 없이 계정이 만들어진다. `/v1/me`의 email은 null이고 연결 계정 목록에는 가려진 네이버 이메일이 그대로 보인다
@@ -19,12 +32,6 @@
 - 서버에서 구독을 켜면 `featureFlags.billing`이 true가 된다. 꺼져 있으면 두 요청은 `SERVICE_UNAVAILABLE`이다
 - `limits`와 `usage`는 한도 이름을 키로 하는 객체이고 모르는 이름은 무시한다. 금액과 한도는 요금 검토에 따라 바뀌며 바뀌면 `planVersion`이 달라진다
 - 오류 코드 `USAGE_LIMIT_EXCEEDED`(403)를 추가했다. 한도 적용은 다음 변경에서 연다
-
-## 2026-12-12 메모 이미지와 조사 웹 이미지
-
-- 업로드 준비의 kind에 `image`가 추가된다. PNG, JPEG, GIF, WebP를 10MB까지 받고 `uploadTypes`에 image 항목이 생긴다
-- `POST /v1/projects/{projectId}/images`로 이미지를 등록하고 `GET /v1/projects/{projectId}/images/{fileObjectId}`로 받는다. 메모 본문에는 `![설명](url)`로 넣는다
-- 조사 결과 `MaterialResearchResult`에 `images`가 추가된다. 새 자료로 저장하면 이미지를 프로젝트 이미지로 복사해 출처 목록 앞에 넣는다
 
 ## 2026-12-12 AI 자료 조사 대화로 답변 저장
 
