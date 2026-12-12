@@ -1,5 +1,6 @@
 package com.teamplespace.billing.service;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -7,6 +8,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,6 +19,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
+import com.teamplespace.platform.ai.OpenAiResponsesClient;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 
@@ -52,6 +55,7 @@ public class BillingService {
 	private final BillingProperties properties;
 	private final boolean enabled;
 	private final boolean testMode;
+	private final byte[] encryptionKey;
 
 	public BillingService(JdbcClient jdbc, Clock clock, BillingProperties properties) {
 		this.jdbc = jdbc;
@@ -82,6 +86,46 @@ public class BillingService {
 		});
 		this.enabled = properties.enabled() && keys;
 		this.testMode = keys && client.startsWith("test_");
+		String fakeAuthUrl = properties.toss() == null ? null : properties.toss().fakeAuthUrl();
+		if (keys && !testMode && fakeAuthUrl != null && !fakeAuthUrl.isBlank()) {
+			throw new IllegalStateException("TOSS_FAKE_AUTH_URL은 토스페이먼츠 테스트 키와 함께만 쓸 수 있습니다");
+		}
+		if (enabled) {
+			if (!OpenAiResponsesClient.validEndpoint(URI.create(properties.toss().apiBase()))) {
+				throw new IllegalStateException("TOSS_API_BASE는 https 주소이거나 127.0.0.1의 http 주소여야 합니다");
+			}
+			byte[] key;
+			try {
+				key = Base64.getDecoder().decode(properties.encryptionKey() == null ? "" : properties.encryptionKey().strip());
+			}
+			catch (IllegalArgumentException ex) {
+				key = new byte[0];
+			}
+			if (key.length != 32) {
+				throw new IllegalStateException("BILLING_KEY_ENCRYPTION_KEY는 base64로 적은 32바이트여야 합니다");
+			}
+			this.encryptionKey = key;
+		}
+		else {
+			this.encryptionKey = null;
+		}
+	}
+
+	public boolean testMode() {
+		return testMode;
+	}
+
+	public BillingProperties properties() {
+		return properties;
+	}
+
+	// 구독이 켜져 있을 때만 있다
+	public byte[] encryptionKey() {
+		return encryptionKey;
+	}
+
+	public BillingProperties.Plan plan(String planKey) {
+		return planKey == null || FREE.equals(planKey) ? null : properties.plans().get(planKey);
 	}
 
 	public boolean enabled() {
@@ -98,6 +142,7 @@ public class BillingService {
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("planVersion", properties.planVersion());
 		result.put("currency", "KRW");
+		result.put("termsVersion", properties.termsVersion());
 		result.put("checkoutEnabled", false);
 		result.put("testMode", testMode);
 		result.put("plans", plans);
@@ -201,7 +246,7 @@ public class BillingService {
 			.query(Long.class).single();
 	}
 
-	private void requireEnabled() {
+	public void requireEnabled() {
 		if (!enabled) {
 			throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE);
 		}

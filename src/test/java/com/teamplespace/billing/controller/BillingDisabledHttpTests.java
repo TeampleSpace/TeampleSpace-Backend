@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import com.teamplespace.processing.service.JobQueue;
@@ -25,6 +27,10 @@ class BillingDisabledHttpTests extends HttpIntegrationSupport {
 			.isEqualTo("SERVICE_UNAVAILABLE");
 		assertThat(user.request("GET", "/me/subscription", null, 503).path("error").path("code").asString())
 			.isEqualTo("SERVICE_UNAVAILABLE");
+		assertThat(user.post("/billing/checkouts", Map.of("kind", "subscribe", "planKey", "basic"), 503).path("error").path("code")
+			.asString()).isEqualTo("SERVICE_UNAVAILABLE");
+		user.request("GET", "/billing/checkouts/" + UUID.randomUUID(), null, 503);
+		user.request("POST", "/billing/checkouts/" + UUID.randomUUID() + "/confirm", Map.of("authKey", "a", "customerKey", "b"), 503);
 	}
 
 	@Test

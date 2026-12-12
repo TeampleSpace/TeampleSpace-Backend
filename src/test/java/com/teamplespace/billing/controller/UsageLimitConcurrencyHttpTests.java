@@ -43,6 +43,7 @@ class UsageLimitConcurrencyHttpTests extends HttpIntegrationSupport {
 		properties.add("teamplespace.billing.enabled", () -> true);
 		properties.add("teamplespace.billing.toss.client-key", () -> "test_ck_usage_concurrency");
 		properties.add("teamplespace.billing.toss.secret-key", () -> "test_sk_usage_concurrency");
+		properties.add("teamplespace.billing.encryption-key", () -> "dXNhZ2UtY29uY3VycmVuY3ktZW5jcnlwdGlvbi1rZXk=");
 		properties.add("teamplespace.billing.plans.free.limits.materialAi", () -> 1);
 		properties.add("teamplespace.billing.plans.free.limits.uploadBytes", () -> 1000);
 		// 실행자가 작업을 실패로 끝내면 한도가 다시 비므로 등록된 그대로 둔다
