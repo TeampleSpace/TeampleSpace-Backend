@@ -88,6 +88,10 @@
 - 조사는 팀원 모두 읽을 수 있고 research.requester에 요청한 팀원이 담긴다. 이어 묻기와 apply는 요청한 팀원만 할 수 있고 다른 팀원은 `FORBIDDEN`이다
 - 이어 묻는 조사는 등록할 때 앞선 질문과 답변을 최근 3개까지 고정해 제공자에게 함께 보낸다. 답변은 3000자까지 자른다
 - 이어 묻는 조사의 `targetType`은 `research_thread`, `targetId`는 대화의 첫 조사다. 대화 목록은 `targetType=project`, 한 대화의 이어 묻기는 `targetType=research_thread&targetId=첫 조사`로 조회한다. research에 threadId와 followUpJobId가 담긴다
+- 이어 묻는 조사를 실행하면 웹 검색 없이 먼저 요청의 의도를 나눈다. 결과의 `action`은 `research`, `save`, `rewrite` 중 하나이고 없으면 `research`로 본다. 의도를 나누지 못하거나 응답을 읽을 수 없으면 기존 이어 묻기 조사로 처리한다
+- `save`는 앞선 답변을 새 메모 자료로 저장한다. 형태를 바꿔 달라고 했으면 다시 쓴 본문을 저장한다. `markdown`은 저장한 본문, `sources`는 앞선 답변의 출처이고 저장한 자료는 research.appliedMaterialId로 확인한다. 앞선 답변을 그대로 저장하면 앞선 조사 작업에도 appliedMaterialId가 남고, 이미 저장한 답변이면 새로 만들지 않고 그 자료를 돌려준다
+- `rewrite`는 앞선 답변의 형태만 바꾸고 저장하지 않는다. `markdown`은 다시 쓴 본문, `sources`는 앞선 출처이며 apply나 저장 요청으로 저장할 수 있다. 다시 쓴 본문의 인용 번호는 앞선 출처 범위 안의 것만 남긴다
+- 저장하는 자료의 제목은 요청에서 말한 제목이고 없으면 대화에서 가장 최근에 조사한 질문이다. 다시 쓴 본문이 비었거나 8000자를 넘으면 `JOB_RESEARCH_INVALID_RESULT`로 끝나고 저장하지 않는다
 - 새 조사 결과는 서버에 보관하고 요청한 팀원이 제목을 정해 apply로 한 번만 저장한다. 중복 요청은 기존 자료를 돌려준다
 - 기존 자료를 지정하면 완료 트랜잭션에서 개정과 작업을 함께 저장한다. 파일과 링크의 원본은 보존하고 팀 메모를 바꾼다. 다른 팀원이 먼저 수정했으면 결과를 보관하고 research.applicationConflict를 true로 내려준다
 - 공동 편집 중인 메모는 저장된 원문과 편집기의 본문이 일치할 때 expectedVersion, expectedMemoEpoch와 expectedMemoSeq를 보낸다. 등록 시와 완료 시 각각 버전을 비교한다

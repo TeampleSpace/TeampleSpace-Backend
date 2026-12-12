@@ -1,0 +1,16 @@
+{
+  "type": "material_research",
+  "action": "save",
+  "topic": "이 답변을 표로 바꿔서 저장해줘",
+  "markdown": "| 항목 | 내용 |\n| --- | --- |\n| 활용 | 과제 자료 조사와 글 다듬기 [1] |\n| 우려 | 출처 확인 없이 쓰는 사례 [2] |",
+  "sources": [
+    {
+      "title": "대학생 생성형 AI 이용 조사",
+      "url": "https://example.com/survey"
+    },
+    {
+      "title": "AI 활용 가이드",
+      "url": "https://example.org/guide"
+    }
+  ]
+}
