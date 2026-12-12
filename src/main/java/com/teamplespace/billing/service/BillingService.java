@@ -242,13 +242,14 @@ public class BillingService {
 	}
 
 	// 환불 기준은 살아 있는 구독의 가장 최근 결제다. 상위 변경 차액은 기준이 아니고 기준 뒤의 차액은 같이 환불한다
+	// 환불로 먼저 취소된 기준 결제도 승인됐던 결제라 기준으로 남겨 같은 요청의 처리 상태를 계속 보인다
 	// 기준 결제 뒤 7일 안이고 그 뒤로 한도에서 차감되는 AI 작업이 없어야 환불할 수 있다. 구독이 없으면 null이다
 	Refund refund(UUID user) {
 		Instant paid = jdbc.sql("""
 				SELECT t.approved_at FROM billing_transactions t
 				JOIN subscriptions s ON s.id = t.subscription_id
 				LEFT JOIN checkout_sessions c ON c.id = t.checkout_session_id
-				WHERE s.live_user_id = UUID_TO_BIN(?) AND t.kind = 'charge' AND t.state = 'done'
+				WHERE s.live_user_id = UUID_TO_BIN(?) AND t.kind = 'charge' AND t.approved_at IS NOT NULL
 				  AND (c.kind IS NULL OR c.kind <> 'upgrade')
 				ORDER BY t.approved_at DESC LIMIT 1
 				""")
