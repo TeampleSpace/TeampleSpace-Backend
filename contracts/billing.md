@@ -62,7 +62,7 @@
 
 구독 중인 사용자가 카드를 바꾼다. 카드 등록과 확인, 상태 조회는 구독 시작과 같다.
 
-- 결제 시작 본문은 `{ kind: "card_change" }`이고 `Idempotency-Key`가 필요하다. 201 [CheckoutStart](examples/checkout-card-change.json)가 오고 `planKey`는 지금 요금제, `amountMinor`는 0이다. 살아 있는 구독이 없으면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다. 대기 중인 결제 수단 변경이 있으면 그 결제를 200으로 돌려준다
+- 결제 시작 본문은 `{ kind: "card_change" }`이고 `Idempotency-Key`가 필요하다. 201 [CheckoutStart](examples/checkout-card-change.json)가 오고 `planKey`는 지금 요금제, `amountMinor`는 0이다. 살아 있는 구독이 없거나 환불을 처리하는 중이면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다. 대기 중인 결제 수단 변경이 있으면 그 결제를 200으로 돌려준다
 - 새 빌링키 발급이 성공한 뒤에만 카드를 바꾼다. 발급에 실패하면 결제가 `failed`이고 이전 카드를 그대로 쓴다. 바꾼 뒤 이전 빌링키는 서버가 토스에서 지우고 실패하면 다시 시도한다
 - 재시도 중(`past_due`)인 구독은 새 카드로 바로 한 번 결제한다. 이때 `amountMinor`가 구독 금액으로 바뀐다. 승인되면 `active`로 돌아가고 기간과 결제일은 그대로다. 거절되면 카드는 바뀐 채 결제는 `succeeded`이고 `failure`에 결제 실패 코드가 담긴다. 재시도 횟수와 다음 시도 시각은 그대로다
 - 해지를 예약했거나 기간이 지났거나 정기 결제를 처리하는 중이면 바로 결제하지 않고 정기 결제에 맡긴다. 결제 수단 변경을 처리하는 동안 정기 결제는 기다린다
