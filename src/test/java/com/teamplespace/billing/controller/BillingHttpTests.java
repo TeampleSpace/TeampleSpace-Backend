@@ -1558,37 +1558,76 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
-	void refundsKeepTheirStateAfterTheBasePaymentIsCanceled() throws Exception {
-		Browser user = signup("기준 결제 먼저 취소");
-		confirmed(user);
-		onlyRenew(user);
+	void refundsStayProcessingWhileTheDifferenceCancelIsDelayed() throws Exception {
+		Browser user = signup("차액 취소 지연");
+		String[] keys = upgraded(user);
 		String id = subscriptionId(user);
-		long due = user.get("/billing/upgrade-quote?planKey=pro").path("amountDueMinor").asLong();
-		JsonNode upgrading = user.post("/billing/checkouts", upgrade("pro", due), 202);
-		String checkout = upgrading.path("checkout").path("id").asString();
-		awaitStatus(user, checkout, "succeeded");
-		// 차액 결제의 취소만 거절되어 기준 결제만 취소된다
-		String difference = jdbc.sql("SELECT payment_key FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)")
-			.param(checkout).query(String.class).single();
-		toss.refuseCancel(difference, 403, "NOT_CANCELABLE_PAYMENT");
+		// 차액 취소 결과를 모르는 동안은 기준 결제가 취소돼도 처리 중이고 다른 키로 다시 보내도 202다
+		toss.refuseCancel(keys[1], 500, "FAILED_INTERNAL_SYSTEM_PROCESSING");
 		user.post("/me/subscription/refund", null, 202);
-		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ? AND kind = 'refund'", difference, "failed");
-		assertThat(jdbc.sql("SELECT CONCAT(kind, ' ', state) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND payment_key <> ? ORDER BY kind")
-			.params(id, difference).query(String.class).list()).containsExactly("charge canceled", "refund done");
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ? AND kind = 'refund'", keys[0], "done");
 		JsonNode subscription = user.get("/me/subscription");
 		assertThat(subscription.path("planKey").asString()).isEqualTo("pro");
-		assertThat(subscription.path("refund").path("status").asString()).isEqualTo("failed");
-		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
-				"BILLING_REFUND_NOT_ALLOWED");
-
-		// 차액 취소가 아직 처리 중이면 처리 중으로 보이고 다시 보내도 202다
-		jdbc.sql("UPDATE billing_transactions SET state = 'pending', next_attempt_at = UTC_TIMESTAMP(6) + INTERVAL 1 DAY WHERE payment_key = ? AND kind = 'refund'")
-			.param(difference).update();
-		assertThat(user.get("/me/subscription").path("refund").path("status").asString()).isEqualTo("processing");
+		assertThat(subscription.path("refund").path("status").asString()).isEqualTo("processing");
 		assertThat(user.request("POST", "/me/subscription/refund", null, 202, UUID.randomUUID().toString())
 			.path("subscription").path("refund").path("status").asString()).isEqualTo("processing");
 		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'refund'")
 			.param(id).query(Long.class).single()).isEqualTo(2);
+		assertThat(jdbc.sql("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(id).query(String.class).single())
+			.isEqualTo("active");
+	}
+
+	@Test
+	void refundsEndWhenOnlyTheDifferenceIsDeclined() throws Exception {
+		Browser user = signup("차액 취소 거절");
+		String[] keys = upgraded(user);
+		String id = subscriptionId(user);
+		// 차액 취소가 거절돼도 기준 결제가 환불됐으니 구독을 끝내고 실패 기록을 남긴다
+		toss.refuseCancel(keys[1], 403, "NOT_CANCELABLE_PAYMENT");
+		user.post("/me/subscription/refund", null, 202);
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ? AND kind = 'refund'", keys[1], "failed");
+		awaitValue("SELECT ended_reason FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "refunded");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(subscription.path("status").asString()).isEqualTo("free");
+		assertThat(subscription.path("lastEnded").path("reason").asString()).isEqualTo("refunded");
+		assertThat(jdbc.sql("SELECT CONCAT(t.kind, ' ', t.state, ' ', COALESCE(t.failure_code, '')) FROM billing_transactions t WHERE t.payment_key = ? ORDER BY t.kind")
+			.param(keys[1]).query(String.class).list()).containsExactly("charge done ", "refund failed BILLING_REFUND_FAILED");
+		assertThat(jdbc.sql("SELECT CONCAT(kind, ' ', state) FROM billing_transactions WHERE payment_key = ? ORDER BY kind")
+			.param(keys[0]).query(String.class).list()).containsExactly("charge canceled", "refund done");
+	}
+
+	@Test
+	void refundsKeepTheSubscriptionWhenTheBasePaymentIsNotRefunded() throws Exception {
+		Browser user = signup("기준 결제 취소 거절");
+		String[] keys = upgraded(user);
+		String id = subscriptionId(user);
+		toss.refuseCancel(keys[0], 403, "NOT_CANCELABLE_PAYMENT");
+		user.post("/me/subscription/refund", null, 202);
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ? AND kind = 'refund'", keys[0], "failed");
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ? AND kind = 'refund'", keys[1], "done");
+		// 차액은 환불됐어도 월 요금이 남아 구독을 둔다
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("pro");
+		assertThat(subscription.path("refund").path("status").asString()).isEqualTo("failed");
+		assertThat(jdbc.sql("SELECT CONCAT(status, ' ', ended_reason IS NULL) FROM subscriptions WHERE id = UUID_TO_BIN(?)")
+			.param(id).query(String.class).single()).isEqualTo("active 1");
+		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+				"BILLING_REFUND_NOT_ALLOWED");
+	}
+
+	// 구독한 뒤 상위 요금제로 바꾸고 기준 결제와 차액 결제의 결제 키를 돌려준다
+	private String[] upgraded(Browser user) throws Exception {
+		confirmed(user);
+		onlyRenew(user);
+		long due = user.get("/billing/upgrade-quote?planKey=pro").path("amountDueMinor").asLong();
+		String checkout = user.post("/billing/checkouts", upgrade("pro", due), 202).path("checkout").path("id").asString();
+		awaitStatus(user, checkout, "succeeded");
+		String difference = jdbc.sql("SELECT payment_key FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)")
+			.param(checkout).query(String.class).single();
+		String base = jdbc.sql("SELECT payment_key FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND kind = 'charge' AND payment_key <> ?")
+			.params(user.userId, difference).query(String.class).single();
+		return new String[] { base, difference };
 	}
 
 	@Test
