@@ -4,21 +4,42 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import com.teamplespace.billing.TossFake;
 import com.teamplespace.billing.service.BillingProperties;
 import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.contracts.ContractSchemas;
@@ -27,7 +48,15 @@ import com.teamplespace.support.HttpIntegrationSupport;
 
 import tools.jackson.databind.JsonNode;
 
+@ExtendWith(OutputCaptureExtension.class)
 class BillingHttpTests extends HttpIntegrationSupport {
+
+	private static final String SECRET_KEY = "test_sk_billing_http_secret";
+
+	private static final String ENCRYPTION_KEY = Base64.getEncoder()
+		.encodeToString("billing-http-encryption-key-32by".getBytes(StandardCharsets.UTF_8));
+
+	private static final TossFake toss = startToss();
 
 	@Autowired
 	private JobQueue jobs;
@@ -39,7 +68,18 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	static void settings(DynamicPropertyRegistry properties) {
 		properties.add("teamplespace.billing.enabled", () -> true);
 		properties.add("teamplespace.billing.toss.client-key", () -> "test_ck_billing_http_secret");
-		properties.add("teamplespace.billing.toss.secret-key", () -> "test_sk_billing_http_secret");
+		properties.add("teamplespace.billing.toss.secret-key", () -> SECRET_KEY);
+		properties.add("teamplespace.billing.encryption-key", () -> ENCRYPTION_KEY);
+		properties.add("teamplespace.billing.toss.api-base", toss::base);
+		properties.add("teamplespace.billing.toss.fake-auth-url", () -> toss.base() + "/auth");
+		properties.add("teamplespace.billing.toss.timeout", () -> "2s");
+		properties.add("teamplespace.billing.retry-delay", () -> "300ms");
+		properties.add("teamplespace.billing.poll-interval", () -> "100ms");
+	}
+
+	@AfterAll
+	static void stopToss() {
+		toss.stop();
 	}
 
 	@Test
@@ -132,28 +172,264 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void checkoutIssuesTheBillingKeyOnceAndHidesTheKeys(CapturedOutput output) throws Exception {
+		Browser user = signup("카드 등록");
+		Browser other = signup("남의 결제");
+		JsonNode plans = user.get("/billing/plans");
+		assertThat(plans.path("termsVersion").asString()).isEqualTo("billing-2026-12-draft");
+		Map<String, Object> start = subscribe("basic");
+		String key = UUID.randomUUID().toString();
+		JsonNode started = user.request("POST", "/billing/checkouts", start, 201, key);
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStart", started.toString())).isEmpty();
+		JsonNode checkout = started.path("checkout");
+		String id = checkout.path("id").asString();
+		assertThat(checkout.path("status").asString()).isEqualTo("pending");
+		assertThat(checkout.path("kind").asString()).isEqualTo("subscribe");
+		assertThat(checkout.path("amountMinor").asLong()).isEqualTo(3500);
+		assertThat(started.path("toss").path("clientKey").asString()).isEqualTo("test_ck_billing_http_secret");
+		assertThat(started.path("toss").path("authUrl").asString()).isEqualTo(toss.base() + "/auth");
+		String customerKey = started.path("toss").path("customerKey").asString();
+		// 같은 멱등키는 같은 응답이고 다른 탭에서 다시 시작해도 같은 결제다
+		assertThat(user.request("POST", "/billing/checkouts", start, 201, key)).isEqualTo(started);
+		assertThat(user.post("/billing/checkouts", start, 200).path("checkout").path("id").asString()).isEqualTo(id);
+
+		Map<String, String> back = register(started, "success");
+		String authKey = back.get("authKey");
+		assertThat(back.get("customerKey")).isEqualTo(customerKey);
+		String confirm = "/billing/checkouts/" + id + "/confirm";
+		other.request("POST", confirm, back, 404);
+		JsonNode confirmed = user.request("POST", confirm, back, 202);
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStatus", confirmed.toString())).isEmpty();
+		assertThat(confirmed.path("checkout").path("status").asString()).isEqualTo("processing");
+		// 다시 보내거나 다른 탭의 인증 키가 와도 바꾸지 않는다
+		assertThat(user.request("POST", confirm, back, 200).path("checkout").path("status").asString()).isEqualTo("processing");
+		assertThat(user.request("POST", confirm, Map.of("authKey", "fake_ak_other_tab", "customerKey", customerKey), 200)
+			.path("checkout").path("status").asString()).isEqualTo("processing");
+		assertCode(user.post("/billing/checkouts", subscribe("pro"), 409), "BILLING_CHECKOUT_IN_PROGRESS");
+
+		awaitStep(id, "approve");
+		assertThat(toss.issued(customerKey)).isEqualTo(1);
+		String billingKey = toss.billingKey(customerKey);
+		var stored = jdbc.sql("""
+				SELECT b.billing_key_ciphertext, b.billing_key_hash, b.card_issuer_code, b.card_last4, c.auth_key_ciphertext
+				FROM checkout_sessions c JOIN billing_customers b ON b.id = c.customer_id WHERE c.id = UUID_TO_BIN(?)
+				""").param(id).query((rs, n) -> new Object[] { rs.getBytes(1), rs.getBytes(2), rs.getString(3), rs.getString(4),
+						rs.getBytes(5) }).single();
+		assertThat(new String((byte[]) stored[0], StandardCharsets.ISO_8859_1)).doesNotContain(billingKey);
+		assertThat((byte[]) stored[1]).isEqualTo(MessageDigest.getInstance("SHA-256").digest(billingKey.getBytes(StandardCharsets.UTF_8)));
+		assertThat(stored[2]).isEqualTo("61");
+		assertThat(stored[3]).isEqualTo("123*");
+		assertThat(stored[4]).as("인증 키는 빌링키를 저장하면 지운다").isNull();
+
+		JsonNode status = user.get("/billing/checkouts/" + id);
+		assertThat(status.path("checkout").path("status").asString()).isEqualTo("processing");
+		assertThat(status.path("subscription").isNull()).isTrue();
+		other.request("GET", "/billing/checkouts/" + id, null, 404);
+		// 키와 빌링키, 인증 키는 응답과 로그에 나오지 않는다
+		for (JsonNode body : List.of(started, confirmed, status, plans)) {
+			assertThat(body.toString()).doesNotContain(SECRET_KEY, billingKey, authKey, ENCRYPTION_KEY);
+		}
+		assertThat(output.getAll()).doesNotContain(SECRET_KEY, billingKey, authKey, ENCRYPTION_KEY).contains("빌링키를 저장했습니다");
+	}
+
+	@Test
+	void checkoutRequestsAreCheckedBeforeAnythingOpens() throws Exception {
+		Browser user = signup("결제 시작 확인");
+		Map<String, Object> basic = subscribe("basic");
+		assertCode(user.request("POST", "/billing/checkouts", basic, 400), "IDEMPOTENCY_KEY_REQUIRED");
+		assertCode(user.post("/billing/checkouts", subscribe("free"), 422), "VALIDATION_FAILED");
+		assertCode(user.post("/billing/checkouts", with(basic, "kind", "upgrade"), 422), "VALIDATION_FAILED");
+		assertCode(user.post("/billing/checkouts", with(basic, "termsAccepted", false), 422), "REQUIRED_CONSENT");
+		assertCode(user.post("/billing/checkouts", with(basic, "planVersion", "old"), 409), "VERSION_CONFLICT");
+		assertCode(user.post("/billing/checkouts", with(basic, "termsVersion", "old"), 409), "VERSION_CONFLICT");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isZero();
+
+		JsonNode first = user.post("/billing/checkouts", basic, 201);
+		String firstId = first.path("checkout").path("id").asString();
+		// 다른 요금제로 다시 시작하면 앞의 결제는 만료된다
+		JsonNode second = user.post("/billing/checkouts", subscribe("pro"), 201);
+		String secondId = second.path("checkout").path("id").asString();
+		assertThat(secondId).isNotEqualTo(firstId);
+		assertThat(second.path("checkout").path("amountMinor").asLong()).isEqualTo(7500);
+		assertThat(user.get("/billing/checkouts/" + firstId).path("checkout").path("status").asString()).isEqualTo("expired");
+		Map<String, String> back = register(first, "success");
+		assertCode(user.request("POST", "/billing/checkouts/" + firstId + "/confirm", back, 409), "BILLING_CHECKOUT_EXPIRED");
+
+		String confirm = "/billing/checkouts/" + secondId + "/confirm";
+		assertCode(user.request("POST", confirm, Map.of("authKey", back.get("authKey"), "customerKey", "x".repeat(30)), 422),
+				"VALIDATION_FAILED");
+		assertCode(user.request("POST", confirm, Map.of("customerKey", back.get("customerKey")), 422), "VALIDATION_FAILED");
+		// 카드 등록 시간이 지나면 확인을 받지 않는다
+		jdbc.sql("UPDATE checkout_sessions SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = UUID_TO_BIN(?)")
+			.param(secondId).update();
+		assertThat(user.get("/billing/checkouts/" + secondId).path("checkout").path("status").asString()).isEqualTo("expired");
+		assertCode(user.request("POST", confirm, back, 409), "BILLING_CHECKOUT_EXPIRED");
+		user.request("GET", "/billing/checkouts/" + UUID.randomUUID(), null, 404);
+	}
+
+	@Test
+	void issueFailuresEndTheCheckoutWithOurCodes() throws Exception {
+		Browser user = signup("발급 실패");
+		toss.failNext(403, "REJECT_CARD_COMPANY");
+		assertFailure(user, "success", "BILLING_CARD_DECLINED");
+		// 실패한 결제는 열린 결제가 아니라서 다시 시작할 수 있다
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		String id = started.path("checkout").path("id").asString();
+		user.request("POST", "/billing/checkouts/" + id + "/confirm",
+				Map.of("authKey", "fake_ak_not_from_the_page", "customerKey", started.path("toss").path("customerKey").asString()), 202);
+		JsonNode failed = awaitStatus(user, id, "failed");
+		assertThat(failed.path("checkout").path("failure").path("code").asString()).isEqualTo("BILLING_CARD_REGISTRATION_FAILED");
+		toss.failNext(401, "UNAUTHORIZED_KEY");
+		assertFailure(user, "success", "BILLING_PROVIDER_UNAVAILABLE");
+	}
+
+	@Test
+	void lostOrSlowIssueResponsesAreRetriedWithTheSameKey() throws Exception {
+		Browser dropped = signup("응답 유실");
+		toss.dropNext();
+		String customer = confirmed(dropped);
+		assertThat(toss.issued(customer)).isEqualTo(1);
+
+		Browser slow = signup("응답 지연");
+		toss.delayNext(Duration.ofSeconds(3));
+		customer = confirmed(slow);
+		assertThat(toss.issued(customer)).isEqualTo(1);
+		assertThat(jdbc.sql("SELECT attempts FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(slow.userId)
+			.query(Integer.class).single()).isGreaterThan(1);
+	}
+
+	@Test
 	void mixedOrUnknownSettingsStopTheServerWithoutShowingKeys() {
 		var plans = Map.of("free", new BillingProperties.Plan(0, Map.of("materialAi", 5L)));
-		var mixed = new BillingProperties(true, new BillingProperties.Toss("test_ck_hidden_value", "live_sk_hidden_value"), "v", plans);
+		var mixed = new BillingProperties(true, new BillingProperties.Toss("test_ck_hidden_value", "live_sk_hidden_value", "https://api.tosspayments.com", null, null), "v", plans, "t", null);
 		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(), mixed))
 			.isInstanceOf(IllegalStateException.class)
 			.hasMessageNotContaining("hidden_value");
 		assertThat(mixed.toString()).doesNotContain("hidden_value");
 		var typo = Map.of("free", new BillingProperties.Plan(0, Map.of("materialAI", 5L)));
 		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(),
-				new BillingProperties(false, new BillingProperties.Toss("", ""), "v", typo)))
+				new BillingProperties(false, new BillingProperties.Toss("", "", null, null, null), "v", typo, "t", null)))
 			.isInstanceOf(IllegalStateException.class);
 		var negativeLimit = Map.of("free", new BillingProperties.Plan(0, Map.of("materialAi", -1L)));
 		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(),
-				new BillingProperties(false, new BillingProperties.Toss("", ""), "v", negativeLimit)))
+				new BillingProperties(false, new BillingProperties.Toss("", "", null, null, null), "v", negativeLimit, "t", null)))
 			.isInstanceOf(IllegalStateException.class);
 		var negativeAmount = Map.of("free", new BillingProperties.Plan(-1, Map.of("materialAi", 5L)));
 		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(),
-				new BillingProperties(false, new BillingProperties.Toss("", ""), "v", negativeAmount)))
+				new BillingProperties(false, new BillingProperties.Toss("", "", null, null, null), "v", negativeAmount, "t", null)))
 			.isInstanceOf(IllegalStateException.class);
+		// 구독을 켜면 암호화 키가 32바이트여야 하고 대역 화면은 테스트 키와만 쓴다
+		var testKeys = new BillingProperties.Toss("test_ck_hidden_value", "test_sk_hidden_value", "https://api.tosspayments.com", null, null);
+		for (String key : Arrays.asList(null, "", "c2hvcnQ=", "not base64 hidden_value")) {
+			assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(), new BillingProperties(true, testKeys, "v", plans, "t", key)))
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessageNotContaining("hidden_value");
+		}
+		var liveFake = new BillingProperties.Toss("live_ck_hidden_value", "live_sk_hidden_value", "https://api.tosspayments.com",
+				"http://127.0.0.1:1/auth", null);
+		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(), new BillingProperties(true, liveFake, "v", plans, "t", ENCRYPTION_KEY)))
+			.isInstanceOf(IllegalStateException.class)
+			.hasMessageNotContaining("hidden_value");
+		var plainHttp = new BillingProperties.Toss("test_ck_hidden_value", "test_sk_hidden_value", "http://example.com", null, null);
+		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(), new BillingProperties(true, plainHttp, "v", plans, "t", ENCRYPTION_KEY)))
+			.isInstanceOf(IllegalStateException.class);
+		assertThat(new BillingProperties(true, testKeys, "v", plans, "t", ENCRYPTION_KEY).toString()).doesNotContain(ENCRYPTION_KEY);
 		// 키가 하나뿐이면 시작하지만 꺼진 상태다
 		assertThat(new BillingService(jdbc, Clock.systemUTC(),
-				new BillingProperties(true, new BillingProperties.Toss("live_ck_value", ""), "v", plans)).enabled()).isFalse();
+				new BillingProperties(true, new BillingProperties.Toss("live_ck_value", "", null, null, null), "v", plans, "t", null)).enabled()).isFalse();
+	}
+
+	private static Map<String, Object> subscribe(String planKey) {
+		Map<String, Object> body = new HashMap<>();
+		body.put("kind", "subscribe");
+		body.put("planKey", planKey);
+		body.put("planVersion", "2026-12-draft");
+		body.put("termsVersion", "billing-2026-12-draft");
+		body.put("termsAccepted", true);
+		return body;
+	}
+
+	private static Map<String, Object> with(Map<String, Object> body, String field, Object value) {
+		Map<String, Object> changed = new HashMap<>(body);
+		changed.put(field, value);
+		return changed;
+	}
+
+	private static void assertCode(JsonNode response, String code) {
+		assertThat(response.path("error").path("code").asString()).isEqualTo(code);
+	}
+
+	// 대역의 카드 등록 화면에서 고른 버튼의 돌아오는 주소 값을 읽는다
+	private static Map<String, String> register(JsonNode started, String choice) throws Exception {
+		String url = started.path("toss").path("authUrl").asString() + "?customerKey="
+				+ URLEncoder.encode(started.path("toss").path("customerKey").asString(), StandardCharsets.UTF_8)
+				+ "&successUrl=" + URLEncoder.encode("http://localhost:5174/billing/return?checkoutId=x", StandardCharsets.UTF_8)
+				+ "&failUrl=" + URLEncoder.encode("http://localhost:5174/billing/fail", StandardCharsets.UTF_8);
+		String page = HttpClient.newHttpClient()
+			.send(HttpRequest.newBuilder(URI.create(url)).build(), HttpResponse.BodyHandlers.ofString()).body();
+		Matcher link = Pattern.compile("id=\"" + choice + "\" href=\"([^\"]+)\"").matcher(page);
+		assertThat(link.find()).as(page).isTrue();
+		Map<String, String> values = new HashMap<>();
+		for (String pair : URI.create(link.group(1).replace("&amp;", "&")).getRawQuery().split("&")) {
+			String[] parts = pair.split("=", 2);
+			values.put(URLDecoder.decode(parts[0], StandardCharsets.UTF_8), URLDecoder.decode(parts[1], StandardCharsets.UTF_8));
+		}
+		values.remove("checkoutId");
+		return values;
+	}
+
+	private void assertFailure(Browser user, String choice, String code) throws Exception {
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		String id = started.path("checkout").path("id").asString();
+		user.request("POST", "/billing/checkouts/" + id + "/confirm", register(started, choice), 202);
+		JsonNode failed = awaitStatus(user, id, "failed");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStatus", failed.toString())).isEmpty();
+		assertThat(failed.path("checkout").path("failure").path("code").asString()).isEqualTo(code);
+		assertThat(failed.path("checkout").path("failure").path("retryable").asBoolean()).isTrue();
+	}
+
+	// 결제를 시작하고 카드 등록을 확인한 뒤 빌링키가 저장될 때까지 기다린다
+	private String confirmed(Browser user) throws Exception {
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		String id = started.path("checkout").path("id").asString();
+		user.request("POST", "/billing/checkouts/" + id + "/confirm", register(started, "success"), 202);
+		awaitStep(id, "approve");
+		return started.path("toss").path("customerKey").asString();
+	}
+
+	private JsonNode awaitStatus(Browser user, String id, String status) throws Exception {
+		long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+		JsonNode current = user.get("/billing/checkouts/" + id);
+		while (!current.path("checkout").path("status").asString().equals(status) && System.nanoTime() < until) {
+			Thread.sleep(100);
+			current = user.get("/billing/checkouts/" + id);
+		}
+		assertThat(current.path("checkout").path("status").asString()).isEqualTo(status);
+		return current;
+	}
+
+	private void awaitStep(String id, String step) throws Exception {
+		long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+		String current = null;
+		while (System.nanoTime() < until) {
+			current = jdbc.sql("SELECT CONCAT(status, ' ', COALESCE(step, '')) FROM checkout_sessions WHERE id = UUID_TO_BIN(?)")
+				.param(id).query(String.class).single();
+			if (current.equals("processing " + step) || current.startsWith("failed")) {
+				break;
+			}
+			Thread.sleep(100);
+		}
+		assertThat(current).isEqualTo("processing " + step);
+	}
+
+	private static TossFake startToss() {
+		try {
+			return TossFake.start(0, SECRET_KEY);
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException(ex);
+		}
 	}
 
 	private static void assertUsage(JsonNode usage, String metric, long used, long limit) {

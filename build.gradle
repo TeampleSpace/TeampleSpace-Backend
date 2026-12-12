@@ -46,3 +46,11 @@ tasks.named('test') {
 	inputs.dir('contracts')
 	inputs.dir('experiments/export/output')
 }
+
+// 토스페이먼츠 로컬 대역을 띄운다. 테스트 소스를 실행 경로로 쓰고 build/libs는 건드리지 않는다
+tasks.register('tossFake', JavaExec) {
+	group = 'application'
+	description = '토스페이먼츠 로컬 대역 서버를 띄운다'
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'com.teamplespace.billing.TossFake'
+}
