@@ -70,6 +70,7 @@ public class OAuthService {
 		var payload=json.readTree((String)saved.get("payload"));
 		var identity=gateway.exchange(provider,code,state,payload.get("nonce").asString(),secrets.decrypt(payload.get("verifier").asString()));
 		if(payload.get("purpose").asString().equals("reauth")) {
+			// 구글 재인증은 시작에서 막고 있다. 다시 열 때 인증 시각 확인이 빠지지 않게 남겨 둔다
 			if(provider.equals("google") && (identity.authenticatedAt()==null || identity.authenticatedAt().isBefore(Instant.parse(payload.get("startedAt").asString()).minusSeconds(5)))) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 			if(session.userId()==null || !session.userId().equals(auth.identityUser(provider,identity.subject()))) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 			return settings.origin()+"/account#reauthProof="+auth.proof(session).get("reauthProof");

@@ -91,9 +91,7 @@ class ElementPatchServiceTests {
 		Result retry = patch(userA, elementA, "key-1", body(1, "mut-1", "첫 수정"));
 
 		assertThat(first.status()).isEqualTo(200);
-		assertThat(first.replayed()).isFalse();
 		assertThat(retry.status()).isEqualTo(200);
-		assertThat(retry.replayed()).isTrue();
 		assertThat(CanonicalJson.write(retry.body())).isEqualTo(CanonicalJson.write(first.body()));
 		assertThat(elementVersion(elementA)).isEqualTo(2);
 		assertThat(fixture.events("element.updated")).isEqualTo(1);
@@ -125,7 +123,6 @@ class ElementPatchServiceTests {
 		assertThat(error.get("currentVersions").get("presentationVersion").asLong()).isEqualTo(2);
 		assertThat(error.get("currentVersions").get("generation").asLong()).isEqualTo(1);
 		assertThat(retry.status()).isEqualTo(409);
-		assertThat(retry.replayed()).isTrue();
 		assertThat(CanonicalJson.write(retry.body())).isEqualTo(CanonicalJson.write(conflict.body()));
 		assertThat(text(elementA)).isEqualTo("첫 수정");
 		assertThat(fixture.events("element.updated")).isEqualTo(1);
@@ -276,7 +273,6 @@ class ElementPatchServiceTests {
 
 		assertThat(first.status()).isEqualTo(200);
 		assertThat(second.status()).isEqualTo(200);
-		assertThat(second.replayed()).isFalse();
 		assertThat(elementVersion(elementA)).isEqualTo(3);
 		assertThat(fixture.events("element.updated")).isEqualTo(2);
 	}

@@ -142,7 +142,6 @@ public class MaterialAnalysis implements JobHandler {
 		columns.put("extractor", analysis.extractor());
 		columns.put("sourceUrl", analysis.sourceUrl());
 		columns.put("sourceTitle", analysis.sourceTitle());
-		// 요약 모델이 정해지면 여기서 summary를 채운다
 		UUID revisionId = materials.addRevision(row, job.requesterId(), columns);
 		int ordinal = 0;
 		for (Chunk chunk : analysis.chunks()) {

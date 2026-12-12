@@ -166,11 +166,15 @@
 | 파일 전송 | PUT uploadUrl | 파일 바이트 | 204 |
 | 이미지 등록 | POST /v1/projects/{projectId}/images | ProjectImageRequest | 201 ProjectImage |
 | 이미지 받기 | GET /v1/projects/{projectId}/images/{fileObjectId} | 없음 | 200 이미지 바이트 |
+| 이미지 목록 | GET /v1/projects/{projectId}/images | cursor, limit 선택 | 200 ProjectImageList |
 
 - PNG, JPEG, GIF, WebP를 한 장에 10MB까지 받는다. SVG는 받지 않는다. 형식과 한도는 `uploadTypes`의 kind image 항목으로 알린다
 - 이미지 등록은 활성 팀원만 할 수 있고 `Idempotency-Key`가 필수다. 실제 크기, 체크섬과 파일 내용의 형식을 검사해 다르면 `UPLOAD_REJECTED`다. 자료 파일로 준비한 업로드로 이미지를 등록하거나 그 반대면 `VALIDATION_FAILED`다
 - 메모 본문에는 `![설명](/v1/projects/{projectId}/images/{fileObjectId})`로 넣는다
 - 이미지 받기는 그 프로젝트의 활성 팀원만 할 수 있다. 메모 이미지, 조사 저장 때 복사한 이미지, 이미지 파일 자료의 원본을 받는다. 팀원이 아니거나 다른 프로젝트의 주소면 `NOT_FOUND`다. 지운 자료의 원본이면 `MATERIAL_DELETED`다. 확인한 형식의 `Content-Type`과 `X-Content-Type-Options: nosniff`로 응답하고 캐시는 매번 다시 확인한다
+- 이미지 목록은 슬라이드에 이미지를 놓을 때 고를 목록이다. 그 프로젝트의 활성 팀원만 조회하고 팀원이 아니면 `NOT_FOUND`다. 이미지 요소 추가가 받는 파일과 같은 기준으로, 이 프로젝트의 PNG, JPEG, WebP 중 지운 자료의 원본이 아닌 것만 나온다. 메모 이미지, 조사 저장 때 복사한 이미지, 이미지 파일 자료의 원본이 모두 나오고 GIF는 나오지 않는다
+- 목록은 최근에 올린 것부터 나온다. limit은 기본 30, 최대 100이다. cursor는 앞 페이지 마지막 항목의 `fileObjectId`이고, 형식이 틀리거나 이 프로젝트의 파일이 아니면 `INVALID_CURSOR`다
+- `fileName`은 올린 파일 이름이고 조사 저장 때 복사한 이미지처럼 올린 파일이 아니면 null이다. `materialId`는 이미지 파일 자료의 원본이면 그 자료이고 아니면 null이다
 
 ## 팀 메모
 

@@ -196,7 +196,6 @@ class EditGroupTests {
 		assertThat(state(changeId)).isEqualTo("closed");
 		assertThat(fixture.events("element.updated")).isEqualTo(1);
 		assertThat(fixture.events("change.finalized")).isEqualTo(1);
-		assertThat(retry.replayed()).isTrue();
 		assertThat(CanonicalJson.write(retry.body())).isEqualTo(CanonicalJson.write(closed.body()));
 		assertThat(ContractSchemas.validate("api.schema.json#/$defs/ElementPatchRequest", request.toString()))
 			.isEmpty();

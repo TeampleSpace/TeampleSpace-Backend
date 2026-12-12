@@ -27,6 +27,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.teamplespace.contracts.ContractSchemas;
+import com.teamplespace.platform.ai.ProviderUsage;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.processing.service.JobQueue.Claim;
@@ -70,6 +71,14 @@ class JobQueueTests {
 				case "retryable" -> throw new JobFailure("ANALYSIS_FAILED", "자료를 분석하지 못했어요.", true);
 				case "fatal" -> throw new JobFailure("MATERIAL_UNREADABLE", "파일을 읽을 수 없어요.", false);
 				case "crash" -> throw new IllegalStateException("예상하지 못한 오류");
+				case "usage" -> {
+					// 제공자를 두 번 부르고 첫 시도는 다시 시도할 수 있게 실패한다
+					ProviderUsage.record(1, 100, 20, 1);
+					ProviderUsage.record(1, 0, 0, 0);
+					if (job.attempt() == 1) {
+						throw new JobFailure("ANALYSIS_FAILED", "자료를 분석하지 못했어요.", true);
+					}
+				}
 				case "error" -> throw new AssertionError("예외가 아닌 오류");
 				case "settle-crash" -> throw new JobFailure("MATERIAL_UNREADABLE", "파일을 읽을 수 없어요.", false);
 				case "blocked" -> {
@@ -322,6 +331,29 @@ class JobQueueTests {
 		assertThat(job.get("attempt").asInt()).isEqualTo(3);
 		assertThat(queue.claim("w")).isEmpty();
 		assertThat(handler.settled).containsExactly(id + ":failed");
+	}
+
+	// 실패한 시도와 다시 한 시도에서 쓴 제공자 사용량을 모두 작업 행에 더하고 작업 응답에는 넣지 않는다
+	@Test
+	void providerUsageOfEveryAttemptIsAddedToTheJob() {
+		UUID id = register("usage");
+		queue.run(queue.claim("w").orElseThrow());
+		assertThat(status(id)).isEqualTo("queued");
+		clock.advance(Duration.ofSeconds(6));
+		queue.run(queue.claim("w").orElseThrow());
+		JsonNode job = view(id);
+		assertThat(job.get("status").asString()).isEqualTo("succeeded");
+		assertThat(jdbc.sql("""
+				SELECT ai_calls, ai_input_tokens, ai_output_tokens, ai_web_searches FROM jobs WHERE id = UUID_TO_BIN(?)
+				""").param(id.toString()).query((rs, row) -> List.of(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)))
+			.single()).containsExactly(4L, 200L, 40L, 2L);
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/Job", json.writeValueAsString(job))).isEmpty();
+		assertThat(job.toString()).doesNotContain("ai_").doesNotContain("Tokens");
+		// 사용량이 없는 작업은 0으로 남는다
+		UUID plain = register("ok");
+		queue.run(queue.claim("w").orElseThrow());
+		assertThat(jdbc.sql("SELECT ai_calls + ai_input_tokens + ai_output_tokens + ai_web_searches FROM jobs WHERE id = UUID_TO_BIN(?)")
+			.param(plain.toString()).query(Long.class).single()).isZero();
 	}
 
 	@Test

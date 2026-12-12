@@ -1,0 +1,32 @@
+{
+  "items": [
+    {
+      "fileObjectId": "0193a000-0000-7000-8000-0000000000f3",
+      "url": "/v1/projects/0193a000-0000-7000-8000-000000000001/images/0193a000-0000-7000-8000-0000000000f3",
+      "fileName": "설문 결과.png",
+      "mimeType": "image/png",
+      "sizeBytes": 48213,
+      "createdAt": "2026-12-12T09:30:00.000000Z",
+      "materialId": "0193a000-0000-7000-8000-0000000000a1"
+    },
+    {
+      "fileObjectId": "0193a000-0000-7000-8000-0000000000f2",
+      "url": "/v1/projects/0193a000-0000-7000-8000-000000000001/images/0193a000-0000-7000-8000-0000000000f2",
+      "fileName": "팀 사진.jpg",
+      "mimeType": "image/jpeg",
+      "sizeBytes": 215004,
+      "createdAt": "2026-12-12T09:10:00.000000Z",
+      "materialId": null
+    },
+    {
+      "fileObjectId": "0193a000-0000-7000-8000-0000000000f1",
+      "url": "/v1/projects/0193a000-0000-7000-8000-000000000001/images/0193a000-0000-7000-8000-0000000000f1",
+      "fileName": null,
+      "mimeType": "image/webp",
+      "sizeBytes": 30120,
+      "createdAt": "2026-12-12T09:00:00.000000Z",
+      "materialId": null
+    }
+  ],
+  "nextCursor": "0193a000-0000-7000-8000-0000000000f1"
+}
