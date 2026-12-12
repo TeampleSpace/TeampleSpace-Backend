@@ -276,6 +276,31 @@ class AuthIntegrationTests {
 		assertThat(codes).doesNotContainKey(browser.email);
 	}
 
+	@Test void unverifiedNaverEmailDoesNotBlockEmailSignup() throws Exception {
+		var naver=new Browser();
+		String naverUser=naverLogin(naver);
+		var owner=new Browser();owner.email=naver.email;
+		JsonNode user=owner.login();
+		assertThat(user.get("id").asString()).isNotEqualTo(naverUser);
+		assertThat(jdbc.sql("SELECT BIN_TO_UUID(id) FROM users WHERE primary_email=?").param(naver.email).query(String.class).list()).containsExactly(user.get("id").asString());
+	}
+
+	@Test void naverSignupWithExistingEmailCreatesSeparateAccount() throws Exception {
+		var owner=new Browser();JsonNode user=owner.login();
+		var naver=new Browser();naver.email=owner.email;
+		String naverUser=naverLogin(naver);
+		assertThat(naverUser).isNotEqualTo(user.get("id").asString());
+		assertThat(body(naver.send(get("/v1/me"),null)).get("email").isNull()).isTrue();
+	}
+
+	String naverLogin(Browser browser) throws Exception {
+		var request=new org.springframework.mock.web.MockHttpServletRequest();request.setCookies(browser.cookie);
+		var response=new MockHttpServletResponse();
+		auth.login(auth.session(request),"naver",UUID.randomUUID().toString(),browser.email,response);
+		browser.cookie=response.getCookie(AuthService.COOKIE);browser.bootstrap();
+		return body(browser.send(get("/v1/me"),null)).get("id").asString();
+	}
+
 	@Test void unsafeOAuthReturnToIsRejected() throws Exception {
 		var browser=new Browser();
 		for(String target:new String[]{"https://evil.example","//evil.example","/\\evil","/%2f%2fevil","/settings?x=1","/projects/a/b"}) {

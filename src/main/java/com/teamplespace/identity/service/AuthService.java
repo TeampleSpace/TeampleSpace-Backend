@@ -260,12 +260,14 @@ public class AuthService {
 		if (rotated != 1) throw new ApiException(ErrorCode.UNAUTHENTICATED);
 		UUID userId = identityUser(provider, subject);
 		if (userId == null) {
-			if (email != null && jdbc.sql("SELECT COUNT(*) FROM users WHERE primary_email=?").param(email).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.IDENTITY_CONFLICT);
+			// 네이버 이메일은 검증되지 않아 대표 이메일로 쓰지 않는다
+			boolean verified = email != null && !provider.equals("naver");
+			if (verified && jdbc.sql("SELECT COUNT(*) FROM users WHERE primary_email=?").param(email).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.IDENTITY_CONFLICT);
 			userId = UUID.randomUUID();
 			try {
-				jdbc.sql("INSERT INTO users (id,primary_email) VALUES (UUID_TO_BIN(?),?)").params(userId.toString(), email).update();
+				jdbc.sql("INSERT INTO users (id,primary_email) VALUES (UUID_TO_BIN(?),?)").params(userId.toString(), verified ? email : null).update();
 				jdbc.sql("INSERT INTO auth_identities (id,user_id,provider,subject,email,email_verified) VALUES (UUID_TO_BIN(?),UUID_TO_BIN(?),?,?,?,?)")
-					.params(UUID.randomUUID().toString(), userId.toString(), provider, subject, email, email != null && !provider.equals("naver")).update();
+					.params(UUID.randomUUID().toString(), userId.toString(), provider, subject, email, verified).update();
 			} catch (DuplicateKeyException ex) { throw new ApiException(ErrorCode.IDENTITY_CONFLICT); }
 		}
 		Map<String, Object> user = user(userId);
