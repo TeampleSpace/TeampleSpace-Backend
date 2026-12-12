@@ -168,6 +168,23 @@ class AuthIntegrationTests {
 		browser.login();
 	}
 
+	// 메일을 보내지 못하면 이메일 기준 횟수만 돌려주고 접속 주소와 브라우저 기준 횟수는 남긴다
+	@Test void failedMailRestoresOnlyEmailCounts() throws Exception {
+		String address=publicAddress();
+		var browser=new Browser(address);
+		String session=jdbc.sql("SELECT BIN_TO_UUID(id) FROM auth_sessions WHERE token_hash=?").param(secrets.hash(browser.cookie.getValue())).query(String.class).single();
+		doAnswer(invocation->{throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE,60);}).when(mail).send(eq(browser.email),anyString());
+		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),503,"PROVIDER_UNAVAILABLE");
+		assertThat(requests("email:"+browser.email)).isZero();
+		assertThat(requests("email-ip:"+browser.email+":"+address)).isZero();
+		assertThat(requests("ip:"+address)).isEqualTo(1);
+		assertThat(requests("browser:"+session)).isEqualTo(1);
+	}
+
+	int requests(String bucket) {
+		return jdbc.sql("SELECT requests FROM auth_rate_limits WHERE bucket_hash=?").param(secrets.hash(bucket)).query(Integer.class).single();
+	}
+
 	// 메일을 보내는 사이 제한 구간이 새로 시작됐으면 새 구간의 횟수는 건드리지 않는다
 	@Test void failedMailKeepsCountsOfANewWindow() throws Exception {
 		var browser=new Browser();
