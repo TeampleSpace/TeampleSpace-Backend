@@ -10,7 +10,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -129,11 +128,26 @@ public class AuthService {
 		return new Session(id, userId, token, expires);
 	}
 
-	@Transactional
+	// 코드를 커밋한 뒤 메일을 보낸다. 메일 서버가 느려도 DB 연결과 잠금을 잡고 있지 않는다
 	public Map<String, Object> challenge(HttpServletRequest request, String email, String purpose) {
 		if (!settings.mailEnabled()) throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE, 60);
 		String normalized = normalizeEmail(email);
-		if (!List.of("login", "reauth").contains(purpose)) throw new ApiException(ErrorCode.VALIDATION_FAILED);
+		if (!"login".equals(purpose) && !"reauth".equals(purpose)) throw new ApiException(ErrorCode.VALIDATION_FAILED);
+		String code = secrets.code();
+		Instant expires = Instant.now().plusSeconds(300);
+		UUID id = transaction.execute(status -> storeChallenge(request, normalized, purpose, code, expires));
+		try {
+			mail.send(normalized, code);
+		}
+		catch (RuntimeException ex) {
+			// 보내지 못한 코드는 지워 쓸 수 없게 하고 바로 다시 요청할 수 있게 한다
+			jdbc.sql("DELETE FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(id.toString()).update();
+			throw ex;
+		}
+		return Map.of("challengeId", id, "expiresAt", expires, "retryAfter", 60);
+	}
+
+	private UUID storeChallenge(HttpServletRequest request, String normalized, String purpose, String code, Instant expires) {
 		Session session = session(request);
 		if (session == null) throw new ApiException(ErrorCode.CSRF_INVALID);
 		if (purpose.equals("reauth")) {
@@ -155,14 +169,11 @@ public class AuthService {
 		if (jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=? AND created_at > UTC_TIMESTAMP(6)-INTERVAL 60 SECOND")
 				.param(normalized).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.RATE_LIMITED,60);
 		UUID id = UUID.randomUUID();
-		String code = secrets.code();
-		Instant expires = Instant.now().plusSeconds(300);
 		jdbc.sql("INSERT INTO auth_challenges (id,email_normalized,purpose,session_id,user_id,code_hash,state,expires_at)"
 				+ " VALUES (UUID_TO_BIN(?),?,?,UUID_TO_BIN(?),UUID_TO_BIN(?),?,'pending',?)")
 			.params(id.toString(), normalized, purpose, session.id().toString(), session.userId() == null ? null : session.userId().toString(),
 					secrets.hmac(id + ":" + code), Timestamp.from(expires)).update();
-		mail.send(normalized, code);
-		return Map.of("challengeId", id, "expiresAt", expires, "retryAfter", 60);
+		return id;
 	}
 
 	// 인증 요청 제한에 쓰는 접속 주소. 사용자를 구분할 수 없는 주소면 null이다
