@@ -216,18 +216,24 @@ public class JobQueue {
 		}));
 	}
 
-	// 선점한 작업 하나를 끝까지 처리한다
+	// 선점한 작업 하나를 끝까지 처리한다. 어떤 실패도 실행 스레드로 던지지 않고 로그에 남긴다
 	public void run(Claim claim) {
 		try {
-			Object output = handlers().get(claim.job().type()).execute(claim.job());
-			succeed(claim, output);
+			try {
+				Object output = handlers().get(claim.job().type()).execute(claim.job());
+				succeed(claim, output);
+			}
+			catch (JobFailure failure) {
+				fail(claim, failure);
+			}
+			catch (Throwable ex) {
+				log.warn("작업 처리 중 오류 jobId={} attempt={}", claim.job().id(), claim.attempt(), ex);
+				fail(claim, JobFailure.attemptsExhausted());
+			}
 		}
-		catch (JobFailure failure) {
-			fail(claim, failure);
-		}
-		catch (Exception ex) {
-			log.warn("작업 처리 중 오류 jobId={} attempt={}", claim.job().id(), claim.attempt(), ex);
-			fail(claim, JobFailure.attemptsExhausted());
+		catch (Throwable ex) {
+			// 결과를 기록하지 못했다. 임대가 끝나면 회수가 다시 대기로 돌리거나 끝낸다
+			log.error("작업 결과 기록 실패 jobId={} attempt={}", claim.job().id(), claim.attempt(), ex);
 		}
 	}
 
@@ -295,7 +301,19 @@ public class JobQueue {
 				""").param("now", now()).query(String.class).list();
 		int reaped = 0;
 		for (String id : expired) {
-			reaped += transaction.execute(status -> {
+			try {
+				reaped += reap(id);
+			}
+			catch (RuntimeException ex) {
+				// 한 건의 실패가 나머지 회수와 이번 주기의 새 작업 확인을 막지 않게 한다
+				log.warn("만료 작업 회수 실패 jobId={}", id, ex);
+			}
+		}
+		return reaped;
+	}
+
+	private int reap(String id) {
+		return transaction.execute(status -> {
 				Locked locked = lock(UUID.fromString(id));
 				LocalDateTime now = now();
 				if (locked == null || !locked.job().status().equals("running") || !locked.leaseExpiresAt().isBefore(now)) {
@@ -316,8 +334,6 @@ public class JobQueue {
 				}
 				return 1;
 			});
-		}
-		return reaped;
 	}
 
 	// 대기 중이면 바로 취소하고 실행 중이면 취소 요청만 남긴다. 끝난 작업은 그대로 돌려준다

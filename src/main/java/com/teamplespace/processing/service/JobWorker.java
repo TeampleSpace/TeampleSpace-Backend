@@ -1,5 +1,6 @@
 package com.teamplespace.processing.service;
 
+import java.time.Duration;
 import java.util.Optional;
 import java.util.Map;
 import java.util.UUID;
@@ -7,7 +8,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -31,10 +36,22 @@ public class JobWorker {
 
 	private final Map<JobQueue.Claim, FutureTask<Void>> running = new ConcurrentHashMap<>();
 
-	public JobWorker(JobQueue queue, @Value("${teamplespace.jobs.concurrency:2}") int concurrency) {
+	private static final Logger log = LoggerFactory.getLogger(JobWorker.class);
+
+	// 임대 연장은 다른 예약 작업이 늦어져도 밀리지 않게 자기 스레드에서 돈다
+	private final ScheduledExecutorService heartbeats = Executors.newSingleThreadScheduledExecutor(task -> {
+		Thread thread = new Thread(task, "job-heartbeat");
+		thread.setDaemon(true);
+		return thread;
+	});
+
+	public JobWorker(JobQueue queue, @Value("${teamplespace.jobs.concurrency:2}") int concurrency,
+			@Value("${teamplespace.jobs.heartbeat-interval:15s}") Duration heartbeatInterval) {
 		this.queue = queue;
 		this.concurrency = concurrency;
 		this.pool = Executors.newFixedThreadPool(concurrency);
+		long interval = heartbeatInterval.toMillis();
+		heartbeats.scheduleWithFixedDelay(this::heartbeat, interval, interval, TimeUnit.MILLISECONDS);
 	}
 
 	@Scheduled(fixedDelayString = "${teamplespace.jobs.poll-interval:1s}")
@@ -63,22 +80,28 @@ public class JobWorker {
 	}
 
 	// 취소를 확정한 뒤 실행에 중단을 알린다. 늦은 결과는 임대 검사에서 거절한다
-	@Scheduled(fixedDelayString = "${teamplespace.jobs.heartbeat-interval:15s}")
-	public void heartbeat() {
+	void heartbeat() {
 		running.forEach((claim, task) -> {
-			JobQueue.Lease lease = queue.heartbeat(claim);
-			if (lease == JobQueue.Lease.CANCEL_REQUESTED) {
-				queue.acknowledgeCancellation(claim);
-				task.cancel(true);
+			try {
+				JobQueue.Lease lease = queue.heartbeat(claim);
+				if (lease == JobQueue.Lease.CANCEL_REQUESTED) {
+					queue.acknowledgeCancellation(claim);
+					task.cancel(true);
+				}
+				else if (lease == JobQueue.Lease.LOST) {
+					task.cancel(true);
+				}
 			}
-			else if (lease == JobQueue.Lease.LOST) {
-				task.cancel(true);
+			catch (RuntimeException ex) {
+				// 예외가 나가면 예약 실행이 멈추므로 다음 주기에 다시 연장한다
+				log.warn("임대 연장 실패", ex);
 			}
 		});
 	}
 
 	@PreDestroy
 	void stop() {
+		heartbeats.shutdownNow();
 		pool.shutdownNow();
 	}
 
