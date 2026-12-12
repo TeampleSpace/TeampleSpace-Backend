@@ -112,6 +112,8 @@ public class CheckoutService {
 
 	private final SubscriptionService subscriptions;
 
+	private final BillingKeyDeletionService deletions;
+
 	// 토스 호출은 최대 65초라 공용 스케줄러가 아닌 전용 스레드에서 한다
 	private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
@@ -119,8 +121,9 @@ public class CheckoutService {
 
 	public CheckoutService(JdbcClient jdbc, ObjectMapper json, Clock clock, BillingService billing, TossClient toss,
 			IdempotencyStore idempotency, TransactionTemplate transaction, AuthService auth, SubscriptionService subscriptions,
-			@Value("${teamplespace.billing.retry-delay:10s}") Duration retryDelay) {
+			BillingKeyDeletionService deletions, @Value("${teamplespace.billing.retry-delay:10s}") Duration retryDelay) {
 		this.auth = auth;
+		this.deletions = deletions;
 		this.subscriptions = subscriptions;
 		this.jdbc = jdbc;
 		this.json = json;
@@ -469,19 +472,25 @@ public class CheckoutService {
 			BillingCipher.Sealed sealed = cipher().seal(issued.billingKey(), aad(claim.customerId()));
 			String number = issued.cardNumber();
 			if (claim.kind().equals("card_change")) {
-				// 이전 빌링키는 새 빌링키로 바꾼 뒤 작업기가 토스에서 지운다
+				// 이전 빌링키는 새 빌링키로 바꾼 뒤 작업기가 토스에서 지운다. 읽지 못하면 카드 변경은 그대로 하고 남긴다
 				jdbc.sql("""
-						INSERT INTO billing_key_deletions (id, customer_id, billing_key_ciphertext, billing_key_iv, billing_key_hash,
-						                                   state, next_attempt_at)
-						SELECT UUID_TO_BIN(:id), id, billing_key_ciphertext, billing_key_iv, billing_key_hash, 'pending', :now
-						FROM billing_customers
-						WHERE id = UUID_TO_BIN(:customer) AND billing_key_hash IS NOT NULL AND billing_key_hash <> :hash
+						SELECT billing_key_ciphertext, billing_key_iv FROM billing_customers
+						WHERE id = UUID_TO_BIN(?) AND billing_key_hash IS NOT NULL AND billing_key_hash <> ?
 						""")
-					.param("id", UUID.randomUUID().toString())
-					.param("now", utc(now))
-					.param("customer", claim.customerId().toString())
-					.param("hash", sha256(issued.billingKey()))
-					.update();
+					.params(claim.customerId().toString(), sha256(issued.billingKey()))
+					.query((rs, n) -> new byte[][] { rs.getBytes(1), rs.getBytes(2) })
+					.optional()
+					.ifPresent(old -> {
+						String key;
+						try {
+							key = cipher().open(old[0], old[1], aad(claim.customerId()));
+						}
+						catch (RuntimeException ex) {
+							log.error("이전 빌링키를 읽지 못해 지우지 않습니다 checkout={}", claim.id());
+							return;
+						}
+						deletions.enqueue(claim.user(), key);
+					});
 			}
 			jdbc.sql("""
 					UPDATE billing_customers SET billing_key_ciphertext = :ciphertext, billing_key_iv = :iv, billing_key_version = 1,

@@ -26,7 +26,7 @@ import com.teamplespace.billing.infra.TossClient;
 @Service
 public class BillingKeyDeletionService {
 
-	private record Deletion(UUID id, UUID customerId, byte[] billingKey, byte[] billingIv, int attempts, byte[] token) {
+	private record Deletion(UUID id, byte[] billingKey, byte[] billingIv, int attempts, byte[] token) {
 	}
 
 	private static final Logger log = LoggerFactory.getLogger(BillingKeyDeletionService.class);
@@ -62,6 +62,24 @@ public class BillingKeyDeletionService {
 		this.retryDelay = retryDelay;
 	}
 
+	// 빌링키를 토스에서 지우도록 맡긴다. 부른 쪽의 트랜잭션에 같이 저장된다
+	public void enqueue(UUID user, String billingKey) {
+		UUID id = UUID.randomUUID();
+		BillingCipher.Sealed sealed = new BillingCipher(billing.encryptionKey()).seal(billingKey, CheckoutService.aad(id));
+		jdbc.sql("""
+				INSERT INTO billing_key_deletions (id, user_id, billing_key_ciphertext, billing_key_iv, billing_key_hash, state,
+				                                   next_attempt_at)
+				VALUES (UUID_TO_BIN(:id), UUID_TO_BIN(:user), :ciphertext, :iv, :hash, 'pending', :now)
+				""")
+			.param("id", id.toString())
+			.param("user", user.toString())
+			.param("ciphertext", sealed.ciphertext())
+			.param("iv", sealed.iv())
+			.param("hash", CheckoutService.sha256(billingKey))
+			.param("now", utc(clock.instant()))
+			.update();
+	}
+
 	@Scheduled(fixedDelayString = "${teamplespace.billing.poll-interval:1s}")
 	public void poll() {
 		if (!billing.enabled() || !draining.compareAndSet(false, true)) {
@@ -88,14 +106,14 @@ public class BillingKeyDeletionService {
 	private Optional<Deletion> claim() {
 		LocalDateTime now = utc(clock.instant());
 		Optional<Deletion> found = jdbc.sql("""
-				SELECT BIN_TO_UUID(id), BIN_TO_UUID(customer_id), billing_key_ciphertext, billing_key_iv, attempts
+				SELECT BIN_TO_UUID(id), billing_key_ciphertext, billing_key_iv, attempts
 				FROM billing_key_deletions
 				WHERE state = 'pending' AND next_attempt_at <= :now AND (lease_expires_at IS NULL OR lease_expires_at < :now)
 				ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED
 				""")
 			.param("now", now)
-			.query((rs, n) -> new Deletion(UUID.fromString(rs.getString(1)), UUID.fromString(rs.getString(2)), rs.getBytes(3),
-					rs.getBytes(4), rs.getInt(5) + 1, CheckoutService.uuidBytes()))
+			.query((rs, n) -> new Deletion(UUID.fromString(rs.getString(1)), rs.getBytes(2), rs.getBytes(3), rs.getInt(4) + 1,
+					CheckoutService.uuidBytes()))
 			.optional();
 		found.ifPresent(deletion -> jdbc.sql("""
 				UPDATE billing_key_deletions SET lease_token = :token, lease_expires_at = :until, attempts = attempts + 1
@@ -112,7 +130,7 @@ public class BillingKeyDeletionService {
 		TossClient.Result result;
 		try {
 			String billingKey = new BillingCipher(billing.encryptionKey()).open(deletion.billingKey(), deletion.billingIv(),
-					CheckoutService.aad(deletion.customerId()));
+					CheckoutService.aad(deletion.id()));
 			result = toss.deleteBillingKey(billingKey);
 		}
 		catch (RuntimeException ex) {
