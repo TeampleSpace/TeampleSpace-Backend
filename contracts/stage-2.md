@@ -109,9 +109,9 @@
 - 확인 표시는 확인한 개정에 묶인다. 본문을 고쳐 새 개정이 생기면 `unverified`로 돌아가고 `verifiedBy`와 `verifiedAt`은 null이다. `verifiedBy`는 `createdBy`와 같은 `{ userId, name }`이다
 - PUT은 활성 팀원 누구나 할 수 있고 플래그와 무관하게 동작한다. `verified`가 false면 표시를 뗀다. 버전 검사와 `material.updated` 이벤트는 자료 수정과 같다. 버전이 다르면 `VERSION_CONFLICT`, 조사로 만들지 않은 자료는 `MATERIAL_STATE_CONFLICT`다
 - 대조 요청은 `featureFlags.materialVerification`이 true일 때 활성 팀원이 할 수 있고 꺼져 있으면 `SERVICE_UNAVAILABLE`이다. `Idempotency-Key`가 필요하고 사용자마다 한 시간에 20번까지다
-- `expectedRevisionId`가 현재 개정이 아니거나 조사로 만들지 않은 자료는 `MATERIAL_STATE_CONFLICT`다. 본문 끝 `## 출처` 목록과 `[n]` 인용이 없으면 `VALIDATION_FAILED`이고 작업을 만들지 않는다
+- `expectedRevisionId`가 현재 개정이 아니거나 조사로 만들지 않은 자료는 `MATERIAL_STATE_CONFLICT`다. 대조할 인용이 하나도 없으면 `VALIDATION_FAILED`이고 작업을 만들지 않는다
 - `type`은 `material_verification`, `targetType`은 `material`, `targetId`는 자료 식별자다. 최신 결과는 작업 목록을 `type=material_verification&targetType=material&targetId=자료`로 조회한다. 같은 자료의 분석 작업과 구분하려면 type을 함께 보낸다
-- 출처 목록의 번호와 주소, `[n]`이 붙은 문장을 짝지어 최대 20개까지 대조한다. 출처마다 페이지를 한 번 가져오며 링크 자료와 같은 차단 규칙을 쓰므로 내부 주소는 요청하지 않는다
+- `[n]`이 붙은 문장은 바로 뒤 `## 출처` 목록의 n번 주소와 짝짓는다. 조사를 이어 붙인 메모는 구간마다 그 구간의 출처 목록을 쓴다. 조사 수정이 만드는 `[n](<URL>)` 인용은 그 주소와 짝짓는다. 최대 20개까지 대조한다. 출처마다 페이지를 한 번 가져오며 링크 자료와 같은 차단 규칙을 쓰므로 내부 주소는 요청하지 않는다
 - 성공하면 `resultRef`에 `MaterialVerificationResult`가 담긴다. 문장마다 `supported`, `unsupported`, `unreachable`과 짧은 근거가 있고 가져오지 못한 출처의 문장은 `unreachable`이다
 - 대조 결과는 참고용이며 확인 표시를 바꾸지 않는다. 결과의 `revisionId`가 자료의 현재 개정과 다르면 이전 본문의 결과다
 - 제공자 호출 실패는 `JOB_VERIFICATION_PROVIDER_UNAVAILABLE`, 응답 형식 오류는 `JOB_VERIFICATION_INVALID_RESULT`, 요청자의 접근이 회수되면 `JOB_VERIFICATION_ACCESS_REVOKED`로 끝난다
