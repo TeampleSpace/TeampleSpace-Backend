@@ -8,7 +8,9 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -22,6 +24,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import com.teamplespace.billing.service.BillingProperties;
 import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.contracts.ContractSchemas;
+import com.teamplespace.platform.error.ApiException;
+import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.processing.service.JobQueue;
 import com.teamplespace.support.HttpIntegrationSupport;
 
@@ -132,6 +136,72 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void jobLimitsRefuseUntilAJobFailsOrIsCanceled() throws Exception {
+		Browser user = signup("작업 한도");
+		Browser other = signup("다른 팀원");
+		String project = createProject(user, "작업 한도");
+		join(user, other, project);
+		UUID me = UUID.fromString(user.userId);
+		String first = register(project, me, "presentation_generation", "queued");
+		assertRefused(() -> register(project, me, "presentation_generation", "queued"), "presentationGeneration", 1);
+		assertThat(jobCount(me, "presentation_generation")).isEqualTo(1);
+
+		// 다른 팀원의 요청은 내 사용량에 들어가지 않고 세지 않는 작업은 그대로 등록된다
+		register(project, UUID.fromString(other.userId), "presentation_generation", "queued");
+		register(project, me, "outline_generation", "queued");
+		register(project, me, "slide_revision", "queued");
+		assertUsage(user.get("/me/subscription").path("usage"), "presentationGeneration", 1, 1);
+
+		// 실패와 취소는 빠지므로 다시 요청할 수 있다
+		setStatus(first, "failed");
+		setStatus(register(project, me, "presentation_generation", "queued"), "canceled");
+		register(project, me, "presentation_generation", "succeeded");
+		assertRefused(() -> register(project, me, "presentation_generation", "queued"), "presentationGeneration", 1);
+
+		// 출처 대조와 발표 대본도 자료 요약과 조사 한도에서 센다
+		for (String type : List.of("material_summary", "material_research", "material_research", "material_verification",
+				"presentation_script")) {
+			register(project, me, type, "succeeded");
+		}
+		assertRefused(() -> register(project, me, "material_summary", "queued"), "materialAi", 5);
+		assertThat(jobCount(me, "material_summary")).isEqualTo(1);
+	}
+
+	@Test
+	void projectAndUploadLimitsRefuseWithoutCreating() throws Exception {
+		Browser user = signup("프로젝트 한도");
+		String key = UUID.randomUUID().toString();
+		String project = user.request("POST", "/projects", Map.of("name", "첫 프로젝트"), 201, key).path("id").asString();
+		// 같은 멱등키로 다시 보낸 요청은 다시 세지 않는다
+		assertThat(user.request("POST", "/projects", Map.of("name", "첫 프로젝트"), 201, key).path("id").asString())
+			.isEqualTo(project);
+		JsonNode refused = user.post("/projects", Map.of("name", "둘째 프로젝트"), 403);
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/ErrorResponse", refused.toString())).isEmpty();
+		assertError(refused.path("error"), "ownedProjects", 1, 1);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM projects WHERE owner_user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isEqualTo(1);
+
+		String uploads = "/projects/" + project + "/uploads";
+		long fileMax = 20971520;
+		List<String> prepared = new ArrayList<>();
+		for (int i = 0; i < 5; i++) {
+			prepared.add(user.request("POST", uploads, sized(fileMax), 201).path("uploadId").asString());
+		}
+		assertError(user.request("POST", uploads, sized(1), 403).path("error"), "uploadBytes", 104857600, 104857600);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM uploads WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isEqualTo(5);
+		// 만료된 업로드는 빠지므로 다시 올릴 수 있다
+		jdbc.sql("UPDATE uploads SET expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = UUID_TO_BIN(?)")
+			.param(prepared.get(0)).update();
+		user.request("POST", uploads, sized(1), 201);
+
+		// 프로젝트를 지우면 다시 만들 수 있다
+		long version = user.get("/projects/" + project).path("version").asLong();
+		user.request("DELETE", "/projects/" + project, Map.of("expectedVersion", version, "confirmationName", "첫 프로젝트"), 204);
+		user.post("/projects", Map.of("name", "둘째 프로젝트"), 201);
+	}
+
+	@Test
 	void mixedOrUnknownSettingsStopTheServerWithoutShowingKeys() {
 		var plans = Map.of("free", new BillingProperties.Plan(0, Map.of("materialAi", 5L)));
 		var mixed = new BillingProperties(true, new BillingProperties.Toss("test_ck_hidden_value", "live_sk_hidden_value"), "v", plans);
@@ -154,6 +224,39 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		// 키가 하나뿐이면 시작하지만 꺼진 상태다
 		assertThat(new BillingService(jdbc, Clock.systemUTC(),
 				new BillingProperties(true, new BillingProperties.Toss("live_ck_value", ""), "v", plans)).enabled()).isFalse();
+	}
+
+	private void assertRefused(Runnable request, String metric, long limit) {
+		assertThatThrownBy(request::run).isInstanceOfSatisfying(ApiException.class, ex -> {
+			assertThat(ex.code()).isEqualTo(ErrorCode.USAGE_LIMIT_EXCEEDED);
+			assertThat(ex.details()).containsEntry("metric", metric).containsEntry("limit", limit)
+				.containsEntry("used", limit).containsEntry("resetsAt", billing.period().end())
+				.containsEntry("planKey", "free");
+		});
+	}
+
+	// 프로젝트 수와 용량은 다시 채워지지 않아 resetsAt이 null이다
+	private static void assertError(JsonNode error, String metric, long limit, long used) {
+		assertThat(error.path("code").asString()).isEqualTo("USAGE_LIMIT_EXCEEDED");
+		assertThat(error.path("metric").asString()).isEqualTo(metric);
+		assertThat(error.path("limit").asLong()).isEqualTo(limit);
+		assertThat(error.path("used").asLong()).isEqualTo(used);
+		assertThat(error.path("resetsAt").isNull()).isTrue();
+		assertThat(error.path("planKey").asString()).isEqualTo("free");
+	}
+
+	private long jobCount(UUID requester, String type) {
+		return jdbc.sql("SELECT COUNT(*) FROM jobs WHERE requester_id = UUID_TO_BIN(?) AND type = ?")
+			.params(requester.toString(), type).query(Long.class).single();
+	}
+
+	private void setStatus(String job, String status) {
+		jdbc.sql("UPDATE jobs SET status = ? WHERE id = UUID_TO_BIN(?)").params(status, job).update();
+	}
+
+	private static Map<String, Object> sized(long bytes) {
+		return Map.of("kind", "material_pdf", "fileName", "big.pdf", "mimeType", "application/pdf", "sizeBytes", bytes,
+				"checksumSha256", "0".repeat(64));
 	}
 
 	private static void assertUsage(JsonNode usage, String metric, long used, long limit) {
