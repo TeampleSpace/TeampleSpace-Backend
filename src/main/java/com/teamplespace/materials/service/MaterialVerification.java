@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -242,18 +241,27 @@ public class MaterialVerification implements JobHandler {
 		}
 	}
 
+	// 글자 하나씩 바꿔 길이가 원문과 같다. 구간 위치를 원문에 그대로 쓴다
+	private static String lower(String text) {
+		char[] chars = text.toCharArray();
+		for (int i = 0; i < chars.length; i++) {
+			chars[i] = Character.toLowerCase(chars[i]);
+		}
+		return new String(chars);
+	}
+
 	// 긴 출처는 문장마다 글자쌍이 가장 많이 겹치는 구간을 돌아가며 골라 원문 순서로 잇는다
 	// ponytail: 글자쌍 겹침만 본다. 판정이 자주 어긋나면 문단 단위 검색이나 임베딩으로 바꾼다
 	static String passages(String text, List<String> claims, int max) {
 		if (text.length() <= max) {
 			return text;
 		}
-		String lower = text.toLowerCase(Locale.ROOT);
+		String lower = lower(text);
 		int step = WINDOW / 2;
 		int count = (text.length() - WINDOW) / step + 2;
 		List<List<Integer>> orders = new ArrayList<>();
 		for (String claim : claims) {
-			Set<String> pairs = pairs(claim.toLowerCase(Locale.ROOT));
+			Set<String> pairs = pairs(lower(claim));
 			int[] prefix = new int[lower.length() + 1];
 			for (int i = 0; i < lower.length(); i++) {
 				prefix[i + 1] = prefix[i] + (i + 1 < lower.length() && pairs.contains(lower.substring(i, i + 2)) ? 1 : 0);
