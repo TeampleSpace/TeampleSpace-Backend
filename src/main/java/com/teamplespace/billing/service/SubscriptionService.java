@@ -140,12 +140,13 @@ public class SubscriptionService {
 		}
 		Instant now = clock.instant();
 		// 정기 결제가 처리 중이거나 결제일이 지났으면 그 결제가 끝난 뒤 바꾼다
-		if (live.nextChargeAt() == null || !live.nextChargeAt().isAfter(now)) {
+		if (live.nextChargeAt() == null || !live.nextChargeAt().isAfter(now) || !live.end().isAfter(now)) {
 			throw new ApiException(ErrorCode.BILLING_CHECKOUT_IN_PROGRESS);
 		}
 		long periodDays = ChronoUnit.DAYS.between(live.start().atZone(PERIOD_ZONE), live.end().atZone(PERIOD_ZONE));
-		long remainingDays = Math.min(periodDays,
-				(Duration.between(now, live.end()).toSeconds() + Duration.ofDays(1).toSeconds() - 1) / Duration.ofDays(1).toSeconds());
+		// 초 미만도 남은 시간에 넣어 올림한다
+		long day = Duration.ofDays(1).toNanos();
+		long remainingDays = Math.min(periodDays, (Duration.between(now, live.end()).toNanos() + day - 1) / day);
 		long diff = plan.amountMinor() - live.amountMinor();
 		return new Quote(planKey, billing.properties().planVersion(), diff, remainingDays, periodDays,
 				diff * remainingDays / periodDays, billing.usage(actor, billing.current(actor), planKey));
