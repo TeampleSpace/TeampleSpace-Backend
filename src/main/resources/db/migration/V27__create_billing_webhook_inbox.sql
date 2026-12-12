@@ -18,3 +18,6 @@ CREATE TABLE billing_webhook_inbox (
     CONSTRAINT billing_webhook_inbox_provider_check CHECK (provider IN ('toss')),
     CONSTRAINT billing_webhook_inbox_state_check CHECK (state IN ('received', 'processed', 'ignored', 'failed'))
 ) ENGINE = InnoDB;
+
+-- 결제 상태 변경 웹훅은 결제 키로 거래를 찾는다
+ALTER TABLE billing_transactions ADD KEY billing_transactions_payment_key_idx (provider, payment_key);

@@ -611,7 +611,7 @@ public class CheckoutService {
 		return token;
 	}
 
-	private static byte[] sha256(String value) {
+	static byte[] sha256(String value) {
 		try {
 			return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
 		}
@@ -629,7 +629,7 @@ public class CheckoutService {
 		return value == null || value.length() <= max ? value : value.substring(0, max);
 	}
 
-	private static LocalDateTime utc(Instant instant) {
+	static LocalDateTime utc(Instant instant) {
 		return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
 	}
 }
