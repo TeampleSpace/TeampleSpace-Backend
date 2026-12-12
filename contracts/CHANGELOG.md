@@ -13,6 +13,12 @@
 - `verdict`에 `inconclusive`를 더한다. 출처가 4000자를 넘으면 문장과 겹치는 구간만 골라 판정하고, 그 안에서 근거를 찾지 못한 문장은 `unsupported` 대신 `inconclusive`와 안내 `note`를 담는다
 - 판정 프롬프트 버전이 `material-verification-v2`로 바뀐다. 오류 코드는 바뀌지 않는다
 
+## 2026-12-12 슬라이드 AI 수정 요청 제한
+
+- 같은 슬라이드에 진행 중인 AI 수정 작업이 있으면 새 요청은 `REQUEST_IN_PROGRESS`(409)와 `Retry-After`다. 다른 팀원의 요청도 같다
+- 새 작업은 사용자마다 한 시간에 20번까지 만든다. 넘으면 `RATE_LIMITED`(429)와 `Retry-After`다
+- 스키마와 오류 코드는 바뀌지 않는다
+
 ## 2026-12-12 슬라이드 이미지
 
 기준 커밋은 `e9adb3a`다.
