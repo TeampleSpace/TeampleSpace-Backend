@@ -34,7 +34,7 @@
 - canEmailReauth가 true일 때만 현재 계정 이메일로 재인증을 요청한다. 네이버 이메일은 검증된 주소로 간주하지 않는다. 그래서 네이버 가입자의 대표 이메일(email)은 null이고 같은 주소의 다른 가입을 막지 않는다
 - Google 소셜 재인증은 지원하지 않아 reauthEnabled가 false다. 검증된 계정 이메일이 있으면 이메일 코드로 재인증할 수 있다
 - 실제 메일과 제공자 설정이 없으면 기능을 비활성으로 알리고 요청은 거절한다
-- 인증 코드 요청에 purpose가 없거나 login, reauth가 아니면 422 VALIDATION_FAILED다. 메일은 코드를 저장한 뒤에 보내고, 보내지 못하면 그 코드를 지우고 503 PROVIDER_UNAVAILABLE과 Retry-After를 돌려준다. 이때는 기다리지 않고 다시 요청할 수 있다
+- 인증 코드 요청에 purpose가 없거나 login, reauth가 아니면 422 VALIDATION_FAILED다. 메일은 코드를 저장한 뒤에 보내고, 보내지 못하면 그 코드를 지우고 요청 제한 횟수에도 넣지 않으며 503 PROVIDER_UNAVAILABLE과 Retry-After를 돌려준다. 이때는 기다리지 않고 다시 요청할 수 있다
 
 ## 프로젝트와 팀
 
