@@ -225,14 +225,16 @@ public class PresentationGeneration implements JobHandler {
 		JsonNode generated = provider.generate(input.model(), json.writeValueAsString(prompt), PROMPT_VERSION.equals(input.promptVersion()));
 		Deck deck = parseResult(generated, itemCount);
 		List<SlideLayouts.SlideSource> slideSources = new ArrayList<>();
-		List<List<UUID>> slideMaterials = new ArrayList<>();
+		List<Picture> pictures = new ArrayList<>();
 		for (int index = 0; index < deck.slides().size(); index++) {
 			OutlineService.Item item = outline.items().get(deck.items().get(index) - 1);
 			JsonNode result = generated.path("slides").get(index);
 			JsonNode used = result.path("sourceNumbers");
 			// 출처 번호를 검증한 뒤 근거 자료를 고른다
 			String line = citations(used, item, evidence);
-			slideMaterials.add(used.valueStream().map(number -> evidence.get(number.asInt() - 1).reference().materialId()).toList());
+			Picture picture = picture(job.projectId(),
+					used.valueStream().map(number -> evidence.get(number.asInt() - 1).reference().materialId()).toList());
+			pictures.add(picture);
 			List<StackTrace.Step> steps = List.of();
 			if (used.size() == 1) {
 				Evidence source = evidence.get(used.get(0).asInt() - 1);
@@ -243,7 +245,7 @@ public class PresentationGeneration implements JobHandler {
 					steps = StackTrace.resolve(section, trace, source.note());
 				}
 			}
-			slideSources.add(new SlideLayouts.SlideSource(line, steps));
+			slideSources.add(new SlideLayouts.SlideSource(line, steps, picture != null));
 		}
 		try {
 			List<Slide> slides = SlideLayouts.buildSlides(json, deck, theme(design, deck.style(), template), slideSources);
@@ -253,10 +255,14 @@ public class PresentationGeneration implements JobHandler {
 			int first = slides.size() - 1 - deck.slides().size();
 			for (int index = 0; index < deck.slides().size(); index++) {
 				Slide slide = slides.get(first + index);
-				SlideLayouts.Element image = image(job.projectId(), slideMaterials.get(index), slide.elements());
-				if (image != null) {
+				Picture picture = pictures.get(index);
+				int[] spot = picture == null ? null : slot(slide.elements(), picture.width(), picture.height());
+				if (spot != null) {
+					ObjectNode content = json.createObjectNode().put("fileObjectId", picture.fileId()).put("alt", picture.title())
+						.put("url", "/v1/projects/" + job.projectId() + "/images/" + picture.fileId())
+						.put("materialId", picture.materialId().toString());
 					List<SlideLayouts.Element> elements = new ArrayList<>(slide.elements());
-					elements.add(image);
+					elements.add(new SlideLayouts.Element("image", spot[0], spot[1], spot[2], spot[3], content, json.createObjectNode()));
 					slides.set(first + index, new Slide(slide.layout(), elements));
 				}
 			}
@@ -267,9 +273,11 @@ public class PresentationGeneration implements JobHandler {
 		}
 	}
 
-	// 근거 자료 중 첫 이미지 파일 자료를 비율을 지켜 다른 요소와 겹치지 않는 빈 자리에 놓는다
-	// 빈 자리가 없거나 놓지 못하면 이미지 없이 만든다
-	private SlideLayouts.Element image(UUID projectId, List<UUID> materialIds, List<SlideLayouts.Element> elements) {
+	record Picture(String fileId, String title, UUID materialId, int width, int height) {
+	}
+
+	// 근거 자료 중 첫 이미지 파일 자료. 없거나 읽지 못하면 null이고 이미지 없이 만든다
+	private Picture picture(UUID projectId, List<UUID> materialIds) {
 		for (UUID materialId : materialIds) {
 			try {
 				var file = jdbc.sql("""
@@ -284,13 +292,7 @@ public class PresentationGeneration implements JobHandler {
 					continue;
 				}
 				int[] size = size(file.get()[1]);
-				int[] spot = spot(elements, size[0], size[1]);
-				if (spot == null) {
-					return null;
-				}
-				ObjectNode content = json.createObjectNode().put("fileObjectId", file.get()[0]).put("alt", file.get()[2])
-					.put("url", "/v1/projects/" + projectId + "/images/" + file.get()[0]).put("materialId", materialId.toString());
-				return new SlideLayouts.Element("image", spot[0], spot[1], spot[2], spot[3], content, json.createObjectNode());
+				return new Picture(file.get()[0], file.get()[2], materialId, size[0], size[1]);
 			}
 			catch (IOException | RuntimeException ex) {
 				log.warn("slide image placement skipped for material {}", materialId, ex);
@@ -299,15 +301,22 @@ public class PresentationGeneration implements JobHandler {
 		return null;
 	}
 
+	// 배치가 비워 둔 오른쪽 이미지 칸의 가운데에 비율을 지켜 놓는다. 칸이 막혀 있으면 다른 빈 자리를 찾는다
+	static int[] slot(List<SlideLayouts.Element> elements, int imageWidth, int imageHeight) {
+		double scale = Math.min((double) SlideLayouts.IMAGE_WIDTH / imageWidth, (double) SlideLayouts.IMAGE_HEIGHT / imageHeight);
+		int width = Math.max(1, (int) Math.round(imageWidth * scale));
+		int height = Math.max(1, (int) Math.round(imageHeight * scale));
+		int x = SlideLayouts.IMAGE_RIGHT - (SlideLayouts.IMAGE_WIDTH + width) / 2;
+		int y = (SlideLayouts.HEIGHT - height) / 2;
+		return hit(taken(elements), x, y, width, height) == null ? new int[] { x, y, width, height }
+				: spot(elements, imageWidth, imageHeight);
+	}
+
 	// 400x300 안에서 비율을 지킨 크기부터 줄여 가며 오른쪽 아래부터 빈 자리를 찾는다. 캔버스를 덮는 배경만 빼고
 	// 글상자와 도형에서 16 띄운다. 160x120 넓이보다 작아져도 자리가 없으면 null
-	// ponytail: 빈 자리만 찾고 글 영역을 줄이지는 않는다. 놓이는 비율이 낮으면 배치별 이미지 자리를 둔다
 	static int[] spot(List<SlideLayouts.Element> elements, int imageWidth, int imageHeight) {
 		int margin = 48;
-		int gap = 16;
-		List<SlideLayouts.Element> taken = elements.stream()
-			.filter(e -> e.x() > 0 || e.y() > 0 || e.width() < SlideLayouts.WIDTH || e.height() < SlideLayouts.HEIGHT)
-			.toList();
+		List<SlideLayouts.Element> taken = taken(elements);
 		for (double scale = Math.min(400.0 / imageWidth, 300.0 / imageHeight);; scale *= 0.9) {
 			int width = Math.max(1, (int) Math.round(imageWidth * scale));
 			int height = Math.max(1, (int) Math.round(imageHeight * scale));
@@ -317,22 +326,35 @@ public class PresentationGeneration implements JobHandler {
 			for (int y = SlideLayouts.HEIGHT - margin - height; y >= margin; y -= 8) {
 				int x = SlideLayouts.WIDTH - margin - width;
 				while (x >= margin) {
-					SlideLayouts.Element hit = null;
-					for (SlideLayouts.Element e : taken) {
-						if (x < e.x() + e.width() + gap && e.x() < x + width + gap && y < e.y() + e.height() + gap
-								&& e.y() < y + height + gap) {
-							hit = e;
-							break;
-						}
-					}
+					SlideLayouts.Element hit = hit(taken, x, y, width, height);
 					if (hit == null) {
 						return new int[] { x, y, width, height };
 					}
 					// 부딪힌 요소의 왼쪽으로 건너뛴다
-					x = Math.min(x - 8, hit.x() - gap - width);
+					x = Math.min(x - 8, hit.x() - GAP - width);
 				}
 			}
 		}
+	}
+
+	private static final int GAP = 16;
+
+	// 캔버스를 덮는 배경을 뺀 요소
+	private static List<SlideLayouts.Element> taken(List<SlideLayouts.Element> elements) {
+		return elements.stream()
+			.filter(e -> e.x() > 0 || e.y() > 0 || e.width() < SlideLayouts.WIDTH || e.height() < SlideLayouts.HEIGHT)
+			.toList();
+	}
+
+	// 자리에서 GAP 안으로 들어온 첫 요소
+	private static SlideLayouts.Element hit(List<SlideLayouts.Element> taken, int x, int y, int width, int height) {
+		for (SlideLayouts.Element e : taken) {
+			if (x < e.x() + e.width() + GAP && e.x() < x + width + GAP && y < e.y() + e.height() + GAP
+					&& e.y() < y + height + GAP) {
+				return e;
+			}
+		}
+		return null;
 	}
 
 	// 전체를 풀지 않고 머리만 읽어 가로와 세로를 얻는다

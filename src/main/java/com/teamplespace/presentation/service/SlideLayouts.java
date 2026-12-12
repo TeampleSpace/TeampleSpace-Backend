@@ -46,7 +46,8 @@ final class SlideLayouts {
 	record Element(String type, int x, int y, int width, int height, ObjectNode content, ObjectNode style) {
 	}
 
-	record SlideSource(String line, List<StackTrace.Step> steps) {
+	// image는 이 슬라이드에 근거 이미지를 놓을지다. 놓으면 글 영역을 줄여 오른쪽 이미지 칸을 비운다
+	record SlideSource(String line, List<StackTrace.Step> steps, boolean image) {
 	}
 
 	record Slide(String layout, List<Element> elements) {
@@ -54,6 +55,10 @@ final class SlideLayouts {
 
 	static final int WIDTH = 1280;
 	static final int HEIGHT = 720;
+	// 근거 이미지 칸. 4:3이고 오른쪽 끝을 본문 여백 64에 맞춘다
+	static final int IMAGE_WIDTH = 320;
+	static final int IMAGE_HEIGHT = 240;
+	static final int IMAGE_RIGHT = WIDTH - 64;
 	static final int DECK_TITLE_MAX = 40;
 	static final int SUBTITLE_MAX = 80;
 	static final int SLIDE_TITLE_MAX = 40;
@@ -196,7 +201,7 @@ final class SlideLayouts {
 
 	// sources는 구성 항목마다 출처 문구이고 없으면 null이다
 	static List<Slide> build(ObjectMapper json, Deck deck, Theme theme, List<String> sources) {
-		return buildSlides(json, deck, theme, deck.items().stream().map(item -> new SlideSource(sources.get(item - 1), List.of())).toList());
+		return buildSlides(json, deck, theme, deck.items().stream().map(item -> new SlideSource(sources.get(item - 1), List.of(), false)).toList());
 	}
 
 	static List<Slide> buildSlides(ObjectMapper json, Deck deck, Theme theme, List<SlideSource> sources) {
@@ -333,9 +338,25 @@ final class SlideLayouts {
 		Deck deck;
 		List<Element> out;
 		static final int BOTTOM = 640;
+		// 이미지 칸을 비울 때 왼쪽 EDGE부터 캔버스 오른쪽 끝까지를 이 비율로 줄인다. 줄인 오른쪽 끝은 칸에서 16 떨어진다
+		static final int EDGE = 40;
+		static final double SQUEEZE = (IMAGE_RIGHT - IMAGE_WIDTH - 16 - EDGE) / (double) (WIDTH - EDGE);
+		double squeeze = 1;
+		// 줄인 너비 때문에 글이 정한 줄 수를 넘었는지. 넘으면 그 배치는 줄여서 쓰지 않는다
+		boolean overflow;
+
+		// 줄인 가로 좌표. 캔버스 오른쪽 너머는 줄인 끝에 붙인다
+		int sx(int x) {
+			return squeeze == 1 || x <= EDGE ? x : EDGE + (int) Math.round((Math.min(x, WIDTH) - EDGE) * squeeze);
+		}
+
+		int sw(int w) {
+			return squeeze == 1 ? w : (int) (w * squeeze);
+		}
 
 		void begin() {
 			out = new ArrayList<>();
+			overflow = false;
 		}
 
 		Slide finish(String layout) {
@@ -369,12 +390,28 @@ final class SlideLayouts {
 
 		abstract void footer(String source, int page);
 
+		// 근거 이미지가 있으면 줄인 글 영역으로 먼저 맞춰 보고 어느 배치도 맞지 않으면 원래 너비로 만든다
+		// 스택 그림은 이미지보다 앞서서 줄인 폭에 그리지 못하면 원래 너비로 그린다
 		Slide content(Section s, int no, SlideSource source, int page, String previous) {
+			if (source.image()) {
+				squeeze = SQUEEZE;
+				Slide slide = lay(s, no, source, page, previous, false);
+				squeeze = 1;
+				if (slide != null && (source.steps().isEmpty() || slide.layout().equals("stack"))) {
+					return slide;
+				}
+			}
+			return lay(s, no, source, page, previous, true);
+		}
+
+		private Slide lay(Section s, int no, SlideSource source, int page, String previous, boolean plain) {
 			if (!source.steps().isEmpty()) {
 				begin();
 				if (stackStates(s, source.steps())) {
 					footer(source.line(), page);
-					return finish("stack");
+					if (!overflow) {
+						return finish("stack");
+					}
 				}
 			}
 			if ("stack".equals(s.layout()) && StackTrace.operationLabels(s)) {
@@ -399,8 +436,13 @@ final class SlideLayouts {
 				};
 				if (fits) {
 					footer(source.line(), page);
-					return finish(layout);
+					if (!overflow) {
+						return finish(layout);
+					}
 				}
+			}
+			if (!plain) {
+				return null;
 			}
 			begin();
 			plainList(s, no);
@@ -443,12 +485,12 @@ final class SlideLayouts {
 
 		private Fit rowBody(String text, int width, int available) {
 			for (int size = 20; size > 14; size--) {
-				Fit fit = new Fit(size, lines(text, width, size, false, false));
+				Fit fit = new Fit(size, lines(text, sw(width), size, false, false));
 				if (fit.height(1.4) <= available) {
 					return fit;
 				}
 			}
-			return new Fit(14, lines(text, width, 14, false, false));
+			return new Fit(14, lines(text, sw(width), 14, false, false));
 		}
 
 		private boolean stackStates(Section section, List<StackTrace.Step> steps) {
@@ -488,7 +530,8 @@ final class SlideLayouts {
 					boolean isTop = j == values.size() - 1;
 					box(x + 10, y, column - 20, cell, isTop ? t.accent() : t.surface(), 0, t.accent(), 2);
 					String color = isTop ? t.onAccent() : t.ink();
-					int labelWidth = isTop ? 40 : 0;
+					// 가로를 줄여도 TOP 글자 칸은 40을 지킨다
+					int labelWidth = isTop ? (int) Math.ceil(40 / squeeze) : 0;
 					if (isTop) {
 						tx(x + 16, y + (cell - 18) / 2, labelWidth, "TOP", 15, 13, 1, 700, color, "left", 1.2);
 					}
@@ -600,6 +643,15 @@ final class SlideLayouts {
 		}
 
 		void box(int x, int y, int w, int h, String fill, int radius, String stroke, int strokeWidth) {
+			// 캔버스 전체를 덮는 배경만 그대로 두고 띠와 격자도 줄인다
+			if (squeeze != 1 && (x > 0 || y > 0 || x + w < WIDTH || y + h < HEIGHT)) {
+				int left = sx(x);
+				w = sx(x + w) - left;
+				x = left;
+				if (w < 1) {
+					return;
+				}
+			}
 			ObjectNode style = json.createObjectNode().put("fill", fill).put("stroke", stroke).put("strokeWidth",
 					strokeWidth);
 			if (radius > 0) {
@@ -613,6 +665,20 @@ final class SlideLayouts {
 		}
 
 		void ring(int x, int y, int w, int h, String fill, String stroke, int strokeWidth) {
+			// 원은 원으로 남게 가운데를 옮기고 같은 비율로 줄인다. 줄인 끝을 넘는 장식은 그리지 않는다
+			if (squeeze != 1) {
+				int size = sw(w);
+				int center = sx(x + w / 2);
+				if (w == h) {
+					y += (h - size) / 2;
+					h = size;
+				}
+				x = center - size / 2;
+				w = size;
+				if (x + w > sx(WIDTH)) {
+					return;
+				}
+			}
 			ObjectNode style = json.createObjectNode().put("fill", fill).put("stroke", stroke).put("strokeWidth",
 					strokeWidth);
 			out.add(new Element("shape", x, y, w, h, json.createObjectNode().put("shape", "ellipse"), style));
@@ -642,7 +708,12 @@ final class SlideLayouts {
 		}
 
 		Fit fit(String value, int w, int max, int min, int lines, int weight, boolean title) {
-			return SlideLayouts.fit(value, w, max, min, lines, weight >= 600, title && display());
+			Fit f = SlideLayouts.fit(value, sw(w), max, min, lines, weight >= 600, title && display());
+			if (squeeze != 1 && f.lines() > lines
+					&& SlideLayouts.fit(value, w, max, min, lines, weight >= 600, title && display()).lines() <= lines) {
+				overflow = true;
+			}
+			return f;
 		}
 
 		void put(int x, int y, int w, String value, Fit f, int weight, String color, String align, double lh,
@@ -652,8 +723,8 @@ final class SlideLayouts {
 			ObjectNode style = json.createObjectNode().put("fontFamily", wide ? t.display() : t.font())
 				.put("fontSize", f.size()).put("fontWeight", used).put("color", color).put("align", align)
 				.put("lineHeight", lh);
-			String text = broken(value, w, f.size(), used >= 600, wide);
-			out.add(new Element("text", x, y, w, f.height(lh), json.createObjectNode().put("text", text), style));
+			String text = broken(value, sw(w), f.size(), used >= 600, wide);
+			out.add(new Element("text", sx(x), y, sw(w), f.height(lh), json.createObjectNode().put("text", text), style));
 		}
 
 		// 좁은 칸에 한 줄로 들어가는 수치만 쓰고, 안 들어가면 대신 쓸 글을 돌려준다
@@ -1877,7 +1948,7 @@ final class SlideLayouts {
 
 		@Override
 		void footer(String source, int page) {
-			boolean split = out.stream().anyMatch(e -> e.type().equals("shape") && e.x() == 640 && e.width() == 640);
+			boolean split = out.stream().anyMatch(e -> e.type().equals("shape") && e.x() == sx(640) && e.x() + e.width() == sx(WIDTH));
 			if (source != null) {
 				tx(64, 676, split ? 540 : 900, source, 13, 12, 1, 500, t.muted(), "left", 1.4);
 			}
