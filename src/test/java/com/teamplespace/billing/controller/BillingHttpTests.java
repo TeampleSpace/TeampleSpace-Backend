@@ -1414,8 +1414,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(done.path("subscription").path("paymentMethod").isNull()).isFalse();
 		assertThat(toss.approved()).isEqualTo(approved);
 		assertThat(hash(user)).isNotEqualTo(oldHash).isEqualTo(sha256(toss.billingKey(customerKey)));
-		awaitValue("SELECT state FROM billing_key_deletions WHERE customer_id = (SELECT id FROM billing_customers WHERE customer_key = ?)",
-				customerKey, "done");
+		awaitValue("SELECT state FROM billing_key_deletions WHERE user_id = UUID_TO_BIN(?)", user.userId, "done");
 		assertThat(toss.deleted(oldKey)).isTrue();
 		assertThat(jdbc.sql("SELECT CONCAT(attempts, ' ', billing_key_ciphertext IS NULL) FROM billing_key_deletions WHERE billing_key_hash = ?")
 			.param(oldHash).query(String.class).single()).isEqualTo("2 1");
