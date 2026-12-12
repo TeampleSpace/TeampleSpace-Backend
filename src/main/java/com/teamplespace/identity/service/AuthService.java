@@ -8,6 +8,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -135,19 +136,27 @@ public class AuthService {
 		if (!"login".equals(purpose) && !"reauth".equals(purpose)) throw new ApiException(ErrorCode.VALIDATION_FAILED);
 		String code = secrets.code();
 		Instant expires = Instant.now().plusSeconds(300);
-		UUID id = transaction.execute(status -> storeChallenge(request, normalized, purpose, code, expires));
+		Stored stored = transaction.execute(status -> storeChallenge(request, normalized, purpose, code, expires));
 		try {
 			mail.send(normalized, code);
 		}
 		catch (RuntimeException ex) {
-			// 보내지 못한 코드는 지워 쓸 수 없게 하고 바로 다시 요청할 수 있게 한다
-			jdbc.sql("DELETE FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(id.toString()).update();
+			// 보내지 못한 코드는 지우고 요청 제한 횟수도 돌려줘 메일이 회복되면 바로 다시 요청할 수 있게 한다
+			transaction.executeWithoutResult(status -> {
+				jdbc.sql("DELETE FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(stored.id().toString()).update();
+				stored.buckets().forEach(bucket -> jdbc.sql("UPDATE auth_rate_limits SET requests=requests-1 WHERE bucket_hash=? AND requests>0")
+					.param(secrets.hash(bucket)).update());
+			});
 			throw ex;
 		}
-		return Map.of("challengeId", id, "expiresAt", expires, "retryAfter", 60);
+		return Map.of("challengeId", stored.id(), "expiresAt", expires, "retryAfter", 60);
 	}
 
-	private UUID storeChallenge(HttpServletRequest request, String normalized, String purpose, String code, Instant expires) {
+	// 저장한 코드와 이번 요청을 센 요청 제한 이름
+	private record Stored(UUID id, Collection<String> buckets) {
+	}
+
+	private Stored storeChallenge(HttpServletRequest request, String normalized, String purpose, String code, Instant expires) {
 		Session session = session(request);
 		if (session == null) throw new ApiException(ErrorCode.CSRF_INVALID);
 		if (purpose.equals("reauth")) {
@@ -156,16 +165,18 @@ public class AuthService {
 					.params(session.userId().toString(), normalized).query(Integer.class).single() == 0) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 		}
 		String client = clientKey(request, settings.proxySecret());
+		Map<String, Integer> limits = new LinkedHashMap<>();
 		if (client != null) {
 			// 한 주소에서 다른 사람 주소의 몫을 다 쓰지 못하게 주소별로 나눈다
-			rateLimit("ip:" + client, 30, 3600);
-			rateLimit("email-ip:" + normalized + ":" + client, 5, 3600);
-			rateLimit("email:" + normalized, 15, 3600);
+			limits.put("ip:" + client, 30);
+			limits.put("email-ip:" + normalized + ":" + client, 5);
+			limits.put("email:" + normalized, 15);
 		}
 		else {
-			rateLimit("email:" + normalized, 5, 3600);
+			limits.put("email:" + normalized, 5);
 		}
-		rateLimit("browser:" + session.id(), 10, 3600);
+		limits.put("browser:" + session.id(), 10);
+		limits.forEach((bucket, max) -> rateLimit(bucket, max, 3600));
 		if (jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=? AND created_at > UTC_TIMESTAMP(6)-INTERVAL 60 SECOND")
 				.param(normalized).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.RATE_LIMITED,60);
 		UUID id = UUID.randomUUID();
@@ -173,7 +184,7 @@ public class AuthService {
 				+ " VALUES (UUID_TO_BIN(?),?,?,UUID_TO_BIN(?),UUID_TO_BIN(?),?,'pending',?)")
 			.params(id.toString(), normalized, purpose, session.id().toString(), session.userId() == null ? null : session.userId().toString(),
 					secrets.hmac(id + ":" + code), Timestamp.from(expires)).update();
-		return id;
+		return new Stored(id, limits.keySet());
 	}
 
 	// 인증 요청 제한에 쓰는 접속 주소. 사용자를 구분할 수 없는 주소면 null이다
