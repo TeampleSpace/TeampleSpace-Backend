@@ -56,6 +56,7 @@ import com.teamplespace.billing.TossFake;
 import com.teamplespace.billing.service.BillingProperties;
 import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.billing.service.BillingWebhookService;
+import com.teamplespace.billing.service.RefundService;
 import com.teamplespace.billing.service.RenewalService;
 import com.teamplespace.billing.infra.TossClient;
 import com.teamplespace.contracts.ContractSchemas;
@@ -90,6 +91,9 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	@Autowired
 	private TossClient tossClient;
+
+	@Autowired
+	private RefundService refunds;
 
 	@Autowired
 	private TransactionTemplate transactions;
@@ -1124,6 +1128,72 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	private void setStatus(String job, String status) {
 		jdbc.sql("UPDATE jobs SET status = ? WHERE id = UUID_TO_BIN(?)").params(status, job).update();
+	}
+
+	@Test
+	void tossCancelsAPaymentOnceForTheSameKey() throws Exception {
+		Browser user = signup("결제 취소 호출");
+		confirmed(user);
+		String paymentKey = jdbc.sql("SELECT payment_key FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(user.userId).query(String.class).single();
+		int before = toss.canceled();
+		String key = UUID.randomUUID().toString();
+		TossClient.Result first = tossClient.cancel(paymentKey, "구독 환불", key);
+		assertThat(first).isInstanceOfSatisfying(TossClient.Paid.class,
+				paid -> assertThat(paid.status()).isEqualTo("CANCELED"));
+		// 같은 키는 처음 결과이고 다른 키는 이미 취소됐다고 답한다
+		assertThat(tossClient.cancel(paymentKey, "구독 환불", key)).isEqualTo(first);
+		assertThat(tossClient.cancel(paymentKey, "구독 환불", UUID.randomUUID().toString()))
+			.isEqualTo(new TossClient.Failure(400, "ALREADY_CANCELED_PAYMENT", false));
+		assertThat(toss.canceled()).isEqualTo(before + 1);
+		assertThat(tossClient.cancel("fake_pk_missing", "구독 환불", UUID.randomUUID().toString()))
+			.isEqualTo(new TossClient.Failure(404, "NOT_FOUND_PAYMENT", false));
+
+		// 응답을 못 받으면 결과 불명이고 같은 키로 다시 부르면 취소된 결과를 받는다
+		Browser other = signup("결제 취소 끊김");
+		confirmed(other);
+		String otherKey = jdbc.sql("SELECT payment_key FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(other.userId).query(String.class).single();
+		toss.failNextCancel(500, "FAILED_INTERNAL_SYSTEM_PROCESSING");
+		assertThat(tossClient.cancel(otherKey, "구독 환불", UUID.randomUUID().toString()))
+			.isEqualTo(new TossClient.Failure(500, "FAILED_INTERNAL_SYSTEM_PROCESSING", true));
+		String dropped = UUID.randomUUID().toString();
+		toss.delayNextCancel(Duration.ZERO, true);
+		assertThat(tossClient.cancel(otherKey, "구독 환불", dropped)).isEqualTo(new TossClient.Failure(0, null, true));
+		assertThat(tossClient.cancel(otherKey, "구독 환불", dropped)).isInstanceOfSatisfying(TossClient.Paid.class,
+				paid -> assertThat(paid.status()).isEqualTo("CANCELED"));
+		assertThat(toss.canceled()).isEqualTo(before + 2);
+	}
+
+	@Test
+	void refundsNeedARecentPaymentAndNoAiJobsSince() throws Exception {
+		Browser user = signup("환불 가능 여부");
+		UUID me = UUID.fromString(user.userId);
+		assertThat(refunds.eligibility(me)).isNull();
+		confirmed(user);
+		Instant paid = jdbc.sql("SELECT approved_at FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(user.userId).query((rs, n) -> rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC)).single();
+		Instant deadline = paid.plus(Duration.ofDays(7));
+		assertThat(refunds.eligibility(me)).isEqualTo(new RefundService.Eligibility(true, null, deadline));
+
+		// 실패한 작업, 한도를 쓰지 않는 작업, 결제 전의 작업은 세지 않는다
+		String project = createProject(user, "환불 확인");
+		register(project, me, "material_summary", "failed");
+		register(project, me, "outline_generation", "succeeded");
+		String job = register(project, me, "material_research", "succeeded");
+		jdbc.sql("UPDATE jobs SET created_at = ? WHERE id = UUID_TO_BIN(?)")
+			.params(LocalDateTime.ofInstant(paid, ZoneOffset.UTC).minusSeconds(1), job).update();
+		assertThat(refunds.eligibility(me).eligible()).isTrue();
+
+		jdbc.sql("UPDATE jobs SET created_at = ? WHERE id = UUID_TO_BIN(?)")
+			.params(LocalDateTime.ofInstant(paid, ZoneOffset.UTC), job).update();
+		assertThat(refunds.eligibility(me)).isEqualTo(new RefundService.Eligibility(false, "used", deadline));
+
+		// 7일이 지나면 사용 여부와 관계없이 기간이 지난 것이다
+		jdbc.sql("UPDATE billing_transactions SET approved_at = approved_at - INTERVAL 7 DAY WHERE user_id = UUID_TO_BIN(?)")
+			.param(user.userId).update();
+		assertThat(refunds.eligibility(me)).isEqualTo(new RefundService.Eligibility(false, "period_passed",
+				deadline.minus(Duration.ofDays(7))));
 	}
 
 	private static Map<String, Object> sized(long bytes) {
