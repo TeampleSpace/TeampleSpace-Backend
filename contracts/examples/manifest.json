@@ -730,6 +730,26 @@
     "valid": true
   },
   {
+    "example": "subscription-cancel-scheduled.json",
+    "schema": "billing.schema.json#/$defs/SubscriptionReply",
+    "valid": true
+  },
+  {
+    "example": "subscription-downgrade-scheduled.json",
+    "schema": "billing.schema.json#/$defs/SubscriptionReply",
+    "valid": true
+  },
+  {
+    "example": "upgrade-quote.json",
+    "schema": "billing.schema.json#/$defs/UpgradeQuote",
+    "valid": true
+  },
+  {
+    "example": "checkout-upgrade.json",
+    "schema": "billing.schema.json#/$defs/CheckoutStatus",
+    "valid": true
+  },
+  {
     "example": "checkout-start.json",
     "schema": "billing.schema.json#/$defs/CheckoutStart",
     "valid": true

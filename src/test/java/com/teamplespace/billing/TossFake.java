@@ -159,7 +159,7 @@ public final class TossFake {
 		return lastBillingKey.get(customerKey);
 	}
 
-	// 카드 등록 화면. 성공, 결제 때 카드 거절, 등록 실패 세 가지로 돌려보낸다
+	// 카드 등록 화면. 성공, 결제 때 카드 거절, 정기 결제 때만 카드 거절, 등록 실패 네 가지로 돌려보낸다
 	private void auth(HttpExchange http) throws IOException {
 		Map<String, String> query = query(http.getRequestURI());
 		String customerKey = query.get("customerKey");
@@ -171,16 +171,20 @@ public final class TossFake {
 		}
 		String ok = "fake_ak_" + UUID.randomUUID();
 		String decline = "fake_ak_decline_" + UUID.randomUUID();
+		String renewalDecline = "fake_ak_renewal_decline_" + UUID.randomUUID();
 		authKeys.put(ok, customerKey);
 		authKeys.put(decline, customerKey);
+		authKeys.put(renewalDecline, customerKey);
 		String page = """
 				<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>카드 등록 대역</title></head>
 				<body><h1>카드 등록 대역</h1><p>테스트 결제만 흉내 냅니다. 카드 정보를 입력하지 않습니다.</p>
 				<p><a id="success" href="%s">카드 등록 성공</a></p>
 				<p><a id="decline" href="%s">등록은 되고 결제 때 카드 거절</a></p>
+				<p><a id="renewal-decline" href="%s">첫 결제는 되고 정기 결제 때 카드 거절</a></p>
 				<p><a id="fail" href="%s">카드 등록 실패</a></p></body></html>
 				""".formatted(html(append(successUrl, "customerKey=" + enc(customerKey) + "&authKey=" + enc(ok))),
 				html(append(successUrl, "customerKey=" + enc(customerKey) + "&authKey=" + enc(decline))),
+				html(append(successUrl, "customerKey=" + enc(customerKey) + "&authKey=" + enc(renewalDecline))),
 				html(append(failUrl, "code=REJECT_CARD_COMPANY&message=" + enc("카드사에서 등록을 거절했어요"))));
 		send(http, 200, "text/html; charset=utf-8", page);
 	}
@@ -189,7 +193,7 @@ public final class TossFake {
 		replay(http, steps, this::billing);
 	}
 
-	// 자동결제 승인. 거절용 빌링키는 카드사 거절로 답한다
+	// 자동결제 승인. 거절용 빌링키는 카드사 거절로 답하고 정기 결제 거절용 빌링키는 정기 결제 주문만 거절한다
 	private void approve(HttpExchange http) throws IOException {
 		String billingKey = URLDecoder.decode(http.getRequestURI().getRawPath().substring("/v1/billing/".length()),
 				StandardCharsets.UTF_8);
@@ -295,7 +299,9 @@ public final class TossFake {
 		if (payments.containsKey(orderId)) {
 			return failure(400, "DUPLICATED_ORDER_ID");
 		}
-		if (billingKey.startsWith("fake_bk_decline_")) {
+		// 서버의 정기 결제 주문 번호는 r로 시작한다
+		if (billingKey.startsWith("fake_bk_decline_")
+				|| (billingKey.startsWith("fake_bk_renewal_decline_") && orderId.startsWith("r"))) {
 			return failure(403, "REJECT_CARD_PAYMENT");
 		}
 		ObjectNode payment = JSON.createObjectNode()
@@ -327,7 +333,8 @@ public final class TossFake {
 		if (authKey == null || authKey.length() > 300 || !customerKey.equals(authKeys.remove(authKey))) {
 			return failure(400, "INVALID_BILL_KEY_REQUEST");
 		}
-		String billingKey = (authKey.startsWith("fake_ak_decline_") ? "fake_bk_decline_" : "fake_bk_") + UUID.randomUUID();
+		String billingKey = (authKey.startsWith("fake_ak_decline_") ? "fake_bk_decline_"
+				: authKey.startsWith("fake_ak_renewal_decline_") ? "fake_bk_renewal_decline_" : "fake_bk_") + UUID.randomUUID();
 		issued.computeIfAbsent(customerKey, ignored -> new AtomicInteger()).incrementAndGet();
 		lastBillingKey.put(customerKey, billingKey);
 		billingKeys.put(billingKey, customerKey);

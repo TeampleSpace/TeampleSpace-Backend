@@ -9,6 +9,7 @@
   "nextChargeAt": "2027-01-15T09:05:40Z",
   "paymentMethod": { "cardCompany": "현대", "last4": "123*" },
   "retry": { "attempt": 1, "maxAttempts": 3, "nextAttemptAt": "2027-01-15T09:05:40Z" },
+  "pendingPlan": null,
   "lastEnded": null,
   "testMode": true,
   "usage": {
