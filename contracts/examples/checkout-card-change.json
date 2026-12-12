@@ -1,0 +1,19 @@
+{
+  "checkout": {
+    "id": "7d3e9a1b-4c2f-4e8a-b6d5-0f1e2a3b4c5d",
+    "kind": "card_change",
+    "status": "pending",
+    "planKey": "basic",
+    "planVersion": "2026-12-draft",
+    "amountMinor": 0,
+    "currency": "KRW",
+    "orderName": "TeampleSpace basic 요금제 1개월",
+    "expiresAt": "2026-12-12T09:30:00Z",
+    "failure": null
+  },
+  "toss": {
+    "clientKey": "test_ck_example",
+    "customerKey": "5b0d7c1e-3f6a-4d2b-8c9e-1a2b3c4d5e6f",
+    "authUrl": null
+  }
+}

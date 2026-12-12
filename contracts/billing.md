@@ -1,6 +1,6 @@
 # 구독과 사용량 계약
 
-개인 월 구독의 요금제, 결제와 구독 시작, 해지와 요금제 변경, 내 구독과 사용량 조회다. 결제 대행사는 토스페이먼츠 정기 결제다.
+개인 월 구독의 요금제, 결제와 구독 시작, 해지와 요금제 변경, 결제 수단 변경, 내 구독과 사용량 조회다. 결제 대행사는 토스페이먼츠 정기 결제다.
 
 | 요청 | 성공 응답 |
 | --- | --- |
@@ -40,7 +40,7 @@
 
 ## 결제와 카드 등록
 
-결제는 checkout 하나로 다룬다. `kind`가 `subscribe`인 구독 시작과 `upgrade`인 상위 요금제 변경을 받는다. 상위 변경은 아래 해지와 요금제 변경에 적는다. 구독 시작은 카드를 등록하면 서버가 빌링키를 저장하고 첫 결제를 승인한 뒤 구독을 시작한다.
+결제는 checkout 하나로 다룬다. `kind`가 `subscribe`인 구독 시작, `upgrade`인 상위 요금제 변경, `card_change`인 결제 수단 변경을 받는다. 상위 변경은 아래 해지와 요금제 변경에, 결제 수단 변경은 아래 결제 수단 변경에 적는다. 구독 시작은 카드를 등록하면 서버가 빌링키를 저장하고 첫 결제를 승인한 뒤 구독을 시작한다.
 
 - 결제 시작 본문은 `{ kind, planKey, planVersion, termsVersion, termsAccepted }`이고 `Idempotency-Key`가 필요하다. 금액, 요금제, 약관 버전은 이때 서버 값으로 고정하고 클라이언트가 보낸 금액은 쓰지 않는다
 - 무료 요금제나 모르는 요금제는 `VALIDATION_FAILED`, 약관에 동의하지 않으면 `REQUIRED_CONSENT`, `planVersion`이나 `termsVersion`이 지금 값과 다르면 `VERSION_CONFLICT`다. 요금제 조회를 다시 읽고 시작한다
@@ -56,6 +56,16 @@
 - 다른 사용자의 결제는 `NOT_FOUND`다
 - `failed`의 `failure.code`는 `BILLING_CARD_DECLINED`(카드사 거절), `BILLING_CARD_REGISTRATION_FAILED`(카드 등록 인증 만료나 불일치), `BILLING_PROVIDER_UNAVAILABLE`(결제 대행사 설정이나 응답 문제), `BILLING_PAYMENT_FAILED`(카드 거절이 아닌 승인 실패)다. 실패하면 구독은 켜지지 않는다. 실패한 결제는 열린 결제가 아니라서 바로 다시 시작할 수 있다
 - 빌링키와 인증 키는 응답에 담지 않는다. 카드 번호는 저장하지 않고 카드사와 끝 네 자리만 둔다
+
+## 결제 수단 변경
+
+구독 중인 사용자가 카드를 바꾼다. 카드 등록과 확인, 상태 조회는 구독 시작과 같다.
+
+- 결제 시작 본문은 `{ kind: "card_change" }`이고 `Idempotency-Key`가 필요하다. 201 [CheckoutStart](examples/checkout-card-change.json)가 오고 `planKey`는 지금 요금제, `amountMinor`는 0이다. 살아 있는 구독이 없으면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다. 대기 중인 결제 수단 변경이 있으면 그 결제를 200으로 돌려준다
+- 새 빌링키 발급이 성공한 뒤에만 카드를 바꾼다. 발급에 실패하면 결제가 `failed`이고 이전 카드를 그대로 쓴다. 바꾼 뒤 이전 빌링키는 서버가 토스에서 지우고 실패하면 다시 시도한다
+- 재시도 중(`past_due`)인 구독은 새 카드로 바로 한 번 결제한다. 이때 `amountMinor`가 구독 금액으로 바뀐다. 승인되면 `active`로 돌아가고 기간과 결제일은 그대로다. 거절되면 카드는 바뀐 채 결제는 `succeeded`이고 `failure`에 결제 실패 코드가 담긴다. 재시도 횟수와 다음 시도 시각은 그대로다
+- 해지를 예약했거나 기간이 지났거나 정기 결제를 처리하는 중이면 바로 결제하지 않고 정기 결제에 맡긴다. 결제 수단 변경을 처리하는 동안 정기 결제는 기다린다
+- `succeeded`이면 응답의 `subscription.paymentMethod`가 새 카드다
 
 ## 해지와 요금제 변경
 
