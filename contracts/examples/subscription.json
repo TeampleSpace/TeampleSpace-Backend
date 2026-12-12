@@ -10,6 +10,7 @@
   "paymentMethod": null,
   "retry": null,
   "pendingPlan": null,
+  "refund": null,
   "lastEnded": null,
   "testMode": true,
   "usage": {

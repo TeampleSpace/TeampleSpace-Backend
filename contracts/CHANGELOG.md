@@ -3,7 +3,7 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `c36d439`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `56140b3`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-12 결제 수단 변경
 
@@ -14,6 +14,18 @@
 - 새 카드로 한 밀린 결제가 거절되면 결제는 `succeeded`이고 `failure`에 결제 실패 코드가 담긴다. 카드는 바뀌고 구독은 재시도 중 그대로다
 - 살아 있는 구독이 없으면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다
 - 예제 `checkout-card-change.json`을 추가했다
+
+## 2026-12-12 구독 환불
+
+기준 커밋은 `56140b3`다.
+
+- 환불 `POST /v1/me/subscription/refund`를 더했다. 본문 없이 `Idempotency-Key`가 필요하고 202 `{ subscription }`으로 답한다. 토스 결제 취소가 확인되면 구독이 끝나 `free`와 `lastEnded.reason` `refunded`다. 설명은 `billing.md`의 환불에 있다
+- 내 구독 조회에 필수 값 `refund`를 더했다. 구독 중이 아니면 null이고 `{ eligible, reason, deadline, status }`다. reason은 period_passed, used, canceled이고 status는 processing, failed다
+- 기준 결제는 구독 시작이나 정기 결제의 가장 최근 승인이고 그 뒤 7일 안에 한도에서 차감되는 AI 작업이 없어야 한다. 기준 뒤에 낸 상위 변경 차액은 같이 환불한다
+- 처리하는 동안은 무료 한도로 판정하고 상위 변경은 `BILLING_SUBSCRIPTION_NOT_ACTIVE`다
+- 기준 결제의 환불이 확인되면 차액 환불이 실패해도 구독이 끝난다. 기준 결제의 환불이 실패하면 구독이 남고 `refund.status`가 failed다
+- 오류 코드 `BILLING_REFUND_NOT_ALLOWED`(409)를 더했다. 기한이 지났거나 AI 작업을 썼거나 토스에서 기준 결제가 이미 취소되었거나 앞 환불이 실패한 경우다
+- 예제 `subscription-refund-processing.json`을 추가했고 구독 예제들에 `refund`를 넣었다
 
 ## 2026-12-12 구독 해지와 요금제 변경
 

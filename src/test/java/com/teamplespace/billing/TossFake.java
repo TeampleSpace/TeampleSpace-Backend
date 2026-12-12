@@ -62,6 +62,13 @@ public final class TossFake {
 	// 지운 빌링키
 	private final Set<String> deleted = ConcurrentHashMap.newKeySet();
 
+	private final Queue<Step> cancelSteps = new ConcurrentLinkedQueue<>();
+
+	// 결제마다 취소를 거절할 상태와 코드
+	private final Map<String, Step> cancelRefusals = new ConcurrentHashMap<>();
+
+	private final AtomicInteger canceled = new AtomicInteger();
+
 	// 빌링키마다 고객. 승인 때 맞는지 본다
 	private final Map<String, String> billingKeys = new ConcurrentHashMap<>();
 
@@ -146,6 +153,26 @@ public final class TossFake {
 
 	public boolean deleted(String billingKey) {
 		return deleted.contains(billingKey);
+	}
+
+	// 다음 취소 요청 하나의 동작을 정한다
+	public void failNextCancel(int status, String code) {
+		cancelSteps.add(new Step(0, false, false, status, code));
+	}
+
+	// 취소는 바로 하고 응답만 늦춘다. drop이면 늦춘 뒤 응답 없이 끊는다
+	public void delayNextCancel(Duration delay, boolean drop) {
+		cancelSteps.add(new Step(delay.toMillis(), drop, false, 0, null));
+	}
+
+	// 이 결제의 취소는 늘 거절한다
+	public void refuseCancel(String paymentKey, int status, String code) {
+		cancelRefusals.put(paymentKey, new Step(0, false, false, status, code));
+	}
+
+	// 실제로 취소한 결제 수. 멱등 재요청은 세지 않는다
+	public int canceled() {
+		return canceled.get();
 	}
 
 	// 실제로 승인한 결제 수. 멱등 재요청은 세지 않는다
@@ -254,12 +281,17 @@ public final class TossFake {
 	}
 
 	private void payment(HttpExchange http) throws IOException {
+		String path = http.getRequestURI().getRawPath().substring("/v1/payments/".length());
+		if (path.endsWith("/cancel")) {
+			String key = URLDecoder.decode(path.substring(0, path.length() - "/cancel".length()), StandardCharsets.UTF_8);
+			replay(http, cancelSteps, body -> cancel(key, body));
+			return;
+		}
 		if (!authorized(http.getRequestHeaders().getFirst("Authorization"))) {
 			error(http, 401, "UNAUTHORIZED_KEY");
 			return;
 		}
-		String paymentKey = URLDecoder.decode(http.getRequestURI().getRawPath().substring("/v1/payments/".length()),
-				StandardCharsets.UTF_8);
+		String paymentKey = URLDecoder.decode(path, StandardCharsets.UTF_8);
 		for (String payment : payments.values()) {
 			if (JSON.readTree(payment).path("paymentKey").asString().equals(paymentKey)) {
 				send(http, 200, "application/json", payment);
@@ -359,6 +391,40 @@ public final class TossFake {
 				body.path("amount").asLong());
 		payments.put(orderId, payment.toString());
 		return new Stored(200, payment.toString());
+	}
+
+	// 결제 취소. 전액만 흉내 내고 이미 취소된 결제는 거절한다
+	private synchronized Stored cancel(String paymentKey, JsonNode body) {
+		String reason = body.path("cancelReason").isString() ? body.path("cancelReason").asString() : "";
+		if (reason.isBlank() || reason.length() > 200) {
+			return failure(400, "INVALID_REQUEST");
+		}
+		Step refusal = cancelRefusals.get(paymentKey);
+		if (refusal != null) {
+			return failure(refusal.status(), refusal.code());
+		}
+		for (Map.Entry<String, String> entry : payments.entrySet()) {
+			ObjectNode payment = (ObjectNode) JSON.readTree(entry.getValue());
+			if (!payment.path("paymentKey").asString().equals(paymentKey)) {
+				continue;
+			}
+			String status = payment.path("status").asString();
+			if (!status.equals("DONE")) {
+				return status.equals("CANCELED") ? failure(400, "ALREADY_CANCELED_PAYMENT") : failure(403, "NOT_CANCELABLE_PAYMENT");
+			}
+			long amount = payment.path("balanceAmount").asLong();
+			payment.put("status", "CANCELED").put("balanceAmount", 0);
+			payment.putArray("cancels").addObject()
+				.put("transactionKey", "fake_tk_" + UUID.randomUUID().toString().replace("-", ""))
+				.put("cancelReason", reason)
+				.put("cancelAmount", amount)
+				.put("canceledAt", OffsetDateTime.now().toString())
+				.put("cancelStatus", "DONE");
+			payments.put(entry.getKey(), payment.toString());
+			canceled.incrementAndGet();
+			return new Stored(200, payment.toString());
+		}
+		return failure(404, "NOT_FOUND_PAYMENT");
 	}
 
 	private Stored billing(JsonNode body) {

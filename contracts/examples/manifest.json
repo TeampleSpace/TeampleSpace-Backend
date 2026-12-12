@@ -730,6 +730,11 @@
     "valid": true
   },
   {
+    "example": "subscription-refund-processing.json",
+    "schema": "billing.schema.json#/$defs/SubscriptionReply",
+    "valid": true
+  },
+  {
     "example": "subscription-cancel-scheduled.json",
     "schema": "billing.schema.json#/$defs/SubscriptionReply",
     "valid": true

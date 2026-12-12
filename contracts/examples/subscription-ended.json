@@ -10,6 +10,7 @@
   "paymentMethod": null,
   "retry": null,
   "pendingPlan": null,
+  "refund": null,
   "lastEnded": { "reason": "payment_failed", "at": "2027-01-21T09:06:02Z" },
   "testMode": true,
   "usage": {

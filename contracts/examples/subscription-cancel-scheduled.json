@@ -11,6 +11,7 @@
     "paymentMethod": { "cardCompany": "현대", "last4": "123*" },
     "retry": null,
     "pendingPlan": null,
+    "refund": { "eligible": true, "reason": null, "deadline": "2026-12-19T09:05:12Z", "status": null },
     "lastEnded": null,
     "testMode": true,
     "usage": {
