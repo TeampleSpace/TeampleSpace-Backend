@@ -147,7 +147,7 @@
       "additionalProperties": false,
       "required": ["text"],
       "properties": {
-        "text": { "description": "줄바꿈은 개행 문자로 표현한다. HTML은 받지 않는다", "type": "string" }
+        "text": { "description": "줄바꿈은 개행 문자로 표현한다. HTML은 받지 않는다", "type": "string", "maxLength": 2000 }
       }
     },
     "TextStyle": {
@@ -155,8 +155,8 @@
       "additionalProperties": false,
       "required": ["fontFamily", "fontSize", "fontWeight", "color", "align", "lineHeight"],
       "properties": {
-        "fontFamily": { "type": "string", "minLength": 1 },
-        "fontSize": { "description": "캔버스 단위", "type": "number", "exclusiveMinimum": 0 },
+        "fontFamily": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fontSize": { "description": "캔버스 단위", "type": "number", "exclusiveMinimum": 0, "maximum": 400 },
         "fontWeight": { "enum": [100, 200, 300, 400, 500, 600, 700, 800, 900] },
         "color": { "$ref": "#/$defs/Color" },
         "align": { "enum": ["left", "center", "right"] },
@@ -199,7 +199,7 @@
       "required": ["fileObjectId", "alt"],
       "properties": {
         "fileObjectId": { "$ref": "#/$defs/Uuid" },
-        "alt": { "type": "string" },
+        "alt": { "type": "string", "maxLength": 255 },
         "crop": { "$ref": "#/$defs/Crop" },
         "url": {
           "description": "프로젝트 이미지 받기 주소. 서버가 정하며 요청에 넣어도 저장한 값을 쓴다",

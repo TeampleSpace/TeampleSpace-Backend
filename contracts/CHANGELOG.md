@@ -5,6 +5,13 @@
 
 지금의 기준 커밋은 `4196973`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-12 요소 입력과 프로젝트 글꼴 상한
+
+- 글상자 글 2000자, 글꼴 이름 100자, 글자 크기 400, 이미지 설명 255자를 넘는 요소 추가와 수정은 `VALIDATION_FAILED`다. `document.schema.json`의 `TextContent`, `TextStyle`, `ImageContent`에 같은 상한을 적었다
+- 슬라이드 하나에 요소는 200개까지다. 넘는 추가는 `VALIDATION_FAILED`와 `fieldErrors`의 `element`, `LIMIT_EXCEEDED`다
+- 프로젝트 글꼴은 20개까지다. 넘는 등록은 `VALIDATION_FAILED`와 `fieldErrors`의 `file`, `LIMIT_EXCEEDED`다. 이미 올린 파일은 그대로 돌려준다
+- 오류 코드는 바뀌지 않는다
+
 ## 2026-12-12 발표 대본 키워드
 
 기준 커밋은 `4196973`다.
