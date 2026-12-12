@@ -131,11 +131,14 @@ public class BillingService {
 	}
 
 	// 더할 양까지 넣어 한도를 넘으면 거절한다. 구독이 꺼져 있으면 보지 않는다
-	// 판정과 생성 사이에 같은 사용자의 동시 요청이 끼면 한두 건 넘을 수 있다. 지금은 허용하고 막으려면 사용자 행을 잠근다
+	// 사용자 행을 잠가 같은 사용자의 판정과 생성을 줄 세운다. 커밋된 읽기라 잠근 뒤에 세면 앞 요청이 만든 것까지 보인다
+	// 호출하는 쪽은 프로젝트를 먼저 잠가 프로젝트 다음 사용자 순서를 지킨다
 	public void check(UUID user, String metric, long adding) {
 		if (!enabled || user == null) {
 			return;
 		}
+		jdbc.sql("SELECT 1 FROM users WHERE id = UUID_TO_BIN(?) FOR UPDATE").param(user.toString()).query(Integer.class)
+			.optional();
 		Period period = period();
 		Usage usage = usage(user, metric, period);
 		if (usage.limit() == null || usage.used() + adding <= usage.limit()) {

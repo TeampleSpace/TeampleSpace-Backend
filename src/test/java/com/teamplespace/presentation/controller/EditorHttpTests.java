@@ -1,38 +1,59 @@
 package com.teamplespace.presentation.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
 
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import com.teamplespace.collaboration.service.ProjectEvents;
 import com.teamplespace.contracts.ContractSchemas;
+import com.teamplespace.platform.security.Actor;
 import com.teamplespace.support.HttpIntegrationSupport;
+import com.teamplespace.workspace.service.ProjectAccess;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 // 편집 화면이 쓰는 저장, 동기화 스냅샷, 이벤트 구독을 실제 HTTP로 확인한다
 @TestPropertySource(properties = "teamplespace.editor.sample-presentation-enabled=true")
 class EditorHttpTests extends HttpIntegrationSupport {
 
-	@MockitoSpyBean
-	ProjectEvents events;
+	// 이 프로젝트의 이벤트 조회만 실패시킨다. 구독 스레드가 도는 중에 Mockito 스텁을 바꾸면 설정이 섞여 간헐 실패한다
+	private static final AtomicReference<UUID> failingLookup = new AtomicReference<>();
+
+	@TestConfiguration
+	static class FailingLookup {
+
+		@Bean
+		@Primary
+		ProjectEvents failingEvents(JdbcClient jdbc, ObjectMapper json, Clock clock, ProjectAccess access) {
+			return new ProjectEvents(jdbc, json, clock, access) {
+				@Override
+				public Replay after(Actor actor, UUID projectId, String cursor, int limit) {
+					if (projectId.equals(failingLookup.get())) {
+						throw new DataAccessResourceFailureException("조회 실패");
+					}
+					return super.after(actor, projectId, cursor, limit);
+				}
+			};
+		}
+
+	}
 
 	@Test
 	void snapshotFollowsContractBeforeAndAfterDocumentExists() throws Exception {
@@ -388,12 +409,15 @@ class EditorHttpTests extends HttpIntegrationSupport {
 		assertThat(stream.statusCode()).isEqualTo(200);
 
 		// 구독 중에 DB 조회가 실패하면 연결을 끝낸다
-		doThrow(new DataAccessResourceFailureException("조회 실패")).when(events)
-			.after(any(), eq(UUID.fromString(project)), anyString(), anyInt());
-		assertThat(messages(stream, null)).isEmpty();
+		failingLookup.set(UUID.fromString(project));
+		try {
+			assertThat(messages(stream, null)).isEmpty();
+		}
+		finally {
+			failingLookup.set(null);
+		}
 
 		// 조회가 회복되면 다시 구독해 이어 받는다
-		Mockito.reset(events);
 		JsonNode title = sampleElement(owner, project, 0, 1);
 		JsonNode saved = owner.request("PATCH", path(title), textPatch(title, "다시 구독"), 200,
 				UUID.randomUUID().toString());

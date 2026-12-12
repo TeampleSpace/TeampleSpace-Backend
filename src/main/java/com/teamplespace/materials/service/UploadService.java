@@ -97,6 +97,8 @@ public class UploadService {
 	// 형식과 크기를 확인하고 임시 위치로 보낼 전송 주소를 발급한다
 	@Transactional
 	public Map<String, Object> prepare(UUID actor, UUID projectId, UploadRequest input) {
+		// 한도 판정이 사용자 행을 잠그므로 파일 확정처럼 프로젝트를 먼저 잠근다
+		access.lock(projectId);
 		access.requireMember(projectId, actor);
 		if (!"material_pdf".equals(input.kind()) && !"material_file".equals(input.kind()) && !"image".equals(input.kind())) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "kind", "NOT_ALLOWED", "올릴 수 없는 종류예요.");
