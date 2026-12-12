@@ -106,7 +106,7 @@
 | POST /v1/materials/{materialId}/verification-jobs | MaterialVerificationJobRequest | 202 Job |
 
 - 자료 목록과 상세의 `verification`은 조사로 만든 메모(`createdFrom = research`)만 객체이고 그 밖의 자료는 null이다. 기본값은 `unverified`다
-- 확인 표시는 확인한 개정에 묶인다. 본문을 고쳐 새 개정이 생기면 `unverified`로 돌아가고 `verifiedBy`와 `verifiedAt`은 null이다
+- 확인 표시는 확인한 개정에 묶인다. 본문을 고쳐 새 개정이 생기면 `unverified`로 돌아가고 `verifiedBy`와 `verifiedAt`은 null이다. `verifiedBy`는 `createdBy`와 같은 `{ userId, name }`이다
 - PUT은 활성 팀원 누구나 할 수 있고 플래그와 무관하게 동작한다. `verified`가 false면 표시를 뗀다. 버전 검사와 `material.updated` 이벤트는 자료 수정과 같다. 버전이 다르면 `VERSION_CONFLICT`, 조사로 만들지 않은 자료는 `MATERIAL_STATE_CONFLICT`다
 - 대조 요청은 `featureFlags.materialVerification`이 true일 때 활성 팀원이 할 수 있고 꺼져 있으면 `SERVICE_UNAVAILABLE`이다. `Idempotency-Key`가 필요하고 사용자마다 한 시간에 20번까지다
 - `expectedRevisionId`가 현재 개정이 아니거나 조사로 만들지 않은 자료는 `MATERIAL_STATE_CONFLICT`다. 본문 끝 `## 출처` 목록과 `[n]` 인용이 없으면 `VALIDATION_FAILED`이고 작업을 만들지 않는다

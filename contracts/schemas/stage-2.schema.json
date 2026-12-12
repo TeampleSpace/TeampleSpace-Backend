@@ -36,15 +36,7 @@
       "required": ["status", "verifiedBy", "verifiedAt"],
       "properties": {
         "status": { "enum": ["unverified", "verified"] },
-        "verifiedBy": {
-          "type": ["object", "null"],
-          "additionalProperties": false,
-          "required": ["id", "name"],
-          "properties": {
-            "id": { "$ref": "api.schema.json#/$defs/Uuid" },
-            "name": { "type": "string" }
-          }
-        },
+        "verifiedBy": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/Person" }] },
         "verifiedAt": { "oneOf": [{ "type": "null" }, { "$ref": "api.schema.json#/$defs/Timestamp" }] }
       },
       "if": { "type": "object", "properties": { "status": { "const": "verified" } } },

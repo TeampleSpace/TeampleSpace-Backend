@@ -7,7 +7,7 @@
     "verification": {
       "status": "verified",
       "verifiedBy": {
-        "id": "0193a000-0000-7000-8000-0000000000d2",
+        "userId": "0193a000-0000-7000-8000-0000000000d2",
         "name": "팀원 2"
       },
       "verifiedAt": "2026-11-19T06:10:00.000000Z"

@@ -7,7 +7,7 @@
 
 ## 2026-12-12 조사 자료의 팀원 확인 표시와 출처 대조
 
-- 자료 목록과 상세에 `verification`이 추가된다. 조사로 만든 메모만 `{ status, verifiedBy, verifiedAt }`이고 그 밖의 자료는 null이다
+- 자료 목록과 상세에 `verification`이 추가된다. 조사로 만든 메모만 `{ status, verifiedBy, verifiedAt }`이고 그 밖의 자료는 null이다. `verifiedBy`는 `createdBy`와 같은 `{ userId, name }`이다
 - `PUT /v1/materials/{materialId}/verification`으로 현재 개정에 확인 표시를 붙이거나 뗀다. 본문이 바뀌면 `unverified`로 돌아간다
 - `POST /v1/materials/{materialId}/verification-jobs`로 인용 문장과 출처를 대조한다. 결과는 `MaterialVerificationResult`이고 확인 표시를 바꾸지 않는다
 - `featureFlags.materialVerification`과 작업 오류 코드 `JOB_VERIFICATION_PROVIDER_UNAVAILABLE`, `JOB_VERIFICATION_INVALID_RESULT`, `JOB_VERIFICATION_ACCESS_REVOKED`를 추가
