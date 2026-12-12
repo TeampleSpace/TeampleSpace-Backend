@@ -678,5 +678,15 @@
     "example": "project-image.json",
     "schema": "stage-2.schema.json#/$defs/ProjectImage",
     "valid": true
+  },
+  {
+    "example": "billing-plans.json",
+    "schema": "billing.schema.json#/$defs/BillingPlans",
+    "valid": true
+  },
+  {
+    "example": "subscription.json",
+    "schema": "billing.schema.json#/$defs/Subscription",
+    "valid": true
   }
 ]

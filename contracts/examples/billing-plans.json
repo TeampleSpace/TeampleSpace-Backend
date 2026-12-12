@@ -1,0 +1,26 @@
+{
+  "planVersion": "2026-12-draft",
+  "currency": "KRW",
+  "checkoutEnabled": false,
+  "testMode": true,
+  "plans": [
+    {
+      "planKey": "free",
+      "amountMinor": 0,
+      "interval": "month",
+      "limits": { "presentationGeneration": 1, "materialAi": 5, "ownedProjects": 1, "uploadBytes": 104857600 }
+    },
+    {
+      "planKey": "basic",
+      "amountMinor": 3500,
+      "interval": "month",
+      "limits": { "presentationGeneration": 10, "materialAi": 50, "ownedProjects": 3, "uploadBytes": 524288000 }
+    },
+    {
+      "planKey": "pro",
+      "amountMinor": 7500,
+      "interval": "month",
+      "limits": { "presentationGeneration": 30, "materialAi": 150, "ownedProjects": null, "uploadBytes": 2147483648 }
+    }
+  ]
+}
