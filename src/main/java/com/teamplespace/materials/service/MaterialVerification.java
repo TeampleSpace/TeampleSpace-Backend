@@ -42,7 +42,8 @@ public class MaterialVerification implements JobHandler {
 	private static final int EXCERPT_MAX = 4000;
 	private static final Pattern HEADING = Pattern.compile("^#{1,6}\\s*출처\\s*$");
 	private static final Pattern SOURCE = Pattern.compile("^\\s*(\\d+)[.)]\\s+.*?(?:<(https?://[^\\s<>]+)>|(https?://[^\\s<>()]+))");
-	private static final Pattern CITATION = Pattern.compile("\\[(\\d+)\\](?!\\()");
+	// [n]은 그 구간의 출처 목록, 조사 수정이 만드는 [n](<URL>)은 그 주소를 출처로 쓴다
+	private static final Pattern CITATION = Pattern.compile("\\[(\\d+)\\](?:\\(<(https?://[^\\s<>]+)>\\)|(?!\\())");
 	private static final Pattern SENTENCE_END = Pattern.compile("(?<=[.!?。])\\s+(?!\\[\\d+\\])");
 	private static final Pattern MARKER = Pattern.compile("^\\s*(?:[-*+>]|\\d+[.)]|#{1,6})\\s+");
 
@@ -163,27 +164,38 @@ public class MaterialVerification implements JobHandler {
 		// 대조가 실패해도 자료와 확인 표시는 그대로 둔다
 	}
 
-	// 본문 끝 출처 목록의 번호와 주소, [n]이 붙은 문장을 짝지어 뽑는다
+	// 조사를 이어 붙인 메모는 구간마다 출처 목록이 있다. 구간의 문장은 바로 뒤 출처 목록과 짝짓는다
 	static List<Claim> claims(String markdown) {
 		String[] lines = markdown == null ? new String[0] : markdown.split("\n");
-		int heading = -1;
-		for (int i = 0; i < lines.length; i++) {
-			if (HEADING.matcher(lines[i].strip()).matches()) {
-				heading = i;
-			}
-		}
-		if (heading < 0) {
-			return List.of();
-		}
-		Map<String, String> sources = new LinkedHashMap<>();
-		for (int i = heading + 1; i < lines.length; i++) {
-			Matcher source = SOURCE.matcher(lines[i]);
-			if (source.find()) {
-				sources.putIfAbsent(source.group(1), source.group(2) != null ? source.group(2) : source.group(3));
-			}
-		}
 		List<Claim> claims = new ArrayList<>();
-		for (int i = 0; i < heading; i++) {
+		int start = 0;
+		while (start < lines.length) {
+			int heading = start;
+			while (heading < lines.length && !HEADING.matcher(lines[heading].strip()).matches()) {
+				heading++;
+			}
+			Map<String, String> sources = new LinkedHashMap<>();
+			int end = heading + 1;
+			for (; end < lines.length; end++) {
+				Matcher source = SOURCE.matcher(lines[end]);
+				if (source.find()) {
+					sources.putIfAbsent(source.group(1), source.group(2) != null ? source.group(2) : source.group(3));
+				}
+				else if (!lines[end].isBlank()) {
+					break;
+				}
+			}
+			if (collect(lines, start, Math.min(heading, lines.length), sources, claims)) {
+				return claims;
+			}
+			start = end;
+		}
+		return claims;
+	}
+
+	// 가득 차면 true
+	private static boolean collect(String[] lines, int from, int to, Map<String, String> sources, List<Claim> claims) {
+		for (int i = from; i < to; i++) {
 			for (String sentence : SENTENCE_END.split(MARKER.matcher(lines[i]).replaceFirst(""))) {
 				String text = CITATION.matcher(sentence).replaceAll("").replaceAll("\\s+", " ").strip();
 				if (text.codePointCount(0, text.length()) > CLAIM_MAX) {
@@ -192,18 +204,18 @@ public class MaterialVerification implements JobHandler {
 				Matcher citation = CITATION.matcher(sentence);
 				List<String> seen = new ArrayList<>();
 				while (citation.find() && !text.isEmpty()) {
-					String url = sources.get(citation.group(1));
+					String url = citation.group(2) != null ? citation.group(2) : sources.get(citation.group(1));
 					if (url != null && !seen.contains(url)) {
 						seen.add(url);
 						claims.add(new Claim(text, url));
 						if (claims.size() == MAX_CLAIMS) {
-							return claims;
+							return true;
 						}
 					}
 				}
 			}
 		}
-		return claims;
+		return false;
 	}
 
 	// 차단 규칙은 수집기가 그대로 적용한다. 가져오지 못하면 null
