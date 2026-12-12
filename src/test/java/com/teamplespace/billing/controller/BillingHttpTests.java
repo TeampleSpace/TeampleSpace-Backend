@@ -782,6 +782,48 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void pendingRenewalsFromAnEndedPeriodAreSkipped() throws Exception {
+		// 결제 기록을 만든 뒤 승인 전에 서버가 멈추고 그 기간이 지나 다시 올라온 경우
+		Browser user = signup("승인 전 중단");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Seoul")).withNano(0);
+		ZonedDateTime anchor = now.minusMonths(2).minusDays(5);
+		int index = 1;
+		while (!anchor.plusMonths(index + 1).isAfter(now)) {
+			index++;
+		}
+		String stale = "r" + id.replace("-", "") + "-1-1";
+		jdbc.sql("""
+				UPDATE subscriptions SET billing_anchor = :anchor, period_index = 1, current_period_start = :start,
+				       current_period_end = :end, next_charge_at = NULL
+				WHERE id = UUID_TO_BIN(:id)
+				""")
+			.param("anchor", utc(anchor)).param("start", utc(anchor.plusMonths(1))).param("end", utc(anchor.plusMonths(2)))
+			.param("id", id).update();
+		int before = toss.approved();
+		jdbc.sql("""
+				INSERT INTO billing_transactions (id, user_id, subscription_id, provider, order_id, kind, state, amount_minor,
+				                                  currency, occurred_at, next_attempt_at, attempts, lease_expires_at)
+				SELECT UUID_TO_BIN(UUID()), user_id, id, 'toss', ?, 'charge', 'pending', amount_minor, 'KRW',
+				       UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 1, UTC_TIMESTAMP(6) - INTERVAL 1 MINUTE
+				FROM subscriptions WHERE id = UUID_TO_BIN(?)
+				""").params(stale, id).update();
+		String order = "r" + id.replace("-", "") + "-" + index + "-1";
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", order, "done");
+		Thread.sleep(1000);
+		assertThat(toss.approved()).isEqualTo(before + 1);
+		assertThat(toss.approved(stale)).isFalse();
+		assertThat(jdbc.sql("SELECT CONCAT(state, ' ', failure_code) FROM billing_transactions WHERE order_id = ?").param(stale)
+			.query(String.class).single()).isEqualTo("failed BILLING_PERIOD_ENDED");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(Instant.parse(subscription.path("currentPeriod").path("end").asString()))
+			.isEqualTo(anchor.plusMonths(index + 1).toInstant());
+	}
+
+	@Test
 	void canceledSubscriptionsEndWithoutCharging() throws Exception {
 		Browser user = signup("해지 예약");
 		confirmed(user);
