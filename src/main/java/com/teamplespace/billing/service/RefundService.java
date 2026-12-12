@@ -138,9 +138,11 @@ public class RefundService {
 		Instant now = clock.instant();
 		if (canceled(result)) {
 			jdbc.sql("""
-					UPDATE billing_transactions SET state = 'done', approved_at = :now, lease_token = NULL, lease_expires_at = NULL
+					UPDATE billing_transactions SET state = 'done', approved_at = :now, receipt_url = :receipt, lease_token = NULL,
+					       lease_expires_at = NULL
 					WHERE id = UUID_TO_BIN(:id)
-					""").param("now", utc(now)).param("id", refund.id().toString()).update();
+					""").param("now", utc(now)).param("receipt", result instanceof TossClient.Paid paid ? paid.receiptUrl() : null)
+				.param("id", refund.id().toString()).update();
 			jdbc.sql("""
 					UPDATE billing_transactions SET state = 'canceled'
 					WHERE provider = 'toss' AND order_id = ? AND kind = 'charge' AND state IN ('done', 'partial_canceled')

@@ -61,7 +61,7 @@ public abstract class HttpIntegrationSupport {
 
 	protected final ObjectMapper json = new ObjectMapper();
 
-	private final Map<String, String> codes = new ConcurrentHashMap<>();
+	protected final Map<String, String> codes = new ConcurrentHashMap<>();
 
 	@BeforeEach
 	void captureTestMail() {

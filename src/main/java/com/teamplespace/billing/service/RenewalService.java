@@ -175,9 +175,11 @@ public class RenewalService {
 			.update();
 		jdbc.sql("""
 				INSERT INTO billing_transactions (id, user_id, subscription_id, provider, order_id, kind, state, amount_minor,
-				                                  currency, occurred_at, next_attempt_at)
+				                                  currency, occurred_at, next_attempt_at, order_name, test_mode)
 				VALUES (UUID_TO_BIN(:id), UUID_TO_BIN(:user), UUID_TO_BIN(:subscription), 'toss', :orderId, 'charge', 'pending',
-				        :amount, 'KRW', :now, :now)
+				        :amount, 'KRW', :now, :now,
+				        (SELECT CONCAT('TeampleSpace ', plan_key, ' 요금제 1개월') FROM subscriptions WHERE id = UUID_TO_BIN(:subscription)),
+				        :testMode)
 				""")
 			.param("id", UUID.randomUUID().toString())
 			.param("user", due.user().toString())
@@ -185,6 +187,7 @@ public class RenewalService {
 			.param("orderId", "r" + due.id().toString().replace("-", "") + "-" + index + "-" + (retries + 1))
 			.param("amount", apply ? due.pendingAmountMinor() : due.amountMinor())
 			.param("now", utc(now))
+			.param("testMode", billing.testMode())
 			.update();
 		return true;
 	}
@@ -283,9 +286,10 @@ public class RenewalService {
 			}
 			jdbc.sql("""
 					UPDATE billing_transactions SET state = 'done', payment_key = :paymentKey, approved_at = :now, occurred_at = :now,
-					       lease_token = NULL, lease_expires_at = NULL
+					       receipt_url = :receipt, lease_token = NULL, lease_expires_at = NULL
 					WHERE id = UUID_TO_BIN(:id)
-					""").param("paymentKey", paid.paymentKey()).param("now", utc(now)).param("id", charge.id().toString()).update();
+					""").param("paymentKey", paid.paymentKey()).param("receipt", paid.receiptUrl()).param("now", utc(now))
+				.param("id", charge.id().toString()).update();
 			jdbc.sql("""
 					UPDATE subscriptions SET status = 'active', retry_count = 0, next_charge_at = current_period_end
 					WHERE id = UUID_TO_BIN(?)

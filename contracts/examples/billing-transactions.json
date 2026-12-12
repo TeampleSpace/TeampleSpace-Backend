@@ -1,0 +1,27 @@
+{
+  "items": [
+    {
+      "id": "6f1c2a4e-1b7d-4c39-9a52-0e8f3d1b2c41",
+      "kind": "payment",
+      "description": "TeampleSpace basic 요금제 1개월",
+      "amountMinor": 3500,
+      "currency": "KRW",
+      "status": "done",
+      "occurredAt": "2026-12-12T03:00:00Z",
+      "receiptUrl": "https://dashboard.tosspayments.com/receipt/redirection?transactionId=example",
+      "testMode": true
+    },
+    {
+      "id": "2b9e7d10-5c3a-4f6e-8d21-7a4b9c0e1f53",
+      "kind": "payment",
+      "description": "TeampleSpace basic 요금제 1개월",
+      "amountMinor": 3500,
+      "currency": "KRW",
+      "status": "failed",
+      "occurredAt": "2026-12-12T02:58:00Z",
+      "receiptUrl": null,
+      "testMode": true
+    }
+  ],
+  "nextCursor": "2b9e7d10-5c3a-4f6e-8d21-7a4b9c0e1f53"
+}

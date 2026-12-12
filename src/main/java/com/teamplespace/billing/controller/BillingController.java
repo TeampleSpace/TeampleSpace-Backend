@@ -86,6 +86,12 @@ public class BillingController {
 		return reply(subscriptions.clearDowngrade(auth.requireUser(request).userId(), key));
 	}
 
+	@GetMapping("/billing/transactions")
+	Map<String, Object> transactions(@RequestParam(required = false) String cursor,
+			@RequestParam(required = false) Integer limit, HttpServletRequest request) {
+		return billing.transactions(auth.requireUser(request).userId(), cursor, limit);
+	}
+
 	@GetMapping("/billing/upgrade-quote")
 	SubscriptionService.Quote upgradeQuote(@RequestParam(required = false) String planKey, HttpServletRequest request) {
 		return subscriptions.quote(auth.requireUser(request).userId(), planKey);
