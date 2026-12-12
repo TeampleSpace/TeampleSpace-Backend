@@ -232,10 +232,10 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 메모 조각 압축 | `POST /v1/materials/{materialId}/memo-updates/compaction` | `MemoCompactRequest` | 구현. 204로 응답한다. 덩어리는 8MB까지다 | 4단계 |
 | 메모 커서 상태 | `POST /v1/materials/{materialId}/memo-awareness` | `MemoAwarenessRequest` | 구현. 204로 응답하고 같은 프로젝트 구독에 `memo.awareness`를 보낸다. 저장하지 않고 16KB까지 받는다 | 4단계 |
 | 동기화 스냅샷 | `GET /v1/projects/{projectId}/sync-snapshot` | `SyncSnapshot` | `scope=editor`만 구현. 그 밖의 값은 `VALIDATION_FAILED`다. 요소가 자료를 참조하기 전이라 `materials`는 비어 있다 | 4단계 |
-| 요금제 조회 | `GET /v1/billing/plans` | `BillingPlans` | 구현. 설정에서 구독이 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.billing`이 false다. 결제는 아직 열지 않았다, [구독 계약](billing.md) | 구독 1단계 |
-| 내 구독 조회 | `GET /v1/me/subscription` | `Subscription` | 구현. 모든 사용자가 free이고 한국 시간 달력 월의 사용량과 한도를 돌려준다 | 구독 1단계 |
-| 결제 시작 | `POST /v1/billing/checkouts` | `CheckoutStart` | 구현. 구독 시작만 받고 카드 등록과 빌링키 저장까지 한다. 승인 전이라 `checkoutEnabled`는 false다 | 구독 2단계 |
-| 카드 등록 확인 | `POST /v1/billing/checkouts/{checkoutId}/confirm` | `CheckoutStatus` | 구현. 202로 바로 돌아오고 빌링키는 서버가 따로 발급한다 | 구독 2단계 |
+| 요금제 조회 | `GET /v1/billing/plans` | `BillingPlans` | 구현. 설정에서 구독이 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.billing`이 false다, [구독 계약](billing.md) | 구독 1단계 |
+| 내 구독 조회 | `GET /v1/me/subscription` | `Subscription` | 구현. 구독이 없으면 free와 한국 시간 달력 월, 구독 중이면 그 요금제와 구독 기간의 사용량과 한도를 돌려준다 | 구독 2단계 |
+| 결제 시작 | `POST /v1/billing/checkouts` | `CheckoutStart` | 구현. 구독 시작만 받고 카드 등록, 빌링키 저장, 첫 결제 승인 뒤 구독을 시작한다 | 구독 2단계 |
+| 카드 등록 확인 | `POST /v1/billing/checkouts/{checkoutId}/confirm` | `CheckoutStatus` | 구현. 202로 바로 돌아오고 빌링키 발급과 결제 승인은 서버가 따로 한다 | 구독 2단계 |
 | 결제 상태 조회 | `GET /v1/billing/checkouts/{checkoutId}` | `CheckoutStatus` | 구현 | 구독 2단계 |
 | 기능 지원 정보 | `GET /v1/capabilities` | `Capabilities` | 제공자와 약관 설정을 반영한 HTTP 응답 구현 | 1단계 |
 | 세션 초기 정보 | `GET /v1/auth/bootstrap` | `AuthBootstrap` | 쿠키 기반 익명 및 인증 세션과 CSRF 토큰 발급 구현 | 1단계 |

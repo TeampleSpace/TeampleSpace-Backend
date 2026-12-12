@@ -1,0 +1,32 @@
+{
+  "checkout": {
+    "id": "2f6c1f5e-7a52-4c1b-9d43-8e0a6b3c2d11",
+    "kind": "subscribe",
+    "status": "succeeded",
+    "planKey": "basic",
+    "planVersion": "2026-12-draft",
+    "amountMinor": 3500,
+    "currency": "KRW",
+    "orderName": "TeampleSpace basic 요금제 1개월",
+    "expiresAt": "2026-12-12T09:30:00Z",
+    "failure": null
+  },
+  "subscription": {
+    "planKey": "basic",
+    "status": "active",
+    "currentPeriod": {
+      "start": "2026-12-12T09:05:12Z",
+      "end": "2027-01-12T09:05:12Z"
+    },
+    "cancelAtPeriodEnd": false,
+    "nextChargeAt": "2027-01-12T09:05:12Z",
+    "paymentMethod": { "cardCompany": "현대", "last4": "123*" },
+    "testMode": true,
+    "usage": {
+      "presentationGeneration": { "used": 1, "limit": 10 },
+      "materialAi": { "used": 2, "limit": 50 },
+      "ownedProjects": { "used": 1, "limit": 3 },
+      "uploadBytes": { "used": 3145728, "limit": 524288000 }
+    }
+  }
+}
