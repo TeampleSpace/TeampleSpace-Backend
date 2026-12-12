@@ -72,4 +72,21 @@ class MaterialVerificationTests {
 			.containsExactly(new MaterialVerification.Claim("새 사실이다", "https://example.org/only"));
 	}
 
+	// 편집기가 대괄호를 이스케이프해 저장한 인용도 같은 번호의 인용으로 읽는다
+	@Test
+	void escapedCitationsReadLikePlainOnes() {
+		String plain = """
+				- 첫 사실이다. [1] 덧붙인 설명이다. 둘째 사실이다[2](<https://example.org/new>)
+
+				## 출처
+
+				1. [기존](<https://example.com/old>)
+				""";
+		String escaped = plain.replace("[1]", "\\[1\\]").replace("[2]", "\\[2\\]");
+		assertThat(escaped).contains("\\[1\\]", "\\[2\\](<https");
+		assertThat(MaterialVerification.claims(escaped)).isEqualTo(MaterialVerification.claims(plain)).containsExactly(
+				new MaterialVerification.Claim("첫 사실이다. 덧붙인 설명이다.", "https://example.com/old"),
+				new MaterialVerification.Claim("둘째 사실이다", "https://example.org/new"));
+	}
+
 }
