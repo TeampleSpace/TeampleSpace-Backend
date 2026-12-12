@@ -3,11 +3,11 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `ed2709d`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `eefdc90`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-12 구독 해지와 요금제 변경
 
-기준 커밋은 `ed2709d`다.
+기준 커밋은 `eefdc90`다.
 
 - 해지 예약 `POST /v1/me/subscription/cancel`과 되돌리기 `POST /v1/me/subscription/resume`을 더했다. 기간이 끝날 때까지 지금 요금제 한도를 쓰고 다음 결제를 하지 않는다. 재시도 중인 구독은 바로 끝나고 기간이 끝난 해지 예약은 되돌릴 수 없다. 설명은 `billing.md`의 해지와 요금제 변경에 있다
 - 상위 변경 견적 `GET /v1/billing/upgrade-quote?planKey=`와 상위 변경 결제 `POST /v1/billing/checkouts` 본문 `{ kind: "upgrade", planKey, planVersion, expectedAmountMinor }`를 더했다. 저장한 카드로 남은 기간의 차액을 결제하고 202 CheckoutStatus를 돌려준다. 결제가 확인된 뒤에만 요금제가 오르고 결제일은 그대로다. 금액이 견적과 다르면 `VERSION_CONFLICT`다
