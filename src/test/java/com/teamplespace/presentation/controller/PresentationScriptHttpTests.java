@@ -36,6 +36,8 @@ class PresentationScriptHttpTests extends HttpIntegrationSupport {
 	// 슬라이드마다 돌려줄 키워드 수. 3보다 작으면 잘못된 응답이다
 	private static final AtomicInteger keywordCount = new AtomicInteger(4);
 	private static final AtomicInteger calls = new AtomicInteger();
+	// 전환 멘트 뒤에 붙일 글. 줄바꿈을 넣어 잘못된 응답을 만든다
+	private static final AtomicReference<String> transitionTail = new AtomicReference<>("");
 	private static final AtomicReference<JsonNode> providerRequest = new AtomicReference<>();
 	private static final HttpServer provider = startProvider();
 
@@ -55,6 +57,7 @@ class PresentationScriptHttpTests extends HttpIntegrationSupport {
 	void reset() {
 		new DocumentFixture(jdbc).reset();
 		keywordCount.set(4);
+		transitionTail.set("");
 		calls.set(0);
 		providerRequest.set(null);
 	}
@@ -153,6 +156,18 @@ class PresentationScriptHttpTests extends HttpIntegrationSupport {
 		assertThat(kept.get("slides")).isEqualTo(edited.get("slides"));
 		assertThat(kept.get("job").get("id")).isEqualTo(failed.get("id"));
 
+		// 줄바꿈 문자가 \n이 아니어도 여러 줄인 전환 멘트는 받지 않는다
+		keywordCount.set(4);
+		for (String lineBreak : java.util.List.of("\r", "\u2028", "\u2029", "\u0085")) {
+			transitionTail.set(lineBreak + "둘째 줄");
+			JsonNode broken = owner.request("POST", jobs(id), null, 202, UUID.randomUUID().toString());
+			runUntilDone(broken);
+			assertThat(owner.get("/jobs/" + broken.get("id").asString()).get("error").get("code").asString())
+				.isEqualTo("JOB_SCRIPT_INVALID_RESULT");
+			assertThat(member.get(script(id)).get("slides")).isEqualTo(edited.get("slides"));
+		}
+		transitionTail.set("");
+
 		// 다시 만들면 오래됨이 사라진다
 		keywordCount.set(6);
 		JsonNode again = owner.request("POST", jobs(id), null, 202, UUID.randomUUID().toString());
@@ -210,7 +225,7 @@ class PresentationScriptHttpTests extends HttpIntegrationSupport {
 			var slides = result.putArray("slides");
 			for (JsonNode asked : input.get("slides")) {
 				int number = asked.get("number").asInt();
-				var slide = slides.addObject().put("number", number).put("transition", "다음으로 " + number);
+				var slide = slides.addObject().put("number", number).put("transition", "다음으로 " + number + transitionTail.get());
 				var keywords = slide.putArray("keywords");
 				for (int index = 1; index <= keywordCount.get(); index++) {
 					keywords.add("키워드 " + number + "-" + index);
