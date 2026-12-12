@@ -3,7 +3,19 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `19c4233`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `d6aafcb`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-12 정기 결제와 실패 재시도
+
+기준 커밋은 `d6aafcb`다.
+
+- 구독 기간이 끝나면 서버가 저장한 카드로 다음 기간을 결제한다. 결제일은 처음 시작한 시각에서 한 달씩 센다. 설명은 `billing.md`의 정기 결제에 있다
+- 내 구독 조회 `status`에 `past_due`가 온다. 정기 결제가 실패해 3일 간격으로 3번까지 다시 시도하는 중이고 그동안 유료 한도를 쓴다
+- 내 구독 조회에 필수 값 `retry`와 `lastEnded`를 더했다. `retry`는 past_due일 때 `{ attempt, maxAttempts, nextAttemptAt }`이고 아니면 null이다. `lastEnded`는 free일 때 가장 최근에 끝난 구독의 `{ reason, at }`이고 reason은 payment_failed, canceled, refunded다
+- past_due면 `nextChargeAt`이 다음 재시도 시각이다
+- 기간이 끝난 구독도 정기 결제가 갱신하거나 끝낼 때까지는 살아 있어 새 결제 시작은 `BILLING_SUBSCRIPTION_EXISTS`다
+- 결제를 확인하는 중에 토스 결제가 중단이나 취소로 끝나 있으면 기다리지 않고 `BILLING_PAYMENT_FAILED`로 끝난다
+- 예제 `subscription-past-due.json`, `subscription-ended.json`을 추가했다. 오류 코드는 바뀌지 않는다
 
 ## 2026-12-12 결제 웹훅 수신
 
