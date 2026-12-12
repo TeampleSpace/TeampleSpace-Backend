@@ -4,7 +4,9 @@ import static com.teamplespace.composition.service.OutlineInput.invalid;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -102,7 +104,7 @@ public class SlideRevision implements JobHandler {
 			long current = jdbc.sql("SELECT generation FROM slides WHERE id = UUID_TO_BIN(?)")
 				.param(slideId.toString()).query(Long.class).single();
 			if (current != generation) {
-				throw new ApiException(ErrorCode.VERSION_CONFLICT);
+				throw ApiException.conflict("generation", current);
 			}
 			List<Source> elements = jdbc.sql("""
 					SELECT BIN_TO_UUID(id) AS id, version, JSON_UNQUOTE(JSON_EXTRACT(content, '$.text')) AS text
@@ -174,8 +176,11 @@ public class SlideRevision implements JobHandler {
 				var saved = patches.patch(actor, UUID.fromString(proposal.get("slideId").asString()),
 						UUID.fromString(target.get("elementId").asString()), keyValue + ":" + index, patch);
 				if (saved.status() != 200) {
-					// 이미 적용했거나 그 뒤에 누가 고쳤다. 앞서 반영한 대상까지 되돌린다
-					throw new ApiException(ErrorCode.VERSION_CONFLICT);
+					// 이미 적용했거나 그 뒤에 누가 고쳤다. 앞서 반영한 대상까지 되돌리고 그 요소의 현재 버전을 알린다
+					Map<String, Long> versions = new LinkedHashMap<>();
+					saved.body().path("error").path("currentVersions").properties()
+						.forEach(entry -> versions.put(entry.getKey(), entry.getValue().asLong()));
+					throw ApiException.conflict(versions);
 				}
 				changes.add(saved.body());
 				index++;

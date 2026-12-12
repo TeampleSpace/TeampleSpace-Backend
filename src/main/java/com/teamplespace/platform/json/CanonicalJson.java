@@ -5,6 +5,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.TreeMap;
 
+import com.teamplespace.platform.error.ApiException;
+import com.teamplespace.platform.error.ErrorCode;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -57,6 +60,10 @@ public final class CanonicalJson {
 			out.append(']');
 		}
 		else if (node.isNumber()) {
+			// 1e400처럼 double로 표현할 수 없는 수는 입력 오류로 거절한다
+			if (!Double.isFinite(node.doubleValue())) {
+				throw new ApiException(ErrorCode.VALIDATION_FAILED);
+			}
 			out.append(node.decimalValue().stripTrailingZeros().toPlainString());
 		}
 		else {

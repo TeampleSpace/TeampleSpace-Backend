@@ -107,11 +107,11 @@ final class ElementRules {
 	}
 
 	private static boolean positive(JsonNode node) {
-		return node.isNumber() && node.decimalValue().signum() > 0;
+		return node.isNumber() && Double.isFinite(node.doubleValue()) && node.decimalValue().signum() > 0;
 	}
 
 	private static boolean notNegative(JsonNode node) {
-		return node.isNumber() && node.decimalValue().signum() >= 0;
+		return node.isNumber() && Double.isFinite(node.doubleValue()) && node.decimalValue().signum() >= 0;
 	}
 
 	private static boolean ratio(JsonNode node) {

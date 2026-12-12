@@ -303,7 +303,8 @@ public class AuthService {
 		if (name == null || name.isBlank() || name.length() > 100 || version == null || version < 1) throw new ApiException(ErrorCode.VALIDATION_FAILED);
 		jdbc.sql("SELECT id FROM users WHERE id=UUID_TO_BIN(?) FOR UPDATE").param(session.userId().toString()).query().singleRow();
 		Map<String,Object> current = user(session.userId());
-		if (((Number)current.get("version")).longValue() != version) throw new ApiException(ErrorCode.VERSION_CONFLICT);
+		long currentVersion = ((Number)current.get("version")).longValue();
+		if (currentVersion != version) throw ApiException.conflict("userVersion", currentVersion);
 		if (!current.get("onboardingStatus").equals("completed") || consents != null) {
 			if (settings.legalDocuments().isEmpty()) throw new ApiException(ErrorCode.LEGAL_DOCUMENTS_UNAVAILABLE);
 			for (Map<String,String> document : settings.legalDocuments()) {
