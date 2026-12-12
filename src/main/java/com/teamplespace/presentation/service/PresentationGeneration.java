@@ -230,8 +230,9 @@ public class PresentationGeneration implements JobHandler {
 			OutlineService.Item item = outline.items().get(deck.items().get(index) - 1);
 			JsonNode result = generated.path("slides").get(index);
 			JsonNode used = result.path("sourceNumbers");
-			slideMaterials.add(used.valueStream().map(number -> evidence.get(number.asInt() - 1).reference().materialId()).toList());
+			// 출처 번호를 검증한 뒤 근거 자료를 고른다
 			String line = citations(used, item, evidence);
+			slideMaterials.add(used.valueStream().map(number -> evidence.get(number.asInt() - 1).reference().materialId()).toList());
 			List<StackTrace.Step> steps = List.of();
 			if (used.size() == 1) {
 				Evidence source = evidence.get(used.get(0).asInt() - 1);

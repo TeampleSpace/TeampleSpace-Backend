@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.teamplespace.collaboration.service.ProjectEvents;
+import com.teamplespace.materials.service.UploadService;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.idempotency.IdempotencyStore;
@@ -229,12 +230,12 @@ public class DocumentCommands {
 						return reject(document, slide.version(), null);
 					}
 					ElementPatchRequest.require(count("slide_elements", elementId) == 0);
-					// 슬라이드 이미지는 이 프로젝트의 PNG, JPEG, WebP 파일만 놓는다
+					// 슬라이드 이미지는 이 프로젝트의 PNG, JPEG, WebP 파일만 놓고 지운 자료의 원본은 놓지 않는다
 					ElementPatchRequest.require(!type.equals("image") || jdbc.sql("""
-							SELECT COUNT(*) FROM file_objects
-							WHERE id = UUID_TO_BIN(?) AND project_id = UUID_TO_BIN(?) AND state = 'ready'
-							  AND mime_type IN ('image/png', 'image/jpeg', 'image/webp')
-							""").params(content.get("fileObjectId").asString(), projectId.toString())
+							SELECT COUNT(*) FROM file_objects f
+							WHERE f.id = UUID_TO_BIN(?) AND f.project_id = UUID_TO_BIN(?) AND f.state = 'ready'
+							  AND f.mime_type IN ('image/png', 'image/jpeg', 'image/webp') AND NOT %s
+							""".formatted(UploadService.DELETED_SOURCE)).params(content.get("fileObjectId").asString(), projectId.toString())
 						.query(Integer.class).single() > 0);
 					jdbc.sql("""
 							INSERT INTO slide_elements (id, project_id, slide_id, type, x, y, width, height, rotation,
