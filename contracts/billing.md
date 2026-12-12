@@ -27,7 +27,7 @@
 - 작업은 대기, 실행 중, 성공만 세고 실패와 취소는 세지 않는다. 목차 생성과 슬라이드 AI 수정은 세지 않는다
 - 구독이 없으면 `planKey`와 `status`가 `free`이고 기간은 한국 시간 달력 월이다. `currentPeriod.start`는 이번 달 1일 0시, `end`는 다음 달 1일 0시이고 UTC로 적는다. 남은 횟수는 이월하지 않는다
 - 구독 중이면 `planKey`가 구독한 요금제, `status`가 `active`이고 한도도 그 요금제 값이다. `currentPeriod`는 구독 기간이고 사용량도 그 기간으로 센다. 구독 기간은 승인을 확인한 시각부터 한국 시간으로 한 달이고 다음 달에 같은 날이 없으면 그 달 말일에 끝난다
-- `nextChargeAt`은 다음 정기 결제 시각이고 free면 null이다. `paymentMethod`는 `{ cardCompany, last4 }`이고 free면 null이다. 카드사 앱 등에서 자동결제를 해지해 토스가 빌링키를 지우면 구독 중이어도 null이다 `last4`는 카드사가 가린 자리를 `*`로 담을 수 있다
+- `nextChargeAt`은 다음 정기 결제 시각이고 free면 null이다. past_due면 다음 재시도 시각이다. `paymentMethod`는 `{ cardCompany, last4 }`이고 free면 null이다. 카드사 앱 등에서 자동결제를 해지해 토스가 빌링키를 지우면 구독 중이어도 null이다 `last4`는 카드사가 가린 자리를 `*`로 담을 수 있다
 - 한도는 작업 등록, 프로젝트 생성, 업로드 준비에서 확인한다. 넘는 요청은 `USAGE_LIMIT_EXCEEDED`(403)로 거절하고 작업, 프로젝트, 업로드를 만들지 않는다
 - 오류의 error에 `metric`, `limit`, `used`, `resetsAt`, `planKey`를 담는다. `used`는 이번 요청 전까지의 양이고 `planKey`는 지금 요금제다. 프로젝트 수와 용량의 `resetsAt`은 null이다. 예제는 [error-usage-limit-exceeded.json](examples/error-usage-limit-exceeded.json)이다
 - 업로드 준비는 올릴 파일 크기를 더해 용량 한도를 넘는지 본다. 이전받거나 요금제가 바뀌어 한도를 넘은 프로젝트는 잠그지 않고 새로 만들 때만 막는다
@@ -39,7 +39,7 @@
 
 - 결제 시작 본문은 `{ kind, planKey, planVersion, termsVersion, termsAccepted }`이고 `Idempotency-Key`가 필요하다. 금액, 요금제, 약관 버전은 이때 서버 값으로 고정하고 클라이언트가 보낸 금액은 쓰지 않는다
 - 무료 요금제나 모르는 요금제는 `VALIDATION_FAILED`, 약관에 동의하지 않으면 `REQUIRED_CONSENT`, `planVersion`이나 `termsVersion`이 지금 값과 다르면 `VERSION_CONFLICT`다. 요금제 조회를 다시 읽고 시작한다
-- 살아 있는 구독이 있으면 `BILLING_SUBSCRIPTION_EXISTS`(409)다. 기간이 끝났는데 갱신되지 않은 구독은 free로 보고 다시 구독할 수 있다
+- 살아 있는 구독이 있으면 `BILLING_SUBSCRIPTION_EXISTS`(409)다. 기간이 끝난 구독도 정기 결제가 갱신하거나 끝낼 때까지는 살아 있다
 - 같은 요금제의 대기 중인 결제가 있으면 새로 만들지 않고 그 결제를 200으로 돌려준다. 다른 요금제로 시작하면 앞의 대기 결제는 `expired`가 된다. 처리 중인 결제가 있으면 `BILLING_CHECKOUT_IN_PROGRESS`(409)다
 - 새 결제는 사용자마다 시간당 10번까지 연다. 넘으면 `RATE_LIMITED`(429)이고 `Retry-After`만큼 기다린다. 대기 중인 같은 결제를 돌려받는 것은 세지 않는다
 - `toss.authUrl`이 null이면 토스 SDK로 `tossPayments.payment({ customerKey })`를 만든 뒤 `requestBillingAuth({ method: "CARD", successUrl, failUrl })`를 부른다. successUrl과 failUrl에는 checkoutId를 붙여 돌아올 결제를 안다. 고객 이메일과 이름은 보내지 않는다
@@ -51,6 +51,19 @@
 - 다른 사용자의 결제는 `NOT_FOUND`다
 - `failed`의 `failure.code`는 `BILLING_CARD_DECLINED`(카드사 거절), `BILLING_CARD_REGISTRATION_FAILED`(카드 등록 인증 만료나 불일치), `BILLING_PROVIDER_UNAVAILABLE`(결제 대행사 설정이나 응답 문제), `BILLING_PAYMENT_FAILED`(카드 거절이 아닌 승인 실패)다. 실패하면 구독은 켜지지 않는다. 실패한 결제는 열린 결제가 아니라서 바로 다시 시작할 수 있다
 - 빌링키와 인증 키는 응답에 담지 않는다. 카드 번호는 저장하지 않고 카드사와 끝 네 자리만 둔다
+
+## 정기 결제
+
+구독 기간이 끝나면 서버가 저장한 카드로 다음 기간 요금을 결제한다. 화면이 부르는 API는 없고 내 구독 조회로 상태를 본다.
+
+- 결제일은 처음 구독을 시작한 시각에서 한 달씩 센다. 다음 달에 같은 날이 없으면 그 달 말일이고 그다음 달은 다시 처음 날로 돌아가 밀리지 않는다
+- 기간이 끝나면 다음 기간이 바로 시작되고 결제가 끝날 때까지 같은 요금제 한도를 쓴다. 성공하면 `active`로 남고 `nextChargeAt`이 새 기간의 끝이다
+- 실패하면 `status`가 `past_due`가 되고 3일 간격으로 3번까지 다시 결제한다. 그동안도 유료 한도를 쓴다. `retry`에 다음 재시도 차례 `attempt`, `maxAttempts`, `nextAttemptAt`이 담긴다. 예제는 [subscription-past-due.json](examples/subscription-past-due.json)이다
+- 재시도까지 모두 실패하면 구독이 끝나 `free`가 되고 무료 한도와 달력 월 기간을 쓴다. `lastEnded`에 `{ reason: "payment_failed", at }`이 담긴다. 예제는 [subscription-ended.json](examples/subscription-ended.json)이다
+- 해지를 예약한 구독은 기간이 끝나면 결제하지 않고 끝나며 `lastEnded.reason`이 `canceled`다. 환불로 끝난 구독은 `refunded`다
+- 기간마다, 시도마다 결제 기록을 먼저 만들고 고정한 주문 번호로 승인해 같은 기간에 두 번 결제하지 않는다. 결과를 모르는 결제는 같은 주문 번호로 조회해 이어 간다
+- 서버가 오래 멈췄다가 올라오면 지난 기간은 건너뛰고 지금이 든 기간 하나만 결제한다. 재시도 중이던 기간이 지났으면 그 기간은 결제하지 않고 지금이 든 기간을 처음 시도부터 결제한다
+- 정기 결제를 기다리거나 다시 시도하는 동안에는 새 결제를 시작할 수 없고 `BILLING_SUBSCRIPTION_EXISTS`(409)다
 
 ## 토스 웹훅
 

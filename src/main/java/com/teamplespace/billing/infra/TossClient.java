@@ -9,6 +9,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.Set;
 import java.util.function.Function;
 
 import org.springframework.stereotype.Component;
@@ -75,6 +76,31 @@ public class TossClient {
 			.put("orderName", orderName).toString();
 		return send(request("/v1/billing/" + URLEncoder.encode(billingKey, StandardCharsets.UTF_8), idempotencyKey)
 			.POST(HttpRequest.BodyPublishers.ofString(body)), this::paid);
+	}
+
+	// 승인된 뒤 끝난 결제와 승인되지 않고 끝난 결제의 상태
+	private static final Set<String> ENDED = Set.of("CANCELED", "PARTIAL_CANCELED", "ABORTED", "EXPIRED");
+
+	// 앞 시도가 있었으면 주문 번호로 먼저 찾고 없을 때만 같은 멱등 키로 승인한다. 빌링키가 그사이 지워져도 찾기는 한다
+	// 끝난 상태의 결제는 그대로 돌려주고 아직 처리 중이면 결과 불명이다. last에도 주문이 없으면 승인되지 않은 것으로 끝낸다
+	public Result charge(String billingKey, String customerKey, String orderId, long amount, String orderName,
+			String idempotencyKey, boolean retried, boolean last) {
+		Result found = retried ? paymentByOrderId(orderId) : null;
+		if (found instanceof Paid paid) {
+			return paid.status().equals("DONE") || ENDED.contains(paid.status()) ? paid
+					: new Failure(200, paid.status(), true);
+		}
+		if (found instanceof Failure failure && failure.status() != 404) {
+			return new Failure(failure.status(), failure.code(), true);
+		}
+		if (found != null && last) {
+			return new Failure(0, "NOT_FOUND_PAYMENT", false);
+		}
+		if (billingKey == null) {
+			// 앞 승인이 아직 조회되지 않을 수 있어 다시 부를 수 없어도 끝까지 확인한다
+			return found == null ? new Failure(0, "BILLING_KEY_UNREADABLE", false) : new Failure(404, "NOT_FOUND_PAYMENT", true);
+		}
+		return approve(billingKey, customerKey, orderId, amount, orderName, idempotencyKey);
 	}
 
 	// 승인 결과를 모를 때 주문 번호로 결제를 찾는다. 없으면 404 NOT_FOUND_PAYMENT다
