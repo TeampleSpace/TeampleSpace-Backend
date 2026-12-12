@@ -341,8 +341,9 @@ public class LinkFetcher {
 			return !(first == 0 || (first == 100 && second >= 64 && second <= 127) || (first == 192 && second == 0)
 					|| (first == 198 && (second == 18 || second == 19)) || first >= 240);
 		}
-		// 고유 로컬 주소와 IPv4를 담는 대역은 받지 않는다
-		return !((first & 0xfe) == 0xfc || first == 0 || (first == 0x20 && second == 0x02));
+		// 고유 로컬 주소와 IPv4를 담는 대역(6to4, Teredo)은 받지 않는다
+		boolean teredo = first == 0x20 && second == 0x01 && bytes[2] == 0 && bytes[3] == 0;
+		return !((first & 0xfe) == 0xfc || first == 0 || (first == 0x20 && second == 0x02) || teredo);
 	}
 
 	private static String supported(String charset) {
