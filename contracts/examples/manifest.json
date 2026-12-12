@@ -675,6 +675,26 @@
     "valid": true
   },
   {
+    "example": "material-verification-response.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialVerificationResponse",
+    "valid": true
+  },
+  {
+    "example": "material-verification-request.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialVerificationRequest",
+    "valid": true
+  },
+  {
+    "example": "material-verification-job-request.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialVerificationJobRequest",
+    "valid": true
+  },
+  {
+    "example": "material-verification-result.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialVerificationResult",
+    "valid": true
+  },
+  {
     "example": "billing-plans.json",
     "schema": "billing.schema.json#/$defs/BillingPlans",
     "valid": true

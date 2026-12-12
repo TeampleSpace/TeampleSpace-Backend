@@ -368,12 +368,19 @@ public class JobQueue {
 
 	// 대상의 가장 최근 작업. 없으면 null
 	public Map<String, Object> latest(String targetType, UUID targetId) {
+		return latest(null, targetType, targetId);
+	}
+
+	// 같은 대상에 여러 종류의 작업이 있으면 종류를 지정한다
+	public Map<String, Object> latest(String type, String targetType, UUID targetId) {
 		return jdbc.sql("SELECT " + COLUMNS + """
 				FROM jobs j
 				WHERE j.target_type = :targetType AND j.target_id = UUID_TO_BIN(:target)
+				  AND (:type IS NULL OR j.type = :type)
 				ORDER BY j.created_at DESC, j.id DESC
 				LIMIT 1
 				""")
+			.param("type", type)
 			.param("targetType", targetType)
 			.param("target", targetId.toString())
 			.query((rs, row) -> view(rs))
