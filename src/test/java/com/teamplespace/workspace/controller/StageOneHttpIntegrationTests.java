@@ -135,7 +135,8 @@ class StageOneHttpIntegrationTests {
         String id = first.get("id").asString();
         JsonNode changed = owner.request("PATCH", "/projects/" + id, Map.of("expectedVersion", 1, "topic", "여러 줄\n한글 발표", "presentationConstraints", "5분 발표"), 200);
         assertThat(changed.get("topic").asString()).isEqualTo("여러 줄\n한글 발표");
-        owner.request("PATCH", "/projects/" + id, Map.of("expectedVersion", 1, "name", "오래된 수정"), 409);
+        JsonNode staleProject = owner.request("PATCH", "/projects/" + id, Map.of("expectedVersion", 1, "name", "오래된 수정"), 409);
+        assertThat(staleProject.at("/error/currentVersions/projectVersion").asLong()).isEqualTo(changed.get("version").asLong());
         owner.request("DELETE", "/me", Map.of("reauthProof", "invalid", "confirmationText", "탈퇴"), 409);
         String token = invitationToken(owner.request("POST", "/projects/" + id + "/invitations", Map.of("rotate", false), 200));
         owner.request("DELETE", "/projects/" + id, Map.of("expectedVersion", 2, "confirmationName", "틀린 이름"), 422);
@@ -156,6 +157,10 @@ class StageOneHttpIntegrationTests {
         String token = invitationToken(owner.request("POST", "/projects/" + id + "/invitations", Map.of("rotate", false), 200));
         member.request("POST", "/invitations/" + token + "/accept", null, 200);
         member.request("POST", "/projects/" + id + "/ownership", Map.of("targetUserId", ownerId, "expectedVersion", 1), 403);
+        long membership = memberVersion(owner, id, memberId);
+        JsonNode staleMember = owner.request("DELETE", "/projects/" + id + "/members/" + memberId,
+                Map.of("expectedMembershipVersion", membership + 5, "clientMutationId", UUID.randomUUID().toString()), 409, UUID.randomUUID().toString());
+        assertThat(staleMember.at("/error/currentVersions/membershipVersion").asLong()).isEqualTo(membership);
         String removeKey = UUID.randomUUID().toString();
         Map<String, Object> remove = Map.of("expectedMembershipVersion", memberVersion(owner, id, memberId), "clientMutationId", UUID.randomUUID().toString());
         JsonNode removed = owner.request("DELETE", "/projects/" + id + "/members/" + memberId, remove, 200, removeKey);

@@ -84,7 +84,7 @@ public class ChangeRequests {
 			// 같은 종류의 요청은 하나만 기다리게 한다
 			if (jdbc.sql("SELECT COUNT(*) FROM change_requests WHERE project_id = UUID_TO_BIN(?) AND type = ? AND state IN ('pending', 'approving')")
 				.params(projectId.toString(), input.type()).query(Integer.class).single() > 0) {
-				throw new ApiException(ErrorCode.REQUEST_IN_PROGRESS);
+				throw new ApiException(ErrorCode.REQUEST_IN_PROGRESS, IdempotencyStore.RETRY_AFTER_SECONDS);
 			}
 			UUID id = UUID.randomUUID();
 			jdbc.sql("""

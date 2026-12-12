@@ -29,6 +29,14 @@
 - 커서 위치의 `slideId`가 이 프로젝트의 현재 슬라이드가 아니면 `NOT_FOUND`(404)다. 보는 탭 알림과 같은 기준이다
 - 스키마와 오류 코드는 바뀌지 않는다
 
+## 2026-12-12 오류 응답 상태 코드와 누락 항목
+
+- DB 교착과 잠금 대기 초과는 500 대신 503 `SERVICE_UNAVAILABLE`과 `Retry-After: 1`이다. 아무것도 저장하지 않았으니 같은 멱등키로 다시 보낸다
+- `1e400`처럼 서버가 수로 다룰 수 없는 값은 500 대신 422 `VALIDATION_FAILED`다
+- 슬라이드 AI 수정 요청의 세대 충돌은 `currentVersions.generation`, 수정 제안 적용 충돌은 막힌 요소의 `currentVersions`, 프로젝트 수정의 충돌은 `projectVersion`, 팀원 내보내기의 충돌은 `membershipVersion`, 내 정보 수정의 충돌은 `userVersion`을 함께 돌려준다
+- 같은 종류의 변경 요청이 이미 기다릴 때의 `REQUEST_IN_PROGRESS`에 `Retry-After`가 붙는다
+- 스키마와 오류 코드는 바뀌지 않는다
+
 ## 2026-12-12 첫 결제 승인과 구독 시작
 
 기준 커밋은 `68c17a0`다.

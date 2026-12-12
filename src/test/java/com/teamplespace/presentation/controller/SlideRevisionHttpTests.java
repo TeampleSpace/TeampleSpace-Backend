@@ -79,7 +79,9 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 
 		outsider.request("POST", url, request("짧게"), 404, UUID.randomUUID().toString());
 		member.request("POST", url, request("  "), 422, UUID.randomUUID().toString());
-		member.request("POST", url, Map.of("generation", 2, "prompt", "짧게"), 409, UUID.randomUUID().toString());
+		JsonNode staleGeneration = member.request("POST", url, Map.of("generation", 2, "prompt", "짧게"), 409,
+				UUID.randomUUID().toString());
+		assertThat(staleGeneration.at("/error/currentVersions/generation").asLong()).isEqualTo(1);
 		member.request("POST", url, request("짧게"), 400, null);
 
 		String key = UUID.randomUUID().toString();
@@ -114,8 +116,11 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 			.isEqualTo("역할을 나눠 끝까지");
 		assertThat(member.request("POST", apply, null, 200, applyKey)).isEqualTo(applied);
 		assertThat(texts(slide(owner, project, 1))).containsExactly("역할을 나눠 끝까지", "자료 조사\n발표 구성\n슬라이드 제작");
-		assertThat(member.request("POST", apply, null, 409, UUID.randomUUID().toString()).get("error").get("code")
-			.asString()).isEqualTo("VERSION_CONFLICT");
+		JsonNode reapplied = member.request("POST", apply, null, 409, UUID.randomUUID().toString());
+		assertThat(reapplied.get("error").get("code").asString()).isEqualTo("VERSION_CONFLICT");
+		assertThat(reapplied.at("/error/currentVersions/elementVersion").asLong())
+			.isEqualTo(applied.get("changes").get(0).get("elementVersion").asLong());
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/ErrorResponse", reapplied.toString())).isEmpty();
 		assertThat(jdbc.sql("""
 				SELECT COUNT(*) FROM project_events WHERE project_id = UUID_TO_BIN(?) AND type = 'element.updated'
 				""").param(project).query(Integer.class).single()).isEqualTo(1);

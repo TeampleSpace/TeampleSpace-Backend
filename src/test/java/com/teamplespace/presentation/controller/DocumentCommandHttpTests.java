@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
 import java.net.http.HttpResponse;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -175,6 +176,15 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 			element.put("id", UUID.randomUUID().toString());
 			element.setAll((ObjectNode) json.readTree(wrong));
 			owner.request("POST", path, invalid, 422, UUID.randomUUID().toString());
+		}
+		// 표현할 수 없을 만큼 큰 수는 입력 오류다
+		for (String field : List.of("geometry", "style")) {
+			ObjectNode huge = create.deepCopy();
+			huge.put("clientMutationId", UUID.randomUUID().toString());
+			ObjectNode element = (ObjectNode) huge.get("element");
+			element.put("id", UUID.randomUUID().toString());
+			((ObjectNode) element.get(field)).put(field.equals("geometry") ? "x" : "fontSize", new BigDecimal("1e400"));
+			owner.request("POST", path, huge, 422, UUID.randomUUID().toString());
 		}
 		assertThat(presentation(owner, project).get("slides").get(1)).isEqualTo(afterCreate);
 

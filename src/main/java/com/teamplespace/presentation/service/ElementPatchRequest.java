@@ -76,7 +76,7 @@ public record ElementPatchRequest(long generation, long baseVersion, UUID editGr
 
 	// DB와 같은 소수 넷째 자리로 맞춘다
 	private static BigDecimal decimal(JsonNode node, BigDecimal limit) {
-		require(node != null && node.isNumber());
+		require(node != null && node.isNumber() && Double.isFinite(node.doubleValue()));
 		BigDecimal value = node.decimalValue().setScale(4, RoundingMode.HALF_UP);
 		require(value.abs().compareTo(limit) < 0);
 		return value;

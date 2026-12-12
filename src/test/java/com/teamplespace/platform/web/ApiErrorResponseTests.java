@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,8 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
@@ -60,6 +63,16 @@ class ApiErrorResponseTests {
 		@GetMapping("/test-probe/in-progress")
 		String inProgress() {
 			throw new ApiException(ErrorCode.REQUEST_IN_PROGRESS, 1);
+		}
+
+		@GetMapping("/test-probe/deadlock")
+		String deadlock() {
+			throw new PessimisticLockingFailureException("교착");
+		}
+
+		@GetMapping("/test-probe/lock-timeout")
+		String lockTimeout() {
+			throw new CannotAcquireLockException("잠금 대기 초과");
 		}
 
 		@GetMapping("/test-probe/broken")
@@ -121,6 +134,20 @@ class ApiErrorResponseTests {
 		assertThat(body.get("error").get("code").asString()).isEqualTo("REQUEST_IN_PROGRESS");
 		assertThat(body.get("error").get("retryable").asBoolean()).isTrue();
 		assertThat(response.getHeader("Retry-After")).isEqualTo("1");
+	}
+
+	// 교착과 잠금 대기 초과는 잠시 뒤 같은 요청으로 다시 보내면 된다
+	@Test
+	void lockFailuresAreRetryable() throws Exception {
+		for (String path : List.of("/test-probe/deadlock", "/test-probe/lock-timeout")) {
+			MockHttpServletResponse response = mvc.perform(get(path)).andReturn().getResponse();
+			JsonNode body = body(response);
+			assertThat(response.getStatus()).isEqualTo(503);
+			assertThat(body.get("error").get("code").asString()).isEqualTo("SERVICE_UNAVAILABLE");
+			assertThat(body.get("error").get("retryable").asBoolean()).isTrue();
+			assertThat(response.getHeader("Retry-After")).isEqualTo("1");
+			assertThat(ContractSchemas.validate("api.schema.json#/$defs/ErrorResponse", body.toString())).isEmpty();
+		}
 	}
 
 	@Test

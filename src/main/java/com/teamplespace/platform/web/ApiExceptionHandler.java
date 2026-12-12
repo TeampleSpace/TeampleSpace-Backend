@@ -6,6 +6,7 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -32,6 +33,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 			headers.set(HttpHeaders.RETRY_AFTER, ex.retryAfterSeconds().toString());
 		}
 		return response(ex.code(), HttpStatusCode.valueOf(ex.code().httpStatus()), headers, request, ex.details());
+	}
+
+	// 교착과 잠금 대기 초과는 트랜잭션이 되돌려져 같은 요청을 다시 보내면 처리된다
+	@ExceptionHandler(PessimisticLockingFailureException.class)
+	ResponseEntity<Object> handleLock(PessimisticLockingFailureException ex, WebRequest request) {
+		log.warn("잠금 충돌로 처리하지 못한 요청", ex);
+		HttpHeaders headers = new HttpHeaders();
+		headers.set(HttpHeaders.RETRY_AFTER, "1");
+		return response(ErrorCode.SERVICE_UNAVAILABLE, HttpStatusCode.valueOf(503), headers, request, Map.of());
 	}
 
 	// 예상하지 못한 오류는 로그에만 남기고 응답에는 내부 정보를 넣지 않는다
