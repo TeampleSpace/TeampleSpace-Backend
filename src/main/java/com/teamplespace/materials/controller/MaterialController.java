@@ -20,12 +20,14 @@ import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.materials.service.MaterialComments;
 import com.teamplespace.materials.service.MaterialComments.CommentRequest;
 import com.teamplespace.materials.service.MaterialResearch;
+import com.teamplespace.materials.service.MaterialVerification;
 import com.teamplespace.materials.service.ResearchApplications;
 import com.teamplespace.materials.service.MaterialService.DeleteRequest;
 import com.teamplespace.materials.service.MaterialService.LinkRequest;
 import com.teamplespace.materials.service.MaterialService.MemoRequest;
 import com.teamplespace.materials.service.MaterialService.NoteRequest;
 import com.teamplespace.materials.service.MaterialService.PatchRequest;
+import com.teamplespace.materials.service.MaterialService.VerificationRequest;
 import com.teamplespace.materials.service.MaterialService;
 import com.teamplespace.materials.service.MaterialSummary;
 import com.teamplespace.materials.service.UploadService.FileRequest;
@@ -49,10 +51,13 @@ public class MaterialController {
 	private final MaterialComments comments;
 	private final MaterialResearch research;
 	private final ResearchApplications applications;
+	private final MaterialVerification verifications;
 	private final AuthService auth;
 
 	public MaterialController(MaterialService materials, UploadService uploads, MaterialSummary summaries,
-			MaterialComments comments, MaterialResearch research, ResearchApplications applications, AuthService auth) {
+			MaterialComments comments, MaterialResearch research, ResearchApplications applications, MaterialVerification verifications,
+			AuthService auth) {
+		this.verifications = verifications;
 		this.applications = applications;
 		this.research = research;
 		this.materials = materials;
@@ -90,6 +95,18 @@ public class MaterialController {
 	ResponseEntity<JsonNode> summarize(@PathVariable UUID materialId, @RequestBody JsonNode input,
 			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {
 		return ResponseEntity.accepted().body(summaries.create(actor(request), materialId, key, input));
+	}
+
+	@PostMapping("/materials/{materialId}/verification-jobs")
+	ResponseEntity<JsonNode> crossCheck(@PathVariable UUID materialId, @RequestBody JsonNode input,
+			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {
+		return ResponseEntity.accepted().body(verifications.create(actor(request), materialId, key, input));
+	}
+
+	@PutMapping("/materials/{materialId}/verification")
+	Map<String, Object> verify(@PathVariable UUID materialId, @RequestBody VerificationRequest input,
+			HttpServletRequest request) {
+		return materials.verify(actor(request), materialId, input);
 	}
 
 	@PostMapping("/projects/{projectId}/research-jobs")

@@ -48,6 +48,9 @@ public class MaterialService {
 	public record DeleteRequest(Long expectedVersion) {
 	}
 
+	public record VerificationRequest(Long expectedVersion, Boolean verified) {
+	}
+
 	public record NoteRequest(Long expectedVersion, String markdown) {
 	}
 
@@ -70,6 +73,11 @@ public class MaterialService {
 	private static final List<String> TABS = List.of("file", "link", "memo", "research");
 
 	private static final String TAB = "CASE WHEN m.created_from = 'research' THEN 'research' ELSE m.kind END";
+	// 확인 표시는 지금 개정을 확인했을 때만 살아 있다
+	private static final String VERIFICATION_COLUMNS = """
+			BIN_TO_UUID(m.verified_by) AS verified_by, vu.display_name AS verifier_name, m.verified_at,
+			m.verified_revision_id = m.current_revision_id AS verified
+			""";
 
 	private static final Set<String> STATES = Set.of("processing", "ready", "failed");
 
@@ -118,10 +126,11 @@ public class MaterialService {
 		StringBuilder sql = new StringBuilder("""
 				SELECT BIN_TO_UUID(m.id) AS id, BIN_TO_UUID(m.project_id) AS project_id, m.kind, m.created_from, m.memo_epoch, m.title, m.state, m.version,
 				       r.page_count, BIN_TO_UUID(m.created_by) AS created_by, u.display_name AS creator_name,
-				       m.created_at, m.updated_at
+				       m.created_at, m.updated_at, """ + VERIFICATION_COLUMNS + """
 				FROM materials m
 				JOIN users u ON u.id = m.created_by
 				LEFT JOIN material_revisions r ON r.id = m.current_revision_id
+				LEFT JOIN users vu ON vu.id = m.verified_by
 				WHERE m.project_id = UUID_TO_BIN(:project) AND m.deleted_at IS NULL
 				  AND (:search = '' OR LOCATE(:search, m.title) > 0)
 				""");
@@ -282,6 +291,37 @@ public class MaterialService {
 			.update();
 		event(row.projectId(), "material.updated", actor, materialId);
 		return view(actor, materialId);
+	}
+
+	// 조사로 만든 메모의 지금 개정에 팀원 확인 표시를 붙이거나 뗀다
+	@Transactional
+	public Map<String, Object> verify(UUID actor, UUID materialId, VerificationRequest input) {
+		Row row = writable(actor, materialId);
+		if (input.verified() == null) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "verified", "REQUIRED", "확인 여부를 보내 주세요.");
+		}
+		requireResearchMemo(row);
+		expect(row, input.expectedVersion());
+		jdbc.sql("""
+				UPDATE materials SET verified_revision_id = IF(?, current_revision_id, NULL),
+				verified_by = IF(?, UUID_TO_BIN(?), NULL), verified_at = IF(?, UTC_TIMESTAMP(6), NULL),
+				version = version + 1
+				WHERE id = UUID_TO_BIN(?)
+				""").params(input.verified(), input.verified(), actor.toString(), input.verified(), materialId.toString())
+			.update();
+		event(row.projectId(), "material.updated", actor, materialId);
+		return Map.of("material", view(actor, materialId));
+	}
+
+	void requireResearchMemo(Row row) {
+		String createdFrom = jdbc.sql("SELECT created_from FROM materials WHERE id = UUID_TO_BIN(?)")
+			.param(row.id().toString())
+			.query(String.class)
+			.optional()
+			.orElse(null);
+		if (!"memo".equals(row.kind()) || !"research".equals(createdFrom) || row.currentRevisionId() == null) {
+			throw new ApiException(ErrorCode.MATERIAL_STATE_CONFLICT);
+		}
 	}
 
 	@Transactional
@@ -594,11 +634,12 @@ public class MaterialService {
 				       u.display_name AS creator_name, m.created_at, m.updated_at,
 				       BIN_TO_UUID(r.id) AS revision_id, r.revision_no, r.page_count, r.summary, r.analysis, r.excerpt, r.excerpt_page,
 				       BIN_TO_UUID(r.created_by) AS revision_by, ru.display_name AS revision_by_name,
-				       r.created_at AS revision_at, f.mime_type, f.size_bytes, up.original_name
+				       r.created_at AS revision_at, f.mime_type, f.size_bytes, up.original_name, """ + VERIFICATION_COLUMNS + """
 				FROM materials m
 				JOIN users u ON u.id = m.created_by
 				LEFT JOIN material_revisions r ON r.id = m.current_revision_id
 				LEFT JOIN users ru ON ru.id = r.created_by
+				LEFT JOIN users vu ON vu.id = m.verified_by
 				LEFT JOIN file_objects f ON f.id = m.source_file_id
 				LEFT JOIN uploads up ON up.file_object_id = f.id
 				WHERE m.id = UUID_TO_BIN(?)
@@ -631,7 +672,7 @@ public class MaterialService {
 				revision.put("createdAt", instant(rs, "revision_at"));
 			}
 			material.put("currentRevision", revision);
-			material.put("job", jobs.latest("material", materialId));
+			material.put("job", jobs.latest(MaterialAnalysis.TYPE, "material", materialId));
 			if (revision != null && "ready".equals(rs.getString("state"))) {
 				Map<String, Object> summaryJob = jobs.latest(MaterialSummary.TYPE, UUID.fromString(rs.getString("revision_id")));
 				if (summaryJob != null) {
@@ -650,6 +691,7 @@ public class MaterialService {
 		material.put("projectId", rs.getString("project_id"));
 		material.put("kind", rs.getString("kind"));
 		material.put("createdFrom", rs.getString("created_from"));
+		material.put("verification", verification(rs));
 		if ("memo".equals(rs.getString("kind"))) material.put("memoEpoch", rs.getLong("memo_epoch"));
 		material.put("title", rs.getString("title"));
 		material.put("status", rs.getString("state"));
@@ -659,6 +701,25 @@ public class MaterialService {
 		material.put("createdAt", instant(rs, "created_at"));
 		material.put("updatedAt", instant(rs, "updated_at"));
 		return material;
+	}
+
+	// 조사로 만든 메모만 확인 표시를 가진다
+	private static Map<String, Object> verification(ResultSet rs) throws SQLException {
+		if (!"research".equals(rs.getString("created_from"))) {
+			return null;
+		}
+		Map<String, Object> verification = new LinkedHashMap<>();
+		boolean verified = rs.getBoolean("verified");
+		verification.put("status", verified ? "verified" : "unverified");
+		Map<String, Object> by = null;
+		if (verified) {
+			by = new LinkedHashMap<>();
+			by.put("id", rs.getString("verified_by"));
+			by.put("name", rs.getString("verifier_name"));
+		}
+		verification.put("verifiedBy", by);
+		verification.put("verifiedAt", verified ? instant(rs, "verified_at") : null);
+		return verification;
 	}
 
 	private static Map<String, Object> person(String userId, String name) {
