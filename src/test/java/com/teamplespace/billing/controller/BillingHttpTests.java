@@ -860,6 +860,21 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(subscription.path("lastEnded").path("reason").asString()).isEqualTo("canceled");
 		assertCode(user.request("POST", "/me/subscription/resume", null, 409, UUID.randomUUID().toString()),
 				"BILLING_SUBSCRIPTION_NOT_ACTIVE");
+
+		// 기간이 끝났는데 작업기가 아직 끝내지 않은 해지 예약도 되돌리지 않는다
+		Browser late = signup("늦은 되돌리기");
+		confirmed(late);
+		onlyRenew(late);
+		String lateId = subscriptionId(late);
+		late.request("POST", "/me/subscription/cancel", null, 200, UUID.randomUUID().toString());
+		jdbc.sql("""
+				UPDATE subscriptions SET current_period_end = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND, next_charge_at = NULL
+				WHERE id = UUID_TO_BIN(?)
+				""").param(lateId).update();
+		assertCode(late.request("POST", "/me/subscription/resume", null, 409, UUID.randomUUID().toString()),
+				"BILLING_SUBSCRIPTION_NOT_ACTIVE");
+		assertThat(jdbc.sql("SELECT cancel_at_period_end FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(lateId)
+			.query(Boolean.class).single()).isTrue();
 	}
 
 	@Test
@@ -944,6 +959,30 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(jdbc.sql("SELECT amount_minor FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(id).query(Long.class)
 			.single()).isEqualTo(7500);
 		assertCode(user.post("/billing/checkouts", upgrade("pro", due), 422), "VALIDATION_FAILED");
+	}
+
+	@Test
+	void renewalsWaitForAnUpgradeInProgress() throws Exception {
+		// 상위 변경 승인이 늦어지는 사이 결제일이 지나도 정기 결제는 그 결과를 기다려 새 요금제 금액으로 결제한다
+		Browser user = signup("상위 변경 중 결제일");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		long due = user.get("/billing/upgrade-quote?planKey=pro").path("amountDueMinor").asLong();
+		int before = toss.approved();
+		toss.delayNextApprove(Duration.ofSeconds(3), false);
+		JsonNode started = user.post("/billing/checkouts", upgrade("pro", due), 202);
+		due(id);
+		String renewal = "r" + id.replace("-", "") + "-1-1";
+		Thread.sleep(1500);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE order_id = ?").param(renewal).query(Long.class)
+			.single()).isZero();
+		awaitStatus(user, started.path("checkout").path("id").asString(), "succeeded");
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", renewal, "done");
+		assertThat(jdbc.sql("SELECT amount_minor FROM billing_transactions WHERE order_id = ?").param(renewal)
+			.query(Long.class).single()).isEqualTo(7500);
+		assertThat(toss.approved()).isEqualTo(before + 2);
+		assertThat(user.get("/me/subscription").path("planKey").asString()).isEqualTo("pro");
 	}
 
 	@Test
