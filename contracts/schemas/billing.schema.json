@@ -125,7 +125,7 @@
           "oneOf": [{ "type": "null" }, { "$ref": "document.schema.json#/$defs/Timestamp" }]
         },
         "paymentMethod": {
-          "description": "구독에 쓰는 카드. free면 null이다. 카드 번호는 끝 네 자리만 담고 카드사가 가린 자리는 *로 온다",
+          "description": "구독에 쓰는 카드. free이거나 토스에서 카드의 빌링키가 지워졌으면 null이다. 카드 번호는 끝 네 자리만 담고 카드사가 가린 자리는 *로 온다",
           "oneOf": [
             { "type": "null" },
             {
