@@ -169,15 +169,20 @@ public class RefundService {
 				WHERE id = UUID_TO_BIN(:id)
 				""").param("code", CheckoutService.clip(failure.code(), 64)).param("id", refund.id().toString()).update();
 		log.error("환불하지 못했습니다 refund={} status={} code={}", refund.id(), failure.status(), failure.code());
+		end(refund, now);
 	}
 
-	// 같은 요청의 환불이 모두 확인되면 구독을 끝낸다. 하나라도 실패했으면 구독을 두고 운영자가 본다
+	// 같은 요청의 환불이 모두 끝났고 기준 결제의 환불이 확인되면 구독을 끝낸다. 차액 환불만 실패하면 기록과 오류 로그로 남는다
+	// 기준 결제의 환불이 실패하면 차액이 환불됐어도 구독을 둔다
 	private void end(Refund refund, Instant now) {
-		long left = jdbc.sql("""
-				SELECT COUNT(*) FROM billing_transactions
-				WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'refund' AND occurred_at = ? AND state <> 'done'
-				""").params(refund.subscription().toString(), utc(refund.requestedAt())).query(Long.class).single();
-		if (left > 0) {
+		boolean settled = jdbc.sql("""
+				SELECT SUM(r.state = 'pending') = 0 AND SUM(r.state = 'done' AND (c.kind IS NULL OR c.kind <> 'upgrade')) > 0
+				FROM billing_transactions r
+				JOIN billing_transactions t ON t.provider = r.provider AND t.order_id = r.order_id AND t.kind = 'charge'
+				LEFT JOIN checkout_sessions c ON c.id = t.checkout_session_id
+				WHERE r.subscription_id = UUID_TO_BIN(?) AND r.kind = 'refund' AND r.occurred_at = ?
+				""").params(refund.subscription().toString(), utc(refund.requestedAt())).query(Boolean.class).single();
+		if (!settled) {
 			return;
 		}
 		int ended = jdbc.sql("""
