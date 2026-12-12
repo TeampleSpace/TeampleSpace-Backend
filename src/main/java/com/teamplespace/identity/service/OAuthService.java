@@ -70,7 +70,6 @@ public class OAuthService {
 		var payload=json.readTree((String)saved.get("payload"));
 		var identity=gateway.exchange(provider,code,state,payload.get("nonce").asString(),secrets.decrypt(payload.get("verifier").asString()));
 		if(payload.get("purpose").asString().equals("reauth")) {
-			if(provider.equals("google") && (identity.authenticatedAt()==null || identity.authenticatedAt().isBefore(Instant.parse(payload.get("startedAt").asString()).minusSeconds(5)))) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 			if(session.userId()==null || !session.userId().equals(auth.identityUser(provider,identity.subject()))) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 			return settings.origin()+"/account#reauthProof="+auth.proof(session).get("reauthProof");
 		}
