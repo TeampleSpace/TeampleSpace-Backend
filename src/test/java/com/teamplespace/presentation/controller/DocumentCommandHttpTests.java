@@ -2,13 +2,19 @@ package com.teamplespace.presentation.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.net.http.HttpResponse;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
@@ -156,7 +162,7 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		assertThat(ids(afterCreate.get("elementIds"))).contains(elementId).hasSize(slide.get("elements").size() + 1);
 		assertThat(afterCreate.get("version").asLong()).isEqualTo(slide.get("version").asLong() + 1);
 
-		// 같은 식별자, 종류에 맞지 않는 내용, 이미지는 받지 않는다
+		// 같은 식별자, 종류에 맞지 않는 내용은 받지 않는다
 		owner.request("POST", path, create, 422, UUID.randomUUID().toString());
 		for (String wrong : List.of("{\"content\":{}}", "{\"type\":\"image\"}", "{\"style\":{\"fill\":\"#FFFFFF\"}}")) {
 			ObjectNode invalid = create.deepCopy();
@@ -282,6 +288,91 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		}
 		assertThat(presentation(owner, project)).isEqualTo(current);
 		owner.request("POST", "/presentations/" + presentationId + "/slides", create, 400, null);
+	}
+
+	@Test
+	void imageElementsUseOnlyThisProjectsImagesAndKeepTheirAddress() throws Exception {
+		Browser owner = signup("이미지 소유자");
+		Browser member = signup("이미지 팀원");
+		Browser stranger = signup("이미지 외부인");
+		String project = createProject(owner, "슬라이드 이미지");
+		String other = createProject(stranger, "다른 프로젝트");
+		join(owner, member, project);
+		JsonNode slide = presentation(owner, project).get("slides").get(1);
+		String path = "/slides/" + slide.get("id").asString() + "/elements";
+		String png = image(owner, project, "image/png", picture("png"));
+		String gif = image(owner, project, "image/gif", picture("gif"));
+		String foreign = image(stranger, other, "image/png", picture("png"));
+
+		ObjectNode create = imageElement(png);
+		assertValid("ElementCreateRequest", create);
+		JsonNode added = member.request("POST", path, create, 200, UUID.randomUUID().toString());
+		assertValid("MutationResponse", added);
+		JsonNode content = added.get("resource").get("content");
+		String url = "/v1/projects/" + project + "/images/" + png;
+		assertThat(content.get("url").asString()).isEqualTo(url);
+		assertThat(content.get("materialId").isNull()).isTrue();
+		assertThat(member.raw("GET", url, null, Map.of()).statusCode()).isEqualTo(200);
+
+		// GIF, 다른 프로젝트의 파일, 없는 파일은 놓지 않고 팀원이 아니면 요청할 수 없다
+		for (String file : List.of(gif, foreign, UUID.randomUUID().toString())) {
+			owner.request("POST", path, imageElement(file), 422, UUID.randomUUID().toString());
+		}
+		stranger.request("POST", path, imageElement(png), 404, UUID.randomUUID().toString());
+
+		// 이동과 설명 변경은 기존 요소와 같고 서버가 정한 주소는 남는다
+		JsonNode element = presentation(owner, project).get("slides").get(1).get("elements").valueStream()
+			.filter(item -> item.get("type").asString().equals("image")).findFirst().orElseThrow();
+		assertThat(ContractSchemas.validate("document.schema.json#/$defs/Element", element.toString())).isEmpty();
+		ObjectNode patch = json.createObjectNode();
+		patch.put("generation", 1);
+		patch.put("baseVersion", 1);
+		patch.put("editGroupId", UUID.randomUUID().toString());
+		patch.put("clientMutationId", UUID.randomUUID().toString());
+		patch.putObject("patch").putObject("content").put("fileObjectId", png).put("alt", "바꾼 설명")
+			.put("url", "/v1/projects/" + other + "/images/" + png);
+		((ObjectNode) patch.get("patch")).putObject("geometry").put("x", 10).put("y", 20).put("width", 300)
+			.put("height", 200).put("rotation", 0).put("z", 9);
+		owner.request("PATCH", path + "/" + element.get("id").asString(), patch, 200, UUID.randomUUID().toString());
+		JsonNode moved = presentation(owner, project).get("slides").get(1).get("elements").valueStream()
+			.filter(item -> item.get("id").equals(element.get("id"))).findFirst().orElseThrow();
+		assertThat(moved.get("content").get("alt").asString()).isEqualTo("바꾼 설명");
+		assertThat(moved.get("content").get("url").asString()).isEqualTo(url);
+		assertThat(moved.get("geometry").get("x").asInt()).isEqualTo(10);
+		ObjectNode swap = patch.deepCopy();
+		swap.put("baseVersion", 2);
+		swap.put("clientMutationId", UUID.randomUUID().toString());
+		((ObjectNode) swap.get("patch").get("content")).put("fileObjectId", UUID.randomUUID().toString());
+		owner.request("PATCH", path + "/" + element.get("id").asString(), swap, 422, UUID.randomUUID().toString());
+	}
+
+	private ObjectNode imageElement(String fileObjectId) {
+		ObjectNode body = json.createObjectNode();
+		body.put("generation", 1);
+		body.put("clientMutationId", UUID.randomUUID().toString());
+		ObjectNode element = body.putObject("element");
+		element.put("id", UUID.randomUUID().toString()).put("type", "image");
+		element.putObject("geometry").put("x", 100).put("y", 100).put("width", 320).put("height", 240)
+			.put("rotation", 0).put("z", 9);
+		element.putObject("content").put("fileObjectId", fileObjectId).put("alt", "설명");
+		element.putObject("style");
+		return body;
+	}
+
+	// 메모 이미지와 같은 주소로 올린다
+	private String image(Browser browser, String project, String mime, byte[] bytes) throws Exception {
+		var body = Map.<String, Object>of("kind", "image", "fileName", "그림." + mime.substring(6), "mimeType", mime, "sizeBytes", bytes.length,
+				"checksumSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+		JsonNode ticket = browser.request("POST", "/projects/" + project + "/uploads", body, 201);
+		browser.raw("PUT", ticket.path("uploadUrl").asString(), bytes, Map.of("Content-Type", mime));
+		return browser.post("/projects/" + project + "/images", Map.of("uploadId", ticket.path("uploadId").asString()), 201)
+			.path("fileObjectId").asString();
+	}
+
+	private static byte[] picture(String format) throws Exception {
+		var out = new ByteArrayOutputStream();
+		ImageIO.write(new BufferedImage(8, 6, BufferedImage.TYPE_INT_RGB), format, out);
+		return out.toByteArray();
 	}
 
 	// 예제 문서를 만들고 문서를 읽는다

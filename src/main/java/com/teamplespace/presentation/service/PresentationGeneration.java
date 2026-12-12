@@ -2,6 +2,7 @@ package com.teamplespace.presentation.service;
 
 import static com.teamplespace.composition.service.OutlineInput.invalid;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -9,6 +10,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +25,7 @@ import com.teamplespace.collaboration.service.ProjectEvents;
 import com.teamplespace.composition.service.DesignService;
 import com.teamplespace.composition.service.OutlineInput;
 import com.teamplespace.composition.service.OutlineService;
+import com.teamplespace.materials.infra.FileStorage;
 import com.teamplespace.materials.service.GenerationEvidence;
 import com.teamplespace.materials.service.GenerationEvidence.Evidence;
 import com.teamplespace.materials.service.GenerationEvidence.Source;
@@ -84,10 +90,12 @@ public class PresentationGeneration implements JobHandler {
 	private final ProjectEvents events;
 	private final IdempotencyStore idempotency;
 	private final OpenAiPresentationClient provider;
+	private final FileStorage storage;
 
 	public PresentationGeneration(GenerationEvidence evidenceStore, JdbcClient jdbc, ObjectMapper json, ProjectAccess access, OutlineService outlines,
 			DesignService designs, JobQueue jobs, ProjectEvents events, IdempotencyStore idempotency,
-			OpenAiPresentationClient provider) {
+			OpenAiPresentationClient provider, FileStorage storage) {
+		this.storage = storage;
 		this.evidenceStore = evidenceStore;
 		this.jdbc = jdbc;
 		this.json = json;
@@ -217,11 +225,14 @@ public class PresentationGeneration implements JobHandler {
 		JsonNode generated = provider.generate(input.model(), json.writeValueAsString(prompt), PROMPT_VERSION.equals(input.promptVersion()));
 		Deck deck = parseResult(generated, itemCount);
 		List<SlideLayouts.SlideSource> slideSources = new ArrayList<>();
+		List<List<UUID>> slideMaterials = new ArrayList<>();
 		for (int index = 0; index < deck.slides().size(); index++) {
 			OutlineService.Item item = outline.items().get(deck.items().get(index) - 1);
 			JsonNode result = generated.path("slides").get(index);
 			JsonNode used = result.path("sourceNumbers");
+			// 출처 번호를 검증한 뒤 근거 자료를 고른다
 			String line = citations(used, item, evidence);
+			slideMaterials.add(used.valueStream().map(number -> evidence.get(number.asInt() - 1).reference().materialId()).toList());
 			List<StackTrace.Step> steps = List.of();
 			if (used.size() == 1) {
 				Evidence source = evidence.get(used.get(0).asInt() - 1);
@@ -238,10 +249,103 @@ public class PresentationGeneration implements JobHandler {
 			List<Slide> slides = SlideLayouts.buildSlides(json, deck, theme(design, deck.style(), template), slideSources);
 			slides.forEach(slide -> slide.elements()
 				.forEach(element -> ElementRules.check(element.type(), element.content(), element.style(), null)));
+			// 내용 슬라이드는 표지와 목차 뒤, 마무리 앞에 있다
+			int first = slides.size() - 1 - deck.slides().size();
+			for (int index = 0; index < deck.slides().size(); index++) {
+				Slide slide = slides.get(first + index);
+				SlideLayouts.Element image = image(job.projectId(), slideMaterials.get(index), slide.elements());
+				if (image != null) {
+					List<SlideLayouts.Element> elements = new ArrayList<>(slide.elements());
+					elements.add(image);
+					slides.set(first + index, new Slide(slide.layout(), elements));
+				}
+			}
 			return slides;
 		}
 		catch (ApiException | IllegalArgumentException ex) {
 			throw rejected("layout", ex.toString());
+		}
+	}
+
+	// 근거 자료 중 첫 이미지 파일 자료를 비율을 지켜 다른 요소와 겹치지 않는 빈 자리에 놓는다
+	// 빈 자리가 없거나 놓지 못하면 이미지 없이 만든다
+	private SlideLayouts.Element image(UUID projectId, List<UUID> materialIds, List<SlideLayouts.Element> elements) {
+		for (UUID materialId : materialIds) {
+			try {
+				var file = jdbc.sql("""
+						SELECT BIN_TO_UUID(f.id) AS file_id, f.bucket_key, m.title
+						FROM materials m JOIN file_objects f ON f.id = m.source_file_id AND f.project_id = m.project_id
+						WHERE m.id = UUID_TO_BIN(?) AND m.project_id = UUID_TO_BIN(?) AND m.deleted_at IS NULL
+						  AND f.state = 'ready' AND f.mime_type IN ('image/png', 'image/jpeg')
+						""").params(materialId.toString(), projectId.toString())
+					.query((rs, n) -> new String[] { rs.getString("file_id"), rs.getString("bucket_key"), rs.getString("title") })
+					.optional();
+				if (file.isEmpty()) {
+					continue;
+				}
+				int[] size = size(file.get()[1]);
+				int[] spot = spot(elements, size[0], size[1]);
+				if (spot == null) {
+					return null;
+				}
+				ObjectNode content = json.createObjectNode().put("fileObjectId", file.get()[0]).put("alt", file.get()[2])
+					.put("url", "/v1/projects/" + projectId + "/images/" + file.get()[0]).put("materialId", materialId.toString());
+				return new SlideLayouts.Element("image", spot[0], spot[1], spot[2], spot[3], content, json.createObjectNode());
+			}
+			catch (IOException | RuntimeException ex) {
+				log.warn("slide image placement skipped for material {}", materialId, ex);
+			}
+		}
+		return null;
+	}
+
+	// 400x300 안에서 비율을 지킨 크기부터 줄여 가며 오른쪽 아래부터 빈 자리를 찾는다. 캔버스를 덮는 배경만 빼고
+	// 글상자와 도형에서 16 띄운다. 160x120 넓이보다 작아져도 자리가 없으면 null
+	// ponytail: 빈 자리만 찾고 글 영역을 줄이지는 않는다. 놓이는 비율이 낮으면 배치별 이미지 자리를 둔다
+	static int[] spot(List<SlideLayouts.Element> elements, int imageWidth, int imageHeight) {
+		int margin = 48;
+		int gap = 16;
+		List<SlideLayouts.Element> taken = elements.stream()
+			.filter(e -> e.x() > 0 || e.y() > 0 || e.width() < SlideLayouts.WIDTH || e.height() < SlideLayouts.HEIGHT)
+			.toList();
+		for (double scale = Math.min(400.0 / imageWidth, 300.0 / imageHeight);; scale *= 0.9) {
+			int width = Math.max(1, (int) Math.round(imageWidth * scale));
+			int height = Math.max(1, (int) Math.round(imageHeight * scale));
+			if (width * height < 160 * 120) {
+				return null;
+			}
+			for (int y = SlideLayouts.HEIGHT - margin - height; y >= margin; y -= 8) {
+				int x = SlideLayouts.WIDTH - margin - width;
+				while (x >= margin) {
+					SlideLayouts.Element hit = null;
+					for (SlideLayouts.Element e : taken) {
+						if (x < e.x() + e.width() + gap && e.x() < x + width + gap && y < e.y() + e.height() + gap
+								&& e.y() < y + height + gap) {
+							hit = e;
+							break;
+						}
+					}
+					if (hit == null) {
+						return new int[] { x, y, width, height };
+					}
+					// 부딪힌 요소의 왼쪽으로 건너뛴다
+					x = Math.min(x - 8, hit.x() - gap - width);
+				}
+			}
+		}
+	}
+
+	// 전체를 풀지 않고 머리만 읽어 가로와 세로를 얻는다
+	private int[] size(String key) throws IOException {
+		try (ImageInputStream in = ImageIO.createImageInputStream(storage.path(key).toFile())) {
+			ImageReader reader = ImageIO.getImageReaders(in).next();
+			try {
+				reader.setInput(in);
+				return new int[] { reader.getWidth(0), reader.getHeight(0) };
+			}
+			finally {
+				reader.dispose();
+			}
 		}
 	}
 
