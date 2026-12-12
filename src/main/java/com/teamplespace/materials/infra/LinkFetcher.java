@@ -215,14 +215,21 @@ public class LinkFetcher {
 			request.cancel();
 			throw new JobFailure("LINK_UNSUPPORTED_CONTENT", "이미지가 아니에요.", false);
 		}
-		if ((response.getEntity() == null ? 0 : response.getEntity().getContentLength()) > IMAGE_MAX_BYTES) {
+		return new Image(body(response, request, IMAGE_MAX_BYTES), contentType);
+	}
+
+	// 압축을 푼 크기로 한도를 잰다
+	private static byte[] body(ClassicHttpResponse response, HttpGet request, int max) {
+		if ((response.getEntity() == null ? 0 : response.getEntity().getContentLength()) > max) {
 			request.cancel();
 			throw tooLarge();
 		}
-		try (InputStream input = response.getEntity() == null ? InputStream.nullInputStream() : response.getEntity().getContent()) {
-			byte[] body = input.readNBytes(IMAGE_MAX_BYTES + 1);
-			if (body.length > IMAGE_MAX_BYTES) { request.cancel(); throw tooLarge(); }
-			return new Image(body, contentType);
+		try (InputStream raw = response.getEntity() == null ? InputStream.nullInputStream() : response.getEntity().getContent();
+				InputStream input = header(response, "Content-Encoding").equalsIgnoreCase("gzip")
+						? new GZIPInputStream(raw) : raw) {
+			byte[] body = input.readNBytes(max + 1);
+			if (body.length > max) { request.cancel(); throw tooLarge(); }
+			return body;
 		}
 		catch (IOException ex) {
 			throw failed(true);
@@ -236,21 +243,7 @@ public class LinkFetcher {
 			request.cancel();
 			throw new JobFailure("LINK_UNSUPPORTED_CONTENT", "글로 읽을 수 없는 문서예요.", false);
 		}
-		if ((response.getEntity() == null ? 0 : response.getEntity().getContentLength()) > MAX_BYTES) {
-			request.cancel();
-			throw tooLarge();
-		}
-		byte[] body;
-		try (InputStream raw = response.getEntity() == null ? InputStream.nullInputStream() : response.getEntity().getContent();
-				InputStream input = header(response, "Content-Encoding").equalsIgnoreCase("gzip")
-						? new GZIPInputStream(raw) : raw) {
-			// 압축을 푼 크기로 한도를 잰다
-			body = input.readNBytes(MAX_BYTES + 1);
-			if (body.length > MAX_BYTES) { request.cancel(); throw tooLarge(); }
-		}
-		catch (IOException ex) {
-			throw failed(true);
-		}
+		byte[] body = body(response, request, MAX_BYTES);
 		String charset = contentType.contains("charset=")
 				? contentType.substring(contentType.indexOf("charset=") + 8).split("[;\\s]")[0].replace("\"", "") : null;
 		String title = null;
