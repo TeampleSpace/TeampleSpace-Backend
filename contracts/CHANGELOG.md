@@ -15,6 +15,15 @@
 - 플래그 `featureFlags.presentationScript`를 추가했다. 꺼져 있으면 생성은 `SERVICE_UNAVAILABLE`이고 조회는 된다
 - 작업 실패 코드 `JOB_SCRIPT_PROVIDER_UNAVAILABLE`, `JOB_SCRIPT_INVALID_RESULT`, `JOB_SCRIPT_ACCESS_REVOKED`를 추가했다. 결과 참조는 `PresentationScriptResult`다
 
+## 2026-12-12 슬라이드 이미지
+
+기준 커밋은 `e9adb3a`다.
+
+- 요소 추가가 `type: "image"`를 받는다. 이 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓을 수 있고 올리기와 받기는 메모 이미지 주소를 쓴다
+- 이미지 요소 `content`에 서버가 정한 `url`과 `materialId`가 담긴다. 직접 넣은 이미지의 `materialId`는 null이다. 쓰지 않던 `assetUrl`은 없앤다
+- 발표 생성은 슬라이드 근거 자료가 이미지 파일이면 그 슬라이드의 빈 자리에 이미지 요소를 놓는다. 다른 요소와 겹치지 않는 자리가 없으면 놓지 않는다
+- 이미지 받기는 지운 이미지 파일 자료의 원본이면 `MATERIAL_DELETED` 410이다. 지운 자료의 원본은 이미지 요소로 놓을 수 없어 `VALIDATION_FAILED`다. 메모 이미지와 조사 이미지는 그대로다
+
 ## 2026-12-12 결제 시작과 카드 등록
 
 기준 커밋은 `d5204fa`다.

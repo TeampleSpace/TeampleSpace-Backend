@@ -660,9 +660,9 @@
     "valid": false
   },
   {
-    "example": "invalid/element-create-request-image.json",
+    "example": "element-create-request-image.json",
     "schema": "api.schema.json#/$defs/ElementCreateRequest",
-    "valid": false
+    "valid": true
   },
   {
     "example": "material-research-result.json",

@@ -92,7 +92,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 도형의 선택 항목 `style.gradient`는 시작 색 `startColor`, 끝 색 `endColor`, 각도 `angle`로 선형 그라디언트를 지정한다. 각도는 CSS와 같이 위쪽이 0도, 오른쪽이 90도이며 0에서 360까지 허용한다. 이 항목이 있으면 `fill`보다 우선하고 생략하면 기존 단색 또는 채우기 없음을 사용한다
 - 박스의 `style.cornerRadius`는 캔버스 픽셀 단위다. 화면에서 보이는 반경은 짧은 변의 절반까지다
 - 이미지는 `fileObjectId`로만 참조한다. 임의 외부 URL은 넣을 수 없다
-- `assetUrl`은 읽기 응답에만 붙는 임시 주소이고 저장하지 않는다
+- 이미지 응답의 `content`에는 받기 주소 `url`과 근거 자료 `materialId`가 늘 담긴다. 둘 다 서버가 정하고 요청에 넣어도 저장한 값을 쓴다. 직접 넣은 이미지의 `materialId`는 null이다
 - 출처 연결은 자료, 개정, 개정 번호를 고정한다. 자료가 지워지면 `sourceDeleted`로 표시한다
 
 스키마로 표현하지 못하는 조건은 서버가 따로 검사한다.
@@ -176,7 +176,8 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 슬라이드 목록이 바뀌면 `presentationVersion`과 `orderVersion`이 함께 1씩 오른다. 요소가 생기거나 지워지면 그 슬라이드의 `slideVersion`과 `presentationVersion`이 1씩 오른다
 - 삭제는 표시만 남긴다. 지운 슬라이드와 요소는 스냅샷에 나오지 않고 `tombstone`의 `version`은 지울 때 올린 버전이다. 지운 슬라이드에 있던 요소와 지운 요소의 수정은 `VERSION_CONFLICT`다
 - 마지막 남은 슬라이드는 지울 수 없고 `VALIDATION_FAILED`다
-- 요소 추가는 내용과 스타일을 요소 종류에 맞게 검증한다. 이미지는 아직 추가할 수 없다
+- 요소 추가는 내용과 스타일을 요소 종류에 맞게 검증한다. 이미지는 그 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓을 수 있고 GIF와 다른 프로젝트 파일은 `VALIDATION_FAILED`다. 올리기와 받기는 메모 이미지와 같은 주소를 쓴다
+- 발표 생성은 슬라이드의 근거 자료 중 첫 이미지 파일 자료를 비율을 지켜 그 슬라이드의 빈 자리에 놓고 `materialId`를 담는다. 캔버스를 덮는 배경 말고는 글상자, 도형과 겹치지 않으며 자리가 없거나 놓지 못하면 이미지 없이 만들고 생성은 실패하지 않는다
 - 지워지는 요소의 열린 편집 묶음은 닫는다
 
 ## 이벤트
@@ -217,7 +218,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 기능 | 경로 | 형식 | 구현 상태 | HTTP 경로를 여는 단계 |
 | --- | --- | --- | --- | --- |
 | 요소 수정 | `PATCH /v1/slides/{slideId}/elements/{elementId}` | `ElementPatchRequest`, `MutationResponse` | 구현. 버전 충돌과 닫힌 묶음은 `currentVersions`를 담은 409로 응답하고 같은 멱등키에는 같은 응답을 돌려준다. 요소 종류에 맞지 않는 내용과 스타일은 `VALIDATION_FAILED`다 | 4단계 |
-| 요소 추가 | `POST /v1/slides/{slideId}/elements` | `ElementCreateRequest`, `MutationResponse` | 구현. 텍스트와 도형만 받는다 | 4단계 |
+| 요소 추가 | `POST /v1/slides/{slideId}/elements` | `ElementCreateRequest`, `MutationResponse` | 구현. 텍스트, 도형, 이미지를 받는다 | 4단계 |
 | 요소 삭제 | `DELETE /v1/slides/{slideId}/elements/{elementId}` | `ElementDeleteRequest`, `MutationResponse` | 구현 | 4단계 |
 | 슬라이드 추가 | `POST /v1/presentations/{presentationId}/slides` | `SlideCreateRequest`, `MutationResponse` | 구현 | 4단계 |
 | 슬라이드 삭제 | `DELETE /v1/slides/{slideId}` | `SlideDeleteRequest`, `MutationResponse` | 구현. 마지막 슬라이드는 지울 수 없다 | 4단계 |
@@ -265,7 +266,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 팀 메모 저장 | `PUT /v1/materials/{materialId}/note` | `MaterialNotePutRequest`, `MaterialNoteSaveResponse` | 버전 비교 저장 구현 | 2단계 |
 | 업로드 준비 | `POST /v1/projects/{projectId}/uploads` | `UploadRequest`, `UploadTicket` | 형식과 크기 검사, 서명한 전송 주소 발급 구현 | 2단계 |
 | 메모 이미지 등록 | `POST /v1/projects/{projectId}/images` | `ProjectImageRequest`, `ProjectImage` | 구현. kind image로 준비한 PNG, JPEG, GIF, WebP를 내용으로 검사해 프로젝트 이미지로 확정한다 | 2단계 |
-| 메모 이미지 받기 | `GET /v1/projects/{projectId}/images/{fileObjectId}` | 이미지 바이트 | 구현. 그 프로젝트의 활성 팀원만 받고 다른 프로젝트 주소는 `NOT_FOUND`다 | 2단계 |
+| 메모 이미지 받기 | `GET /v1/projects/{projectId}/images/{fileObjectId}` | 이미지 바이트 | 구현. 그 프로젝트의 활성 팀원만 받고 다른 프로젝트 주소는 `NOT_FOUND`다. 슬라이드에 놓은 이미지 파일 자료의 원본도 이 주소로 받고 지운 자료의 원본은 `MATERIAL_DELETED`다 | 2단계 |
 | 파일 자료 등록 | `POST /v1/projects/{projectId}/materials/file` | `FileMaterialRequest`, `MaterialCreated` | 크기, 체크섬, PDF 형식 검사 뒤 원본 확정과 멱등 등록 구현 | 2단계 |
 | 분석 다시 시도 | `POST /v1/materials/{materialId}/reprocess` | `MaterialCreated` | 보관한 원본으로 새 작업을 만드는 멱등 요청 구현 | 2단계 |
 | 원문 조회 | `GET /v1/materials/{materialId}/source` | `MaterialSource` | 구현. 파일은 짧게 유효한 주소, 마크다운과 링크는 본문을 돌려준다 | 2단계 |
@@ -292,7 +293,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 삭제 응답 | `tombstone`에 `resourceType`, `id`, `version`, `deletedAt` | 설계서의 삭제 표시를 필드로 옮겼다 |
 | `snapshot_required` 본문 | `projectId` | 받으면 할 일이 스냅샷 재조회 하나뿐이다 |
 | 이미지 자르기 | 원본 대비 0과 1 사이 비율 | 이미지 해상도와 무관하고 PPTX의 자르기 표현으로 그대로 옮겨진다 |
-| 읽기 응답의 이미지 주소 | `assetUrl` | 설계서가 읽기 응답에만 임시 주소를 붙이게 했다 |
+| 읽기 응답의 이미지 주소 | `url` | 메모 이미지와 같은 프로젝트 이미지 받기 주소다. 바뀌지 않으므로 저장해 두고 그대로 돌려준다 |
 | 세션 초기 정보 | `status`, `csrfToken`, `expiresAt`, 로그인했을 때만 `user` | 설계서의 항목을 필드로 옮겼다 |
 | 동기화 스냅샷의 편집 범위 | `presentation`, `members`, `designSettings`, `activeJobs`, `materials` | 설계서가 든 다섯 가지를 필드로 옮겼다 |
 | 기능 지원 정보의 구조 | 스키마의 `Capabilities` | 설계서의 항목을 필드로 옮겼다. 값은 아래 사용자 결정 항목이다 |

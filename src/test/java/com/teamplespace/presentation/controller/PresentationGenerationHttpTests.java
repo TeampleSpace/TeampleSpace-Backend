@@ -2,16 +2,22 @@ package com.teamplespace.presentation.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,8 +44,11 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 	private static final AtomicInteger calls = new AtomicInteger();
 	private static final AtomicInteger remainingFailures = new AtomicInteger();
 	private static final AtomicInteger slideCount = new AtomicInteger(2);
+	private static final AtomicReference<String> firstLayout = new AtomicReference<>("cards");
 	private static final AtomicReference<String> slideFigure = new AtomicReference<>("");
 	private static final AtomicReference<JsonNode> providerRequest = new AtomicReference<>();
+	// 첫 항목 슬라이드가 고르는 출처 번호
+	private static final AtomicInteger sourceNumber = new AtomicInteger(1);
 	// 비어 있으면 항목 번호 없이 slideCount만큼 보낸다
 	private static final AtomicReference<List<Integer>> itemNumbers = new AtomicReference<>(List.of());
 	private static final HttpServer provider = startProvider();
@@ -67,7 +76,9 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		slideCount.set(2);
 		itemNumbers.set(List.of());
 		slideFigure.set("");
+		firstLayout.set("cards");
 		providerRequest.set(null);
+		sourceNumber.set(1);
 	}
 
 	@AfterAll
@@ -253,6 +264,101 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void placesTheEvidenceImageOnItsSlideAndStillGeneratesWhenPlacementFails() throws Exception {
+		// 빈 자리가 있는 배치, 원본을 읽지 못한 경우, 빈 자리가 없는 카드 배치
+		for (String scenario : List.of("placed", "broken", "crowded")) {
+			boolean broken = scenario.equals("broken");
+			firstLayout.set(scenario.equals("crowded") ? "cards" : "statement");
+			Browser owner = signup(scenario + " 소유자");
+			String project = createProject(owner, scenario + " 근거 이미지");
+			String material = picture(owner, project);
+			String file = jdbc.sql("SELECT BIN_TO_UUID(source_file_id) FROM materials WHERE id = UUID_TO_BIN(?)")
+				.param(material).query(String.class).single();
+			if (broken) {
+				// 원본을 읽지 못해도 이미지 없이 만든다
+				jdbc.sql("UPDATE file_objects SET bucket_key = 'missing/picture.png' WHERE id = UUID_TO_BIN(?)").param(file)
+					.update();
+			}
+			saveOutline(owner, project, 1, material);
+			saveTemplate(owner, project, 1, owner.get("/templates").get("items").get(0));
+			JsonNode queued = owner.request("POST", "/projects/" + project + "/presentation-jobs", request(2, 2, material),
+					202, UUID.randomUUID().toString());
+			jobs.run(claim(queued));
+			assertThat(owner.get(path(queued)).get("status").asString()).isEqualTo("succeeded");
+			JsonNode presentation = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation");
+			assertThat(ContractSchemas.validate("document.schema.json", presentation.toString())).isEmpty();
+			JsonNode slides = presentation.get("slides");
+			List<JsonNode> images = slides.valueStream().flatMap(slide -> slide.get("elements").valueStream())
+				.filter(element -> element.get("type").asString().equals("image")).toList();
+			if (!scenario.equals("placed")) {
+				assertThat(images).isEmpty();
+				continue;
+			}
+			// 근거로 쓴 첫 내용 슬라이드에만 놓는다
+			assertThat(images).hasSize(1);
+			assertThat(slides.get(1).get("elements").valueStream().anyMatch(images.get(0)::equals)).isTrue();
+			JsonNode content = images.get(0).get("content");
+			String url = "/v1/projects/" + project + "/images/" + file;
+			assertThat(content.get("fileObjectId").asString()).isEqualTo(file);
+			assertThat(content.get("materialId").asString()).isEqualTo(material);
+			assertThat(content.get("alt").asString()).isEqualTo("근거 사진");
+			assertThat(content.get("url").asString()).isEqualTo(url);
+			JsonNode geometry = images.get(0).get("geometry");
+			assertThat(geometry.get("width").asInt() * 3).isEqualTo(geometry.get("height").asInt() * 4);
+			assertThat(geometry.get("x").asInt() + geometry.get("width").asInt()).isLessThanOrEqualTo(1280);
+			assertThat(geometry.get("y").asInt() + geometry.get("height").asInt()).isLessThanOrEqualTo(720);
+			// 캔버스를 덮는 배경 말고는 같은 슬라이드의 어떤 요소와도 겹치지 않는다
+			int x = geometry.get("x").asInt();
+			int y = geometry.get("y").asInt();
+			int width = geometry.get("width").asInt();
+			int height = geometry.get("height").asInt();
+			for (JsonNode other : slides.get(1).get("elements")) {
+				JsonNode box = other.get("geometry");
+				boolean background = box.get("width").asInt() >= 1280 && box.get("height").asInt() >= 720;
+				if (other == images.get(0) || background) {
+					continue;
+				}
+				assertThat(x < box.get("x").asInt() + box.get("width").asInt() && box.get("x").asInt() < x + width
+						&& y < box.get("y").asInt() + box.get("height").asInt() && box.get("y").asInt() < y + height)
+					.as(other.toString()).isFalse();
+			}
+			var image = owner.raw("GET", url, null, Map.of());
+			assertThat(image.statusCode()).isEqualTo(200);
+			assertThat(image.headers().firstValue("Content-Type")).hasValue("image/png");
+
+			// 자료를 지우면 원본을 받지 못하고 슬라이드에 다시 놓을 수도 없다
+			owner.request("DELETE", "/materials/" + material,
+					Map.of("expectedVersion", owner.get("/materials/" + material).get("version").asLong()), 200);
+			assertThat(owner.raw("GET", url, null, Map.of()).statusCode()).isEqualTo(410);
+			var place = PROVIDER_JSON.createObjectNode().put("generation", presentation.get("generation").asLong())
+				.put("clientMutationId", UUID.randomUUID().toString());
+			var element = place.putObject("element").put("id", UUID.randomUUID().toString()).put("type", "image");
+			element.putObject("geometry").put("x", 100).put("y", 100).put("width", 320).put("height", 240)
+				.put("rotation", 0).put("z", 9);
+			element.putObject("content").put("fileObjectId", file).put("alt", "설명");
+			element.putObject("style");
+			owner.request("POST", "/slides/" + slides.get(1).get("id").asString() + "/elements", place, 422,
+					UUID.randomUUID().toString());
+		}
+	}
+
+	// 이미지 파일 자료를 올리고 분석까지 마친다
+	private String picture(Browser owner, String project) throws Exception {
+		var out = new ByteArrayOutputStream();
+		ImageIO.write(new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB), "png", out);
+		byte[] bytes = out.toByteArray();
+		var body = Map.<String, Object>of("kind", "material_file", "fileName", "근거 사진.png", "mimeType", "image/png",
+				"sizeBytes", bytes.length,
+				"checksumSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+		JsonNode ticket = owner.request("POST", "/projects/" + project + "/uploads", body, 201);
+		owner.raw("PUT", ticket.path("uploadUrl").asString(), bytes, Map.of("Content-Type", "image/png"));
+		JsonNode created = owner.post("/projects/" + project + "/materials/file",
+				Map.of("uploadId", ticket.path("uploadId").asString(), "title", "근거 사진"), 201);
+		jobs.run(claim(created.get("job")));
+		return created.get("material").get("id").asString();
+	}
+
+	@Test
 	void blanksOverlongOptionalFigure() throws Exception {
 		Browser owner = signup("긴 수치 소유자");
 		String project = createProject(owner, "긴 수치");
@@ -270,6 +376,24 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 		for (JsonNode slide : slides) {
 			assertThat(texts(slide)).noneMatch(text -> text.contains("2025년 12월"));
 		}
+	}
+
+	@Test
+	void rejectsSourceNumbersOutsideTheEvidenceAsAnInvalidResult() throws Exception {
+		Browser owner = signup("출처 번호 소유자");
+		String project = createProject(owner, "출처 번호");
+		String source = memo(owner, project, "참고 원문");
+		saveOutline(owner, project, 1, source);
+		saveTemplate(owner, project, 1, owner.get("/templates").get("items").get(0));
+		String url = "/projects/" + project + "/presentation-jobs";
+
+		for (int number : List.of(0, 2)) {
+			sourceNumber.set(number);
+			JsonNode job = owner.request("POST", url, request(2, 2, source), 202, UUID.randomUUID().toString());
+			runUntilDone(job);
+			assertFailure(owner, job, "JOB_PRESENTATION_INVALID_RESULT");
+		}
+		assertThat(presentations(project)).isZero();
 	}
 
 	@Test
@@ -468,12 +592,12 @@ class PresentationGenerationHttpTests extends HttpIntegrationSupport {
 				var slide = slides.addObject();
 				var used = slide.putArray("sourceNumbers");
 				if ((numbered.isEmpty() ? index : numbered.get(index - 1)) == 1) {
-					used.add(1);
+					used.add(sourceNumber.get());
 				}
 				if (!numbered.isEmpty()) {
 					slide.put("item", numbered.get(index - 1));
 				}
-				slide.put("layout", index % 2 == 1 ? "cards" : "compare")
+				slide.put("layout", index % 2 == 1 ? firstLayout.get() : "compare")
 					.put("title", "항목 " + index).put("message", "핵심 문장").put("figure", slideFigure.get());
 				var points = slide.putArray("points");
 				points.addObject().put("head", "첫째 요점").put("body", "첫째 문장").put("figure", "312명");

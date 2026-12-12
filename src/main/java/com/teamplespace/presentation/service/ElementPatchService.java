@@ -130,6 +130,10 @@ public class ElementPatchService {
 			// 7. 요소와 상위 버전을 함께 올린다
 			Geometry geometry = request.geometry() != null ? request.geometry() : current.geometry();
 			JsonNode content = request.content() != null ? request.content() : before.get("content");
+			if (request.content() != null && "image".equals(current.type())) {
+				JsonNode saved = before.get("content");
+				content = ElementRules.image(content, saved.path("url").asString(""), saved.get("materialId"));
+			}
 			JsonNode style = request.style() != null ? request.style() : before.get("style");
 			long elementVersion = current.elementVersion() + 1;
 			long slideVersion = current.slideVersion() + 1;
