@@ -33,6 +33,21 @@
 - 성공하면 발표 자료와 슬라이드, 요소를 한 트랜잭션에서 만들고 `presentation.replaced` 이벤트를 보낸다. 이벤트의 `presentationVersion`과 `generation`은 1이다. [결과 참조](examples/presentation-job-result.json)의 발표 ID로 동기화 스냅샷을 다시 읽는다
 - `GET /v1/capabilities`의 `featureFlags.presentationGeneration`이 false인 환경의 신규 요청은 503을 반환한다
 
+## 발표 대본 키워드
+
+| 요청 | 본문 | 성공 응답 |
+| --- | --- | --- |
+| POST /v1/presentations/{presentationId}/script-jobs | 없음 | 202 Job |
+| GET /v1/presentations/{presentationId}/script | 없음 | 200 PresentationScript |
+
+- 활성 팀원만 요청하고 조회한다. 팀원이 아니면 `NOT_FOUND`다. 생성 요청은 `Idempotency-Key`가 필수다
+- 작업의 `type`은 `presentation_script`, `targetType`은 `presentation`, `targetId`는 발표 자료 ID다. 같은 발표 자료에 진행 중인 대본 작업이 있으면 새로 만들지 않고 그 작업을 돌려준다. 새 작업은 사용자마다 한 시간에 10번까지다
+- 발표 전체를 한 번에 만든다. 슬라이드마다 글상자의 글을 보내고 키워드 3개에서 6개와 다음 슬라이드로 넘어가는 한 줄을 받는다. 마지막 슬라이드의 한 줄은 마무리다. 글이 없는 슬라이드는 묻지 않고 빈 키워드와 null 전환 멘트로 저장한다. 슬라이드 하나만 다시 만드는 요청은 없다
+- 키워드 수가 범위를 벗어나거나 키워드가 40자, 전환 멘트가 200자를 넘거나 여러 줄이면 `JOB_SCRIPT_INVALID_RESULT`로 끝낸다. 일시적인 제공자 오류는 남은 시도 횟수 안에서 다시 시도하고 다 쓰면 `JOB_SCRIPT_PROVIDER_UNAVAILABLE`이다. 요청자의 접근이 회수되면 `JOB_SCRIPT_ACCESS_REVOKED`, 그 사이 발표 자료를 다시 만들었으면 `JOB_INPUT_STALE`이다
+- 실패하면 이전 대본을 그대로 둔다. 성공하면 슬라이드별 대본을 덮어쓰고 [결과 참조](schemas/api.schema.json)의 `PresentationScriptResult`를 담는다. 그 사이 지운 슬라이드는 건너뛴다
+- 조회의 `slides`는 지금 슬라이드 순서대로 모두 담는다. 대본이 없는 슬라이드는 `keywords: []`, `transition: null`, `stale: true`다. 대본을 만들 때 본 글과 지금 글상자의 글이 다르면 `stale: true`다. 대본을 만든 적이 없으면 `generation`은 null이다. `job`은 가장 최근 대본 작업이고 없으면 null이다
+- `featureFlags.presentationScript`가 false인 환경의 생성 요청은 `SERVICE_UNAVAILABLE`이고 조회는 동작한다. 구독이 켜져 있으면 자료 AI 한도에서 1회 차감한다
+
 ## 승인 요청
 
 | 요청 | 본문 | 성공 응답 |

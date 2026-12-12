@@ -291,6 +291,46 @@
         }
       }
     },
+    "PresentationScript": {
+      "description": "발표 대본 조회. slides는 지금 슬라이드 순서대로 모두 담는다. 대본이 없거나 만든 뒤 글이 바뀐 슬라이드는 stale이다. 대본을 만든 적이 없으면 generation이 null이다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "slides", "job"],
+      "properties": {
+        "generation": { "description": "대본을 만든 발표 자료 세대", "oneOf": [{ "$ref": "#/$defs/Version" }, { "type": "null" }] },
+        "slides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["slideId", "keywords", "transition", "stale"],
+            "properties": {
+              "slideId": { "$ref": "#/$defs/Uuid" },
+              "keywords": {
+                "description": "글이 있는 슬라이드는 3개에서 6개다. 대본이 없거나 글이 없는 슬라이드는 비어 있다",
+                "type": "array",
+                "maxItems": 6,
+                "items": { "type": "string", "minLength": 1, "maxLength": 40 }
+              },
+              "transition": { "description": "다음 슬라이드로 넘어가는 한 줄. 마지막 슬라이드는 마무리 한 줄이다", "type": ["string", "null"], "maxLength": 200 },
+              "stale": { "type": "boolean" }
+            }
+          }
+        },
+        "job": { "description": "가장 최근 대본 작업", "oneOf": [{ "$ref": "#/$defs/Job" }, { "type": "null" }] }
+      }
+    },
+    "PresentationScriptResult": {
+      "description": "presentation_script 작업이 성공하면 resultRef에 담긴다. 대본은 PresentationScript로 조회한다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "presentationId", "generation"],
+      "properties": {
+        "type": { "const": "presentation_script" },
+        "presentationId": { "$ref": "#/$defs/Uuid" },
+        "generation": { "$ref": "#/$defs/Version" }
+      }
+    },
     "SlideRevisionApplied": {
       "description": "수정 제안 적용 결과. 대상마다 요소 수정과 같은 변경 응답이 온다",
       "type": "object",
