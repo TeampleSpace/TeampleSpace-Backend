@@ -57,7 +57,6 @@ import com.teamplespace.billing.TossFake;
 import com.teamplespace.billing.service.BillingProperties;
 import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.billing.service.BillingWebhookService;
-import com.teamplespace.billing.service.RefundService;
 import com.teamplespace.billing.service.RenewalService;
 import com.teamplespace.billing.infra.TossClient;
 import com.teamplespace.contracts.ContractSchemas;
@@ -92,9 +91,6 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	@Autowired
 	private TossClient tossClient;
-
-	@Autowired
-	private RefundService refunds;
 
 	@Autowired
 	private TransactionTemplate transactions;
@@ -1412,15 +1408,81 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
-	void refundsNeedARecentPaymentAndNoAiJobsSince() throws Exception {
-		Browser user = signup("환불 가능 여부");
+	void refundsEndTheSubscriptionOnceAndDropPaidLimits() throws Exception {
+		Browser user = signup("환불");
+		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+				"BILLING_SUBSCRIPTION_NOT_ACTIVE");
+		assertThat(user.get("/me/subscription").path("refund").isNull()).isTrue();
+		confirmed(user);
+		String id = subscriptionId(user);
+		Instant paid = jdbc.sql("SELECT approved_at FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(user.userId).query((rs, n) -> rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC)).single();
+		JsonNode refund = user.get("/me/subscription").path("refund");
+		assertThat(refund.path("eligible").asBoolean()).isTrue();
+		assertThat(refund.path("reason").isNull()).isTrue();
+		assertThat(refund.path("status").isNull()).isTrue();
+		assertThat(Instant.parse(refund.path("deadline").asString())).isEqualTo(paid.plus(Duration.ofDays(7)));
+		user.post("/projects", Map.of("name", "첫 프로젝트"), 201);
+		user.post("/projects", Map.of("name", "둘째 프로젝트"), 201);
+		assertCode(user.request("POST", "/me/subscription/refund", null, 400), "IDEMPOTENCY_KEY_REQUIRED");
+
+		// 토스 취소 응답이 늦는 사이 연달아 누르고 취소 웹훅도 온다
+		int before = toss.canceled();
+		toss.delayNextCancel(Duration.ofSeconds(2), false);
+		String key = UUID.randomUUID().toString();
+		JsonNode started = user.request("POST", "/me/subscription/refund", null, 202, key);
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/SubscriptionReply", started.toString())).isEmpty();
+		assertThat(started.path("subscription").path("planKey").asString()).isEqualTo("basic");
+		assertThat(started.path("subscription").path("refund").path("status").asString()).isEqualTo("processing");
+		assertThat(started.path("subscription").path("refund").path("eligible").asBoolean()).isFalse();
+		assertThat(user.request("POST", "/me/subscription/refund", null, 202, key)).isEqualTo(started);
+		assertThat(user.request("POST", "/me/subscription/refund", null, 202, UUID.randomUUID().toString())
+			.path("subscription").path("refund").path("status").asString()).isEqualTo("processing");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'refund'")
+			.param(id).query(Long.class).single()).isEqualTo(1);
+		// 처리하는 동안은 무료 한도로 보고 요금제를 바꾸지 않는다
+		assertError(user.post("/projects", Map.of("name", "셋째 프로젝트"), 403).path("error"), "ownedProjects", 1, 2, "free");
+		assertCode(user.post("/billing/checkouts", upgrade("pro", 1), 409), "BILLING_SUBSCRIPTION_NOT_ACTIVE");
+		String paymentKey = jdbc.sql("SELECT payment_key FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'charge'")
+			.param(id).query(String.class).single();
+		String event = paymentEvent(paymentKey, "CANCELED");
+		long until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+		while (toss.canceled() == before && System.nanoTime() < until) {
+			Thread.sleep(20);
+		}
+		assertThat(signed(event).statusCode()).isEqualTo(200);
+
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "canceled");
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + event), "processed");
+		assertThat(toss.canceled()).isEqualTo(before + 1);
+		assertThat(jdbc.sql("SELECT CONCAT(kind, ' ', state) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) ORDER BY kind")
+			.param(id).query(String.class).list()).containsExactly("charge canceled", "refund done");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/Subscription", subscription.toString())).isEmpty();
+		assertThat(subscription.path("status").asString()).isEqualTo("free");
+		assertThat(subscription.path("lastEnded").path("reason").asString()).isEqualTo("refunded");
+		assertThat(subscription.path("refund").isNull()).isTrue();
+		assertThat(subscription.path("nextChargeAt").isNull()).isTrue();
+		// 환불 뒤에는 유료 한도가 남지 않는다
+		assertUsage(subscription.path("usage"), "ownedProjects", 2, 1);
+		assertError(user.post("/projects", Map.of("name", "셋째 프로젝트"), 403).path("error"), "ownedProjects", 1, 2, "free");
+		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+				"BILLING_SUBSCRIPTION_NOT_ACTIVE");
+		// 끝난 구독은 정기 결제하지 않는다
+		jdbc.sql("UPDATE subscriptions SET current_period_end = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = UUID_TO_BIN(?)")
+			.param(id).update();
+		Thread.sleep(500);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?)").param(id)
+			.query(Long.class).single()).isEqualTo(2);
+	}
+
+	@Test
+	void refundsAreRefusedAfterSevenDaysOrAiUse() throws Exception {
+		Browser user = signup("환불 거절");
 		UUID me = UUID.fromString(user.userId);
-		assertThat(refunds.eligibility(me)).isNull();
 		confirmed(user);
 		Instant paid = jdbc.sql("SELECT approved_at FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
 			.param(user.userId).query((rs, n) -> rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC)).single();
-		Instant deadline = paid.plus(Duration.ofDays(7));
-		assertThat(refunds.eligibility(me)).isEqualTo(new RefundService.Eligibility(true, null, deadline));
 
 		// 실패한 작업, 한도를 쓰지 않는 작업, 결제 전의 작업은 세지 않는다
 		String project = createProject(user, "환불 확인");
@@ -1429,17 +1491,71 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		String job = register(project, me, "material_research", "succeeded");
 		jdbc.sql("UPDATE jobs SET created_at = ? WHERE id = UUID_TO_BIN(?)")
 			.params(LocalDateTime.ofInstant(paid, ZoneOffset.UTC).minusSeconds(1), job).update();
-		assertThat(refunds.eligibility(me).eligible()).isTrue();
+		assertThat(user.get("/me/subscription").path("refund").path("eligible").asBoolean()).isTrue();
 
 		jdbc.sql("UPDATE jobs SET created_at = ? WHERE id = UUID_TO_BIN(?)")
 			.params(LocalDateTime.ofInstant(paid, ZoneOffset.UTC), job).update();
-		assertThat(refunds.eligibility(me)).isEqualTo(new RefundService.Eligibility(false, "used", deadline));
+		JsonNode refund = user.get("/me/subscription").path("refund");
+		assertThat(refund.path("eligible").asBoolean()).isFalse();
+		assertThat(refund.path("reason").asString()).isEqualTo("used");
+		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+				"BILLING_REFUND_NOT_ALLOWED");
 
-		// 7일이 지나면 사용 여부와 관계없이 기간이 지난 것이다
+		// 7일이 지나면 사용 여부와 관계없이 기한이 지난 것이다
 		jdbc.sql("UPDATE billing_transactions SET approved_at = approved_at - INTERVAL 7 DAY WHERE user_id = UUID_TO_BIN(?)")
 			.param(user.userId).update();
-		assertThat(refunds.eligibility(me)).isEqualTo(new RefundService.Eligibility(false, "period_passed",
-				deadline.minus(Duration.ofDays(7))));
+		refund = user.get("/me/subscription").path("refund");
+		assertThat(refund.path("reason").asString()).isEqualTo("period_passed");
+		assertThat(Instant.parse(refund.path("deadline").asString())).isEqualTo(paid);
+		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+				"BILLING_REFUND_NOT_ALLOWED");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND kind = 'refund'")
+			.param(user.userId).query(Long.class).single()).isZero();
+	}
+
+	@Test
+	void refundsCancelTheUpgradeDifferenceTooAndConfirmAnUnknownCancel() throws Exception {
+		Browser user = signup("상위 변경 뒤 환불");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		long due = user.get("/billing/upgrade-quote?planKey=pro").path("amountDueMinor").asLong();
+		JsonNode upgrading = user.post("/billing/checkouts", upgrade("pro", due), 202);
+		awaitStatus(user, upgrading.path("checkout").path("id").asString(), "succeeded");
+		int before = toss.canceled();
+		// 첫 취소는 토스에서 처리됐지만 응답을 못 받는다. 다시 시도할 때 결제를 읽어 취소를 다시 부르지 않는다
+		toss.delayNextCancel(Duration.ZERO, true);
+		user.post("/me/subscription/refund", null, 202);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "canceled");
+		assertThat(toss.canceled()).isEqualTo(before + 2);
+		assertThat(jdbc.sql("""
+				SELECT CONCAT(amount_minor, ' ', state) FROM billing_transactions
+				WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'refund' ORDER BY amount_minor
+				""").param(id).query(String.class).list()).containsExactlyInAnyOrder(due + " done", "3500 done");
+		assertThat(jdbc.sql("SELECT MAX(attempts) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'refund'")
+			.param(id).query(Integer.class).single()).isEqualTo(2);
+		assertThat(user.get("/me/subscription").path("lastEnded").path("reason").asString()).isEqualTo("refunded");
+	}
+
+	@Test
+	void declinedRefundsKeepTheSubscription() throws Exception {
+		Browser user = signup("환불 실패");
+		confirmed(user);
+		String id = subscriptionId(user);
+		toss.failNextCancel(403, "NOT_CANCELABLE_PAYMENT");
+		user.post("/me/subscription/refund", null, 202);
+		awaitValue("SELECT state FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'refund'", id, "failed");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("basic");
+		assertThat(subscription.path("refund").path("status").asString()).isEqualTo("failed");
+		assertThat(subscription.path("refund").path("eligible").asBoolean()).isFalse();
+		assertThat(jdbc.sql("SELECT state FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'charge'")
+			.param(id).query(String.class).single()).isEqualTo("done");
+		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+				"BILLING_REFUND_NOT_ALLOWED");
+		// 실패한 환불 뒤에는 유료 한도로 돌아온다
+		user.post("/projects", Map.of("name", "첫 프로젝트"), 201);
+		user.post("/projects", Map.of("name", "둘째 프로젝트"), 201);
 	}
 
 	private static Map<String, Object> sized(long bytes) {
