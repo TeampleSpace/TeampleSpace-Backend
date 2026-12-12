@@ -3,7 +3,7 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `06c3e0c`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `282c10e`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-12 결제 수단 변경
 
@@ -14,6 +14,15 @@
 - 새 카드로 한 밀린 결제가 거절되면 결제는 `succeeded`이고 `failure`에 결제 실패 코드가 담긴다. 카드는 바뀌고 구독은 재시도 중 그대로다
 - 살아 있는 구독이 없거나 환불을 처리하는 중이면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다
 - 예제 `checkout-card-change.json`을 추가했다
+
+## 2026-12-12 결제 내역과 구독 중 탈퇴
+
+기준 커밋은 `282c10e`다.
+
+- 결제 내역 `GET /v1/billing/transactions?cursor=&limit=`를 더했다. 응답은 `{ items, nextCursor }`이고 항목은 `{ id, kind, description, amountMinor, currency, status, occurredAt, receiptUrl, testMode }`다. 내 기록만 최근 순으로 나오고 `limit`은 1에서 100, 기본 20이다. 남의 기록이나 틀린 커서는 `INVALID_CURSOR`(422)다
+- `kind`는 `payment`, `refund`이고 `status`는 `done`, `failed`, `canceled`다. 승인 중인 정기 결제는 끝난 뒤에 나오고 부분 취소된 결제는 `done`이다. `occurredAt`은 결제가 승인되거나 실패한 시각, 환불은 요청한 시각이고 취소되어도 바뀌지 않는다. 환불은 끝난 뒤에 `done`이나 `failed`로 나오고 환불된 결제는 `canceled`다. `receiptUrl`은 토스 영수증 주소이고 없으면 null이다. `testMode`는 그 결제를 테스트 키로 처리했는지다
+- 살아 있는 구독이 있으면 탈퇴 `DELETE /v1/me`가 `BILLING_SUBSCRIPTION_EXISTS`(409), 처리 중인 결제가 있으면 `BILLING_CHECKOUT_IN_PROGRESS`(409)다. 재인증 증명보다 먼저 확인한다. 카드 등록 전인 결제는 탈퇴할 때 닫고 결제 기록은 지우지 않는다
+- 스키마 `BillingTransaction`, `BillingTransactionList`와 예제 `billing-transactions.json`을 추가했다. 두 오류 코드의 설명에 탈퇴를 더했다
 
 ## 2026-12-12 구독 환불
 

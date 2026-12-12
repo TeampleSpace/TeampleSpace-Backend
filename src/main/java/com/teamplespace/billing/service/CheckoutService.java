@@ -636,7 +636,7 @@ public class CheckoutService {
 				.param("end", utc(start.plusMonths(1).toInstant()))
 				.param("id", claim.id().toString())
 				.update();
-			record(claim, subscription, "done", paid.paymentKey(), paid.totalAmount(), null, null, now);
+			record(claim, subscription, "done", paid, paid.totalAmount(), null, null, now);
 			jdbc.sql("""
 					UPDATE checkout_sessions SET status = 'succeeded', lease_token = NULL, lease_expires_at = NULL
 					WHERE id = UUID_TO_BIN(?)
@@ -691,7 +691,7 @@ public class CheckoutService {
 		if (subscription.isEmpty()) {
 			log.error("밀린 결제가 승인됐지만 살아 있는 구독이 없습니다 checkout={}", claim.id());
 		}
-		record(claim, subscription.orElse(null), "done", paid.paymentKey(), paid.totalAmount(), null, null, now);
+		record(claim, subscription.orElse(null), "done", paid, paid.totalAmount(), null, null, now);
 		jdbc.sql("""
 				UPDATE checkout_sessions SET status = 'succeeded', lease_token = NULL, lease_expires_at = NULL
 				WHERE id = UUID_TO_BIN(?)
@@ -724,7 +724,7 @@ public class CheckoutService {
 		else {
 			log.error("차액이 승인됐지만 살아 있는 구독이 없습니다 checkout={}", claim.id());
 		}
-		record(claim, subscription.map(UUID::fromString).orElse(null), "done", paid.paymentKey(), paid.totalAmount(), null, null, now);
+		record(claim, subscription.map(UUID::fromString).orElse(null), "done", paid, paid.totalAmount(), null, null, now);
 		jdbc.sql("""
 				UPDATE checkout_sessions SET status = 'succeeded', lease_token = NULL, lease_expires_at = NULL
 				WHERE id = UUID_TO_BIN(?)
@@ -737,28 +737,32 @@ public class CheckoutService {
 				: DECLINED.contains(failure.code()) ? "BILLING_CARD_DECLINED" : "BILLING_PAYMENT_FAILED";
 	}
 
-	// 결제 기록은 주문마다 하나이고 지우지 않는다
-	private void record(Claim claim, UUID subscription, String state, String paymentKey, long amount, String code,
+	// 결제 기록은 주문마다 하나이고 지우지 않는다. 승인되지 않은 결제는 paid가 null이다
+	private void record(Claim claim, UUID subscription, String state, TossClient.Paid paid, long amount, String code,
 			String providerCode, Instant now) {
 		jdbc.sql("""
 				INSERT INTO billing_transactions (id, user_id, subscription_id, checkout_session_id, provider, order_id, payment_key,
 				                                  kind, state, amount_minor, currency, approved_at, failure_code,
-				                                  provider_failure_code, occurred_at)
+				                                  provider_failure_code, occurred_at, order_name, receipt_url, test_mode)
 				VALUES (UUID_TO_BIN(:id), UUID_TO_BIN(:user), UUID_TO_BIN(:subscription), UUID_TO_BIN(:checkout), 'toss', :orderId,
-				        :paymentKey, 'charge', :state, :amount, 'KRW', :approvedAt, :code, :provider, :now)
+				        :paymentKey, 'charge', :state, :amount, 'KRW', :approvedAt, :code, :provider, :now, :orderName, :receipt,
+				        :testMode)
 				""")
 			.param("id", UUID.randomUUID().toString())
 			.param("user", claim.user().toString())
 			.param("subscription", subscription == null ? null : subscription.toString())
 			.param("checkout", claim.id().toString())
 			.param("orderId", claim.orderId())
-			.param("paymentKey", clip(paymentKey, 200))
+			.param("paymentKey", paid == null ? null : clip(paid.paymentKey(), 200))
 			.param("state", state)
 			.param("amount", amount)
 			.param("approvedAt", state.equals("done") ? utc(now) : null)
 			.param("code", code)
 			.param("provider", clip(providerCode, 64))
 			.param("now", utc(now))
+			.param("orderName", claim.orderName())
+			.param("receipt", paid == null ? null : paid.receiptUrl())
+			.param("testMode", billing.testMode())
 			.update();
 	}
 

@@ -105,9 +105,9 @@ public class SubscriptionService {
 			Instant now = clock.instant();
 			int rows = jdbc.sql("""
 					INSERT INTO billing_transactions (id, user_id, subscription_id, provider, order_id, payment_key, kind, state,
-					                                  amount_minor, currency, occurred_at, next_attempt_at)
+					                                  amount_minor, currency, occurred_at, next_attempt_at, order_name, test_mode)
 					SELECT UUID_TO_BIN(UUID()), user_id, subscription_id, provider, order_id, payment_key, 'refund', 'pending',
-					       amount_minor, currency, :now, :now
+					       amount_minor, currency, :now, :now, order_name, test_mode
 					FROM billing_transactions
 					WHERE subscription_id = UUID_TO_BIN(:id) AND kind = 'charge' AND state = 'done' AND approved_at >= :paid
 					""")

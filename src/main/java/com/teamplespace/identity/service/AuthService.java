@@ -365,6 +365,10 @@ public class AuthService {
 		if (!"탈퇴".equals(confirmation)) throw new ApiException(ErrorCode.VALIDATION_FAILED);
 		jdbc.sql("SELECT id FROM users WHERE id=UUID_TO_BIN(?) FOR UPDATE").param(session.userId().toString()).query().singleRow();
 		if (((Number)user(session.userId()).get("ownedProjectCount")).intValue() > 0) throw new ApiException(ErrorCode.OWNED_PROJECTS_EXIST);
+		// 정기 결제가 이어지는 동안은 탈퇴하지 않는다. 카드 등록 전인 결제는 닫아 탈퇴 뒤에 승인되지 않게 하고 결제 기록은 남긴다
+		jdbc.sql("UPDATE checkout_sessions SET status='expired' WHERE user_id=UUID_TO_BIN(?) AND status='pending'").param(session.userId().toString()).update();
+		if (jdbc.sql("SELECT COUNT(*) FROM checkout_sessions WHERE user_id=UUID_TO_BIN(?) AND status='processing'").param(session.userId().toString()).query(Long.class).single() > 0) throw new ApiException(ErrorCode.BILLING_CHECKOUT_IN_PROGRESS);
+		if (jdbc.sql("SELECT COUNT(*) FROM subscriptions WHERE live_user_id=UUID_TO_BIN(?)").param(session.userId().toString()).query(Long.class).single() > 0) throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_EXISTS);
 		if (proof == null || jdbc.sql("UPDATE auth_transactions SET consumed=TRUE WHERE secret_hash=? AND user_id=UUID_TO_BIN(?) AND session_id=UUID_TO_BIN(?) AND type='reauth' AND consumed=FALSE AND expires_at>UTC_TIMESTAMP(6)")
 			.params(secrets.hash(proof),session.userId().toString(),session.id().toString()).update() != 1) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 		jdbc.sql("UPDATE project_memberships SET state='left',version=version+1,left_at=UTC_TIMESTAMP(6) WHERE user_id=UUID_TO_BIN(?) AND state='active'").param(session.userId().toString()).update();

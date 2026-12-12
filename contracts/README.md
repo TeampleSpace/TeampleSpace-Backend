@@ -243,6 +243,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 결제 시작 | `POST /v1/billing/checkouts` | `CheckoutStart` | 구현. 구독 시작만 받고 카드 등록, 빌링키 저장, 첫 결제 승인 뒤 구독을 시작한다 | 구독 2단계 |
 | 카드 등록 확인 | `POST /v1/billing/checkouts/{checkoutId}/confirm` | `CheckoutStatus` | 구현. 202로 바로 돌아오고 빌링키 발급과 결제 승인은 서버가 따로 한다 | 구독 2단계 |
 | 결제 상태 조회 | `GET /v1/billing/checkouts/{checkoutId}` | `CheckoutStatus` | 구현 | 구독 2단계 |
+| 결제 내역 조회 | `GET /v1/billing/transactions` | `BillingTransactionList` | 구현. 내 결제, 실패, 취소 기록을 최근 순으로 커서로 나눠 준다 | 구독 2단계 |
 | 기능 지원 정보 | `GET /v1/capabilities` | `Capabilities` | 제공자와 약관 설정을 반영한 HTTP 응답 구현 | 1단계 |
 | 세션 초기 정보 | `GET /v1/auth/bootstrap` | `AuthBootstrap` | 쿠키 기반 익명 및 인증 세션과 CSRF 토큰 발급 구현 | 1단계 |
 | 발표 템플릿 목록 | `GET /v1/templates` | `TemplateCatalog` | 공개 개정과 옵션 조회 | 3단계 |
