@@ -35,7 +35,12 @@
               "type": "array",
               "items": { "$ref": "#/$defs/FieldError" }
             },
-            "currentVersions": { "$ref": "#/$defs/CurrentVersions" }
+            "currentVersions": { "$ref": "#/$defs/CurrentVersions" },
+            "metric": { "description": "USAGE_LIMIT_EXCEEDED에서 넘은 한도 이름", "type": "string" },
+            "limit": { "description": "USAGE_LIMIT_EXCEEDED에서 지금 요금제의 한도", "type": "integer", "minimum": 0 },
+            "used": { "description": "USAGE_LIMIT_EXCEEDED에서 이번 요청 전까지 쓴 양", "type": "integer", "minimum": 0 },
+            "resetsAt": { "description": "USAGE_LIMIT_EXCEEDED에서 다시 채워지는 시각. 프로젝트 수와 용량은 null", "type": ["string", "null"], "format": "date-time" },
+            "planKey": { "description": "USAGE_LIMIT_EXCEEDED에서 지금 요금제", "type": "string" }
           }
         },
         "requestId": { "type": "string", "minLength": 1, "maxLength": 64 }
