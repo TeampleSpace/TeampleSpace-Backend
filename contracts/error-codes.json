@@ -50,7 +50,7 @@
     {"code": "INVITE_INVALID", "httpStatus": 404, "retryable": false, "basis": "기술 선택", "meaning": "초대 링크를 확인해 주세요."},
     {"code": "INVITE_EXPIRED", "httpStatus": 410, "retryable": false, "basis": "기술 선택", "meaning": "초대 링크가 만료됐어요."},
     {"code": "INVALID_CURSOR", "httpStatus": 422, "retryable": false, "basis": "기술 선택", "meaning": "목록을 처음부터 다시 불러와 주세요."},
-    { "code": "MATERIAL_DELETED", "httpStatus": 410, "retryable": false, "basis": "기술 선택", "meaning": "삭제된 자료다. 상세, 원문, 팀 메모 요청에 돌려준다" },
+    { "code": "MATERIAL_DELETED", "httpStatus": 410, "retryable": false, "basis": "기술 선택", "meaning": "삭제된 자료다. 상세, 원문, 팀 메모 요청과 지운 자료 원본의 이미지 받기에 돌려준다" },
     { "code": "MATERIAL_STATE_CONFLICT", "httpStatus": 409, "retryable": false, "basis": "기술 선택", "meaning": "지금 자료 상태에서는 할 수 없는 요청이다. 분석이 끝나지 않은 자료의 원문 조회, 실패하지 않은 자료의 분석 다시 시도가 여기에 든다" },
     { "code": "UPLOAD_TYPE_NOT_ALLOWED", "httpStatus": 415, "retryable": false, "basis": "기술 선택", "meaning": "올릴 수 없는 파일 형식이다. 허용 형식은 기능 지원 정보의 uploadTypes에 있다" },
     { "code": "UPLOAD_TOO_LARGE", "httpStatus": 413, "retryable": false, "basis": "기술 선택", "meaning": "파일이 허용 크기를 넘었다. 허용 크기는 기능 지원 정보의 uploadTypes에 있다" },
