@@ -10,7 +10,7 @@
 기준 커밋은 `a126a8e`다.
 
 - 결제 내역 `GET /v1/billing/transactions?cursor=&limit=`를 더했다. 응답은 `{ items, nextCursor }`이고 항목은 `{ id, kind, description, amountMinor, currency, status, occurredAt, receiptUrl, testMode }`다. 내 기록만 최근 순으로 나오고 `limit`은 1에서 100, 기본 20이다. 남의 기록이나 틀린 커서는 `INVALID_CURSOR`(422)다
-- `kind`는 `payment`, `refund`이고 `status`는 `done`, `failed`, `canceled`다. 승인 중인 정기 결제는 끝난 뒤에 나오고 부분 취소된 결제는 `done`이다. `receiptUrl`은 토스 영수증 주소이고 없으면 null이다. `testMode`는 그 결제를 테스트 키로 처리했는지다
+- `kind`는 `payment`, `refund`이고 `status`는 `done`, `failed`, `canceled`다. 승인 중인 정기 결제는 끝난 뒤에 나오고 부분 취소된 결제는 `done`이다. `occurredAt`은 승인되거나 실패한 시각이고 취소되어도 바뀌지 않는다. `receiptUrl`은 토스 영수증 주소이고 없으면 null이다. `testMode`는 그 결제를 테스트 키로 처리했는지다
 - 살아 있는 구독이 있으면 탈퇴 `DELETE /v1/me`가 `BILLING_SUBSCRIPTION_EXISTS`(409), 처리 중인 결제가 있으면 `BILLING_CHECKOUT_IN_PROGRESS`(409)다. 재인증 증명보다 먼저 확인한다. 카드 등록 전인 결제는 탈퇴할 때 닫고 결제 기록은 지우지 않는다
 - 스키마 `BillingTransaction`, `BillingTransactionList`와 예제 `billing-transactions.json`을 추가했다. 두 오류 코드의 설명에 탈퇴를 더했다
 

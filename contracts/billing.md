@@ -92,7 +92,7 @@
 
 - `limit`은 1에서 100이고 기본 20이다. 범위 밖이면 `VALIDATION_FAILED`(422)다. 다음 페이지는 `nextCursor`를 `cursor`로 보내고 null이면 끝이다
 - 커서는 내 기록의 식별자만 받는다. 형식이 틀리거나 내 기록이 아니면 `INVALID_CURSOR`(422)이고 처음부터 다시 부른다
-- 순서는 `occurredAt`의 최근 순이다. 결제는 승인되거나 실패하거나 취소된 시각이다
+- 순서는 `occurredAt`의 최근 순이다. 결제의 `occurredAt`은 승인되거나 실패한 시각이고 나중에 취소되어도 바뀌지 않아 목록 순서가 그대로다. 취소되면 `status`만 `canceled`로 바뀌고 환불은 따로 `refund` 기록으로 환불한 시각에 나온다
 - `kind`는 결제 `payment`와 환불 `refund`다. `status`는 `done`, `failed`, `canceled`다. 정기 결제는 승인을 마친 뒤에 나오고 승인 중에는 나오지 않는다. 기간이 지나 승인하지 않고 닫은 정기 결제 시도도 `failed`로 나온다. 부분 취소된 결제는 `done`이다
 - 실패한 결제도 시도마다 하나씩 나온다. 실패 사유는 담지 않는다
 - `description`은 결제할 때 토스에 보낸 주문 이름이다. `receiptUrl`은 승인 응답의 토스 영수증 주소이고 실패했거나 받지 못했으면 null이다

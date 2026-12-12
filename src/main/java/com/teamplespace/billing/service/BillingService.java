@@ -234,7 +234,8 @@ public class BillingService {
 	}
 
 	// 내 결제와 실패, 취소 기록을 최근 순으로 나눠 준다. 승인 중인 정기 결제는 끝난 뒤에 보인다
-	// 부분 취소된 결제는 결제가 남아 있어 done이다. 커서는 앞 페이지 마지막 기록의 식별자이고 내 기록만 받는다
+	// 부분 취소된 결제는 결제가 남아 있어 done이다. 취소되어도 시각은 승인 시각 그대로라 목록 순서와 커서가 흔들리지 않는다
+	// 커서는 앞 페이지 마지막 기록의 식별자이고 내 기록만 받는다
 	public Map<String, Object> transactions(UUID actor, String cursor, Integer limit) {
 		int size = limit == null ? 20 : limit;
 		if (size < 1 || size > 100) {
