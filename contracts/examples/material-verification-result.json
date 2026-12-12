@@ -1,6 +1,7 @@
 {
   "type": "material_verification",
   "revisionId": "0193a000-0000-7000-8000-0000000000e7",
+  "totalClaims": 24,
   "claims": [
     {
       "text": "대학생 다수가 과제 자료 조사에 AI를 쓴다.",
@@ -19,6 +20,12 @@
       "sourceUrl": "https://example.net/report",
       "verdict": "unreachable",
       "note": "출처를 가져오지 못했어요."
+    },
+    {
+      "text": "응답자 절반이 출처를 다시 확인한다.",
+      "sourceUrl": "https://example.com/long-report",
+      "verdict": "inconclusive",
+      "note": "출처가 길어 문장과 관련된 부분만 확인했고 그 안에서는 근거를 찾지 못했어요."
     }
   ]
 }

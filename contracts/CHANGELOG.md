@@ -15,6 +15,14 @@
 - 플래그 `featureFlags.presentationScript`를 추가했다. 꺼져 있으면 생성은 `SERVICE_UNAVAILABLE`이고 조회는 된다
 - 작업 실패 코드 `JOB_SCRIPT_PROVIDER_UNAVAILABLE`, `JOB_SCRIPT_INVALID_RESULT`, `JOB_SCRIPT_ACCESS_REVOKED`를 추가했다. 결과 참조는 `PresentationScriptResult`다
 
+## 2026-12-12 출처 대조의 일부 확인 표시
+
+기준 커밋은 `b659e6b`다.
+
+- `MaterialVerificationResult`에 필수 값 `totalClaims`를 더한다. 본문의 인용 문장과 출처 쌍 전체 수이고 `claims` 길이보다 크면 나머지는 대조하지 않은 것이다. 대조는 본문 순서로 앞의 20개까지다
+- `verdict`에 `inconclusive`를 더한다. 출처가 4000자를 넘으면 문장과 겹치는 구간만 골라 판정하고, 그 안에서 근거를 찾지 못한 문장은 `unsupported` 대신 `inconclusive`와 안내 `note`를 담는다
+- 판정 프롬프트 버전이 `material-verification-v2`로 바뀐다. 오류 코드는 바뀌지 않는다
+
 ## 2026-12-12 슬라이드 AI 수정 요청 제한
 
 - 같은 슬라이드에 진행 중인 AI 수정 작업이 있으면 새 요청은 `REQUEST_IN_PROGRESS`(409)와 `Retry-After`다. 다른 팀원의 요청도 같다
