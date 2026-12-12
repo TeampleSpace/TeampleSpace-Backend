@@ -125,12 +125,12 @@ public class RenewalService {
 		}
 		Due due = found.get();
 		if (due.cancel()) {
-			// 해지를 예약한 구독은 결제하지 않고 기간 끝에 끝낸다
+			// 해지를 예약한 구독은 결제하지 않고 기간 끝에 끝낸다. 재시도 중이면 결제되지 않은 새 기간이라 지금 끝낸다
 			jdbc.sql("""
-					UPDATE subscriptions SET status = 'canceled', ended_reason = 'canceled', ended_at = current_period_end,
+					UPDATE subscriptions SET status = 'canceled', ended_reason = 'canceled', ended_at = LEAST(current_period_end, ?),
 					       next_charge_at = NULL
 					WHERE id = UUID_TO_BIN(?)
-					""").param(due.id().toString()).update();
+					""").params(utc(now), due.id().toString()).update();
 			log.info("해지를 예약한 구독을 끝냈습니다 subscription={}", due.id());
 			return true;
 		}
