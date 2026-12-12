@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -32,6 +34,9 @@ import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.AfterAll;
@@ -47,6 +52,7 @@ import org.springframework.scheduling.TaskScheduler;
 import com.teamplespace.billing.TossFake;
 import com.teamplespace.billing.service.BillingProperties;
 import com.teamplespace.billing.service.BillingService;
+import com.teamplespace.billing.service.BillingWebhookService;
 import com.teamplespace.contracts.ContractSchemas;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
@@ -60,6 +66,8 @@ import tools.jackson.databind.JsonNode;
 class BillingHttpTests extends HttpIntegrationSupport {
 
 	private static final String SECRET_KEY = "test_sk_billing_http_secret";
+
+	private static final String SECURITY_KEY = "billing_http_webhook_security_key";
 
 	private static final String ENCRYPTION_KEY = Base64.getEncoder()
 		.encodeToString("billing-http-encryption-key-32by".getBytes(StandardCharsets.UTF_8));
@@ -80,6 +88,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		properties.add("teamplespace.billing.enabled", () -> true);
 		properties.add("teamplespace.billing.toss.client-key", () -> "test_ck_billing_http_secret");
 		properties.add("teamplespace.billing.toss.secret-key", () -> SECRET_KEY);
+		properties.add("teamplespace.billing.toss.security-key", () -> SECURITY_KEY);
 		properties.add("teamplespace.billing.encryption-key", () -> ENCRYPTION_KEY);
 		properties.add("teamplespace.billing.toss.api-base", toss::base);
 		properties.add("teamplespace.billing.toss.fake-auth-url", () -> toss.base() + "/auth");
@@ -631,6 +640,120 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	// 결제를 시작하고 카드 등록을 확인한 뒤 구독이 시작될 때까지 기다린다
+	@Test
+	void webhooksNeedARecentTossSignature() throws Exception {
+		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\"fake_bk_none\"}}";
+		String now = now(Duration.ZERO);
+		assertThat(webhook(body, now, null).statusCode()).isEqualTo(401);
+		assertThat(webhook(body, now, "v1:" + Base64.getEncoder().encodeToString(new byte[32])).statusCode()).isEqualTo(401);
+		assertThat(webhook(body.replace("none", "other"), now, sign(body, now)).statusCode()).isEqualTo(401);
+		String old = now(Duration.ofMinutes(-6));
+		assertThat(webhook(body, old, sign(body, old)).statusCode()).isEqualTo(401);
+		assertThat(webhook(body, null, sign(body, now)).statusCode()).isEqualTo(401);
+		// 서명이 여러 개면 하나만 맞으면 된다
+		assertThat(webhook(body, now, "v1:" + Base64.getEncoder().encodeToString(new byte[32]) + "," + sign(body, now))
+			.statusCode()).isEqualTo(200);
+		assertThat(webhook("{", now, sign("{", now)).statusCode()).isEqualTo(400);
+		String large = " ".repeat(BillingWebhookService.MAX_BODY + 1);
+		assertThat(webhook(large, now, sign(large, now)).statusCode()).isEqualTo(413);
+		// 보안 키가 없으면 받지 않는다
+		var keyless = new BillingWebhookService(jdbc, json, Clock.systemUTC(), billing, null, null, Duration.ZERO, "");
+		assertThatThrownBy(() -> keyless.receive(sign(body, now), now, body.getBytes(StandardCharsets.UTF_8)))
+			.isInstanceOfSatisfying(ApiException.class, ex -> assertThat(ex.code()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE));
+	}
+
+	@Test
+	void deletedBillingKeysRemoveThePaymentMethodOnce() throws Exception {
+		Browser user = signup("빌링키 삭제");
+		String customerKey = confirmed(user);
+		assertThat(user.get("/me/subscription").path("paymentMethod").isNull()).isFalse();
+		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\""
+				+ toss.billingKey(customerKey) + "\"}}";
+		assertThat(signed(body).statusCode()).isEqualTo(200);
+		assertThat(signed(body).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + body), "processed");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/Subscription", subscription.toString())).isEmpty();
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(subscription.path("paymentMethod").isNull()).isTrue();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_webhook_inbox WHERE event_key = ?").param(sha256("body:" + body))
+			.query(Long.class).single()).isEqualTo(1);
+	}
+
+	@Test
+	void paymentWebhooksFollowTheCurrentTossState() throws Exception {
+		Browser user = signup("결제 상태 변경");
+		confirmed(user);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		String paymentKey = toss.changeStatus(orderId, "PARTIAL_CANCELED");
+		String partial = paymentEvent(paymentKey, "PARTIAL_CANCELED");
+		assertThat(signed(partial).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + partial), "processed");
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ?", paymentKey, "partial_canceled");
+
+		// 늦게 온 앞 상태 웹훅도 토스의 지금 상태로 맞추고 뒤로 돌아가지 않는다
+		toss.changeStatus(orderId, "CANCELED");
+		String done = paymentEvent(paymentKey, "DONE");
+		assertThat(signed(done).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + done), "processed");
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ?", paymentKey, "canceled");
+		assertThat(signed(partial).statusCode()).isEqualTo(200);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_webhook_inbox WHERE payment_key = ?").param(paymentKey)
+			.query(Long.class).single()).isEqualTo(2);
+
+		// 우리 결제가 아니면 토스를 부르지 않고 넘긴다
+		String unknown = paymentEvent("fake_pk_unknown", "DONE");
+		assertThat(signed(unknown).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + unknown), "ignored");
+	}
+
+	private static String paymentEvent(String paymentKey, String status) {
+		return "{\"eventType\":\"PAYMENT_STATUS_CHANGED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"paymentKey\":\""
+				+ paymentKey + "\",\"status\":\"" + status + "\",\"totalAmount\":3500}}";
+	}
+
+	private HttpResponse<byte[]> signed(String body) throws Exception {
+		String now = now(Duration.ZERO);
+		return webhook(body, now, sign(body, now));
+	}
+
+	private HttpResponse<byte[]> webhook(String body, String time, String signature) throws Exception {
+		Map<String, String> headers = new HashMap<>();
+		headers.put("Content-Type", "application/json");
+		if (time != null) {
+			headers.put("tosspayments-webhook-transmission-time", time);
+		}
+		if (signature != null) {
+			headers.put("tosspayments-webhook-signature", signature);
+		}
+		return new Browser().raw("POST", "/v1/billing/webhooks/toss", body.getBytes(StandardCharsets.UTF_8), headers);
+	}
+
+	private static String now(Duration shift) {
+		return OffsetDateTime.now(ZoneOffset.ofHours(9)).plus(shift).withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+	}
+
+	private static String sign(String body, String time) throws Exception {
+		Mac mac = Mac.getInstance("HmacSHA256");
+		mac.init(new SecretKeySpec(SECURITY_KEY.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+		return "v1:" + Base64.getEncoder().encodeToString(mac.doFinal((body + ":" + time).getBytes(StandardCharsets.UTF_8)));
+	}
+
+	private static byte[] sha256(String value) throws Exception {
+		return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+	}
+
+	private void awaitValue(String sql, Object param, String expected) throws Exception {
+		long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+		String value = jdbc.sql(sql).param(param).query(String.class).optional().orElse(null);
+		while (!expected.equals(value) && System.nanoTime() < until) {
+			Thread.sleep(100);
+			value = jdbc.sql(sql).param(param).query(String.class).optional().orElse(null);
+		}
+		assertThat(value).isEqualTo(expected);
+	}
+
 	private String confirmed(Browser user) throws Exception {
 		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
 		String id = started.path("checkout").path("id").asString();

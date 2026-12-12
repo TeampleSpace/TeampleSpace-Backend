@@ -31,6 +31,7 @@ class BillingDisabledHttpTests extends HttpIntegrationSupport {
 			.asString()).isEqualTo("SERVICE_UNAVAILABLE");
 		user.request("GET", "/billing/checkouts/" + UUID.randomUUID(), null, 503);
 		user.request("POST", "/billing/checkouts/" + UUID.randomUUID() + "/confirm", Map.of("authKey", "a", "customerKey", "b"), 503);
+		assertThat(new Browser().raw("POST", "/v1/billing/webhooks/toss", "{}".getBytes(), Map.of()).statusCode()).isEqualTo(503);
 	}
 
 	@Test

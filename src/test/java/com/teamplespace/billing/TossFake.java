@@ -28,7 +28,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-// 토스페이먼츠 로컬 대역. 카드 등록 화면, 빌링키 발급, 자동결제 승인과 주문 번호 조회를 흉내 내고 실제 카드 번호는 받지 않는다
+// 토스페이먼츠 로컬 대역. 카드 등록 화면, 빌링키 발급, 자동결제 승인과 결제 조회를 흉내 내고 실제 카드 번호는 받지 않는다
 // 로컬 실행은 ./gradlew tossFake, 테스트는 start로 직접 띄운다
 public final class TossFake {
 
@@ -85,6 +85,7 @@ public final class TossFake {
 		server.createContext("/v1/billing/authorizations/issue", fake::issue);
 		server.createContext("/v1/billing/", fake::approve);
 		server.createContext("/v1/payments/orders/", fake::order);
+		server.createContext("/v1/payments/", fake::payment);
 		server.setExecutor(Executors.newCachedThreadPool());
 		server.start();
 		return fake;
@@ -134,6 +135,13 @@ public final class TossFake {
 
 	public boolean approved(String orderId) {
 		return payments.containsKey(orderId);
+	}
+
+	// 토스에서 결제 상태가 바뀐 것을 흉내 낸다. 바꾼 결제 키를 돌려준다
+	public String changeStatus(String orderId, String status) {
+		ObjectNode payment = (ObjectNode) JSON.readTree(payments.get(orderId));
+		payments.put(orderId, payment.put("status", status).toString());
+		return payment.path("paymentKey").asString();
 	}
 
 	// 고객마다 실제로 발급한 횟수. 멱등 재요청은 세지 않는다
@@ -196,6 +204,22 @@ public final class TossFake {
 			return;
 		}
 		send(http, 200, "application/json", payment);
+	}
+
+	private void payment(HttpExchange http) throws IOException {
+		if (!authorized(http.getRequestHeaders().getFirst("Authorization"))) {
+			error(http, 401, "UNAUTHORIZED_KEY");
+			return;
+		}
+		String paymentKey = URLDecoder.decode(http.getRequestURI().getRawPath().substring("/v1/payments/".length()),
+				StandardCharsets.UTF_8);
+		for (String payment : payments.values()) {
+			if (JSON.readTree(payment).path("paymentKey").asString().equals(paymentKey)) {
+				send(http, 200, "application/json", payment);
+				return;
+			}
+		}
+		error(http, 404, "NOT_FOUND_PAYMENT");
 	}
 
 	// 같은 멱등 키는 저장한 응답을 돌려주고 처리 중이면 409다
