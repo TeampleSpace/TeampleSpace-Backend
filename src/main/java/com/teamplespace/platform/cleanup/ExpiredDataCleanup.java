@@ -1,5 +1,7 @@
 package com.teamplespace.platform.cleanup;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -9,6 +11,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+
+import com.teamplespace.materials.infra.FileStorage;
 
 // 만료되거나 보관 기간이 지난 기록을 주기적으로 지운다. 문장마다 batchSize개씩 지워 잠금을 짧게 둔다
 @Component
@@ -46,16 +50,19 @@ public class ExpiredDataCleanup {
 
 	private final JdbcClient jdbc;
 
+	private final FileStorage storage;
+
 	private final boolean enabled;
 
 	private final int batchSize;
 
-	public ExpiredDataCleanup(JdbcClient jdbc, @Value("${teamplespace.cleanup.enabled:true}") boolean enabled,
+	public ExpiredDataCleanup(JdbcClient jdbc, FileStorage storage, @Value("${teamplespace.cleanup.enabled:true}") boolean enabled,
 			@Value("${teamplespace.cleanup.batch-size:1000}") int batchSize) {
 		if (batchSize < 1) {
 			throw new IllegalStateException("teamplespace.cleanup.batch-size는 1 이상이어야 합니다.");
 		}
 		this.jdbc = jdbc;
+		this.storage = storage;
 		this.enabled = enabled;
 		this.batchSize = batchSize;
 	}
@@ -90,6 +97,17 @@ public class ExpiredDataCleanup {
 				log.info("만료 기록 정리 {} {}건", target.getKey(), deleted);
 			}
 			total += deleted;
+		}
+		// 조사 때 확인하려고 받아 둔 웹 이미지 원본. 자료로 저장할 때는 복사본을 쓰므로 7일 지나면 지운다
+		try {
+			int files = storage.deleteOlderThan("research-images", Instant.now().minus(Duration.ofDays(7)), batchSize);
+			if (files > 0) {
+				log.info("만료 기록 정리 research-images {}건", files);
+			}
+			total += files;
+		}
+		catch (RuntimeException ex) {
+			log.warn("만료 기록 정리 실패 research-images", ex);
 		}
 		return total;
 	}
