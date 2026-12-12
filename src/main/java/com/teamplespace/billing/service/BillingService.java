@@ -14,7 +14,10 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -39,6 +42,11 @@ public class BillingService {
 			"material_research", "materialAi",
 			"material_verification", "materialAi",
 			"presentation_script", "materialAi");
+
+	// 환불에서 사용으로 보는 작업 유형. 한도에서 차감하는 작업에 차감하지 않는 AI 작업을 더한다
+	// 새 AI 작업 유형이 생기면 한도에 넣지 않더라도 여기에 더한다. AI를 쓰지 않는 본문 추출은 넣지 않는다
+	static final Set<String> REFUND_USE = Stream.concat(JOB_METRICS.keySet().stream(),
+			Stream.of("outline_generation", "slide_revision")).collect(Collectors.toUnmodifiableSet());
 
 	static final List<String> METRICS = List.of("presentationGeneration", "materialAi", OWNED_PROJECTS, UPLOAD_BYTES);
 
@@ -284,14 +292,14 @@ public class BillingService {
 		if (!clock.instant().isBefore(deadline)) {
 			return new Refund(paid, false, "period_passed", deadline, null);
 		}
-		// 실패와 취소는 차감하지 않는 것과 같은 기준이다
+		// 실패와 취소는 세지 않는다. 한도 차감과 같은 상태 기준이다
 		long used = jdbc.sql("""
 				SELECT COUNT(*) FROM jobs
 				WHERE requester_id = UUID_TO_BIN(:user) AND type IN (:types) AND created_at >= :paid
 				  AND status IN ('queued', 'running', 'succeeded')
 				""")
 			.param("user", user.toString())
-			.param("types", JOB_METRICS.keySet())
+			.param("types", REFUND_USE)
 			.param("paid", utc(paid))
 			.query(Long.class).single();
 		return new Refund(paid, used == 0, used == 0 ? null : "used", deadline, null);

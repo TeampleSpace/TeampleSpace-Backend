@@ -1484,10 +1484,12 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		Instant paid = jdbc.sql("SELECT approved_at FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
 			.param(user.userId).query((rs, n) -> rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC)).single();
 
-		// 실패한 작업, 한도를 쓰지 않는 작업, 결제 전의 작업은 세지 않는다
+		// 실패하거나 취소된 작업, AI를 쓰지 않는 본문 추출, 결제 전의 작업은 세지 않는다
 		String project = createProject(user, "환불 확인");
 		register(project, me, "material_summary", "failed");
-		register(project, me, "outline_generation", "succeeded");
+		register(project, me, "outline_generation", "canceled");
+		register(project, me, "slide_revision", "failed");
+		register(project, me, "material_analysis", "succeeded");
 		String job = register(project, me, "material_research", "succeeded");
 		jdbc.sql("UPDATE jobs SET created_at = ? WHERE id = UUID_TO_BIN(?)")
 			.params(LocalDateTime.ofInstant(paid, ZoneOffset.UTC).minusSeconds(1), job).update();
@@ -1511,6 +1513,22 @@ class BillingHttpTests extends HttpIntegrationSupport {
 				"BILLING_REFUND_NOT_ALLOWED");
 		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND kind = 'refund'")
 			.param(user.userId).query(Long.class).single()).isZero();
+	}
+
+	// 한도에서 차감하지 않는 목차 생성과 슬라이드 AI 수정도 환불에서는 사용으로 본다
+	@Test
+	void refundsCountOutlineAndSlideRevisionAsUse() throws Exception {
+		for (String type : List.of("outline_generation", "slide_revision")) {
+			Browser user = signup("환불 " + type);
+			confirmed(user);
+			register(createProject(user, "환불 " + type), UUID.fromString(user.userId), type,
+					type.equals("slide_revision") ? "queued" : "succeeded");
+			JsonNode refund = user.get("/me/subscription").path("refund");
+			assertThat(refund.path("eligible").asBoolean()).as(type).isFalse();
+			assertThat(refund.path("reason").asString()).as(type).isEqualTo("used");
+			assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+					"BILLING_REFUND_NOT_ALLOWED");
+		}
 	}
 
 	@Test
