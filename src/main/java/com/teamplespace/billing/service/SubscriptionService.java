@@ -60,7 +60,12 @@ public class SubscriptionService {
 	@Transactional
 	public CheckoutService.Reply cancel(UUID actor, String key) {
 		return write(actor, key, "POST", "/v1/me/subscription/cancel", null, live -> {
-			if (live.status().equals("past_due") && live.nextChargeAt() != null) {
+			// 새 카드로 밀린 결제를 승인하는 중이면 정기 결제처럼 표시만 하고 승인 결과를 본 뒤 끝낸다
+			boolean charging = jdbc.sql("""
+					SELECT 1 FROM checkout_sessions
+					WHERE open_user_id = UUID_TO_BIN(?) AND kind = 'card_change' AND status = 'processing' AND step = 'approve'
+					""").param(actor.toString()).query(Integer.class).optional().isPresent();
+			if (live.status().equals("past_due") && live.nextChargeAt() != null && !charging) {
 				jdbc.sql("""
 						UPDATE subscriptions SET status = 'canceled', cancel_at_period_end = TRUE, ended_reason = 'canceled',
 						       ended_at = ?, next_charge_at = NULL

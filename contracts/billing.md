@@ -1,6 +1,6 @@
 # 구독과 사용량 계약
 
-개인 월 구독의 요금제, 결제와 구독 시작, 해지와 요금제 변경, 환불, 내 구독과 사용량 조회다. 결제 대행사는 토스페이먼츠 정기 결제다.
+개인 월 구독의 요금제, 결제와 구독 시작, 해지와 요금제 변경, 환불, 결제 수단 변경, 내 구독과 사용량 조회다. 결제 대행사는 토스페이먼츠 정기 결제다.
 
 | 요청 | 성공 응답 |
 | --- | --- |
@@ -42,7 +42,7 @@
 
 ## 결제와 카드 등록
 
-결제는 checkout 하나로 다룬다. `kind`가 `subscribe`인 구독 시작과 `upgrade`인 상위 요금제 변경을 받는다. 상위 변경은 아래 해지와 요금제 변경에 적는다. 구독 시작은 카드를 등록하면 서버가 빌링키를 저장하고 첫 결제를 승인한 뒤 구독을 시작한다.
+결제는 checkout 하나로 다룬다. `kind`가 `subscribe`인 구독 시작, `upgrade`인 상위 요금제 변경, `card_change`인 결제 수단 변경을 받는다. 상위 변경은 아래 해지와 요금제 변경에, 결제 수단 변경은 아래 결제 수단 변경에 적는다. 구독 시작은 카드를 등록하면 서버가 빌링키를 저장하고 첫 결제를 승인한 뒤 구독을 시작한다.
 
 - 결제 시작 본문은 `{ kind, planKey, planVersion, termsVersion, termsAccepted }`이고 `Idempotency-Key`가 필요하다. 금액, 요금제, 약관 버전은 이때 서버 값으로 고정하고 클라이언트가 보낸 금액은 쓰지 않는다
 - 무료 요금제나 모르는 요금제는 `VALIDATION_FAILED`, 약관에 동의하지 않으면 `REQUIRED_CONSENT`, `planVersion`이나 `termsVersion`이 지금 값과 다르면 `VERSION_CONFLICT`다. 요금제 조회를 다시 읽고 시작한다
@@ -59,12 +59,24 @@
 - `failed`의 `failure.code`는 `BILLING_CARD_DECLINED`(카드사 거절), `BILLING_CARD_REGISTRATION_FAILED`(카드 등록 인증 만료나 불일치), `BILLING_PROVIDER_UNAVAILABLE`(결제 대행사 설정이나 응답 문제), `BILLING_PAYMENT_FAILED`(카드 거절이 아닌 승인 실패)다. 실패하면 구독은 켜지지 않는다. 실패한 결제는 열린 결제가 아니라서 바로 다시 시작할 수 있다
 - 빌링키와 인증 키는 응답에 담지 않는다. 카드 번호는 저장하지 않고 카드사와 끝 네 자리만 둔다
 
+## 결제 수단 변경
+
+구독 중인 사용자가 카드를 바꾼다. 카드 등록과 확인, 상태 조회는 구독 시작과 같다.
+
+- 결제 시작 본문은 `{ kind: "card_change" }`이고 `Idempotency-Key`가 필요하다. 201 [CheckoutStart](examples/checkout-card-change.json)가 오고 `planKey`는 지금 요금제, `amountMinor`는 0이다. 살아 있는 구독이 없거나 환불을 처리하는 중이면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다. 대기 중인 결제 수단 변경이 있으면 그 결제를 200으로 돌려준다
+- 새 빌링키 발급이 성공한 뒤에만 카드를 바꾼다. 발급에 실패하면 결제가 `failed`이고 이전 카드를 그대로 쓴다. 바꾼 뒤 이전 빌링키는 서버가 토스에서 지우고 실패하면 다시 시도한다
+- 재시도 중(`past_due`)인 구독은 새 카드로 바로 한 번 결제한다. 이때 `amountMinor`가 구독 금액으로 바뀐다. 승인되면 `active`로 돌아가고 기간과 결제일은 그대로다. 거절되면 카드는 바뀐 채 결제는 `succeeded`이고 `failure`에 결제 실패 코드가 담긴다. 재시도 횟수와 다음 시도 시각은 그대로다
+- 해지를 예약했거나 기간이 지났거나 정기 결제를 처리하는 중이면 바로 결제하지 않고 정기 결제에 맡긴다. 결제 수단 변경을 처리하는 동안 정기 결제는 기다린다
+- 바로 결제하기 전에 서버가 멈춰 기간이 지났으면 결제하지 않고 `succeeded`에 `amountMinor`가 0이다
+- 새 카드로 결제하는 동안 해지하면 결과를 본 뒤 처리한다. 승인되면 `active`에 `cancelAtPeriodEnd`가 true이고 기간 끝에 끝난다. 거절되면 바로 끝난다
+- `succeeded`이면 응답의 `subscription.paymentMethod`가 새 카드다
+
 ## 해지와 요금제 변경
 
 토스페이먼츠에 구독 관리 화면이 없어 서버 API로 한다. 쓰기 요청은 모두 `Idempotency-Key`가 필요하고 같은 키로 다시 보내면 저장한 응답을 돌려준다. 해지, 되돌리기, 하위 예약과 지우기의 응답은 `{ subscription }`이고 값은 내 구독 조회와 같다.
 
 - 살아 있는 구독이 없으면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다. 요금제 변경은 `past_due`일 때도 이 오류다
-- 해지 `POST /v1/me/subscription/cancel`은 본문 없이 보낸다. 기간이 끝날 때까지 지금 요금제 한도를 쓰고 다음 결제를 하지 않는다. `cancelAtPeriodEnd`가 true, `nextChargeAt`이 null이 되고 기간이 끝나면 `free`와 `lastEnded.reason` `canceled`다. 재시도 중인 구독은 결제되지 않은 기간이라 바로 끝나 응답이 `free`다
+- 해지 `POST /v1/me/subscription/cancel`은 본문 없이 보낸다. 기간이 끝날 때까지 지금 요금제 한도를 쓰고 다음 결제를 하지 않는다. `cancelAtPeriodEnd`가 true, `nextChargeAt`이 null이 되고 기간이 끝나면 `free`와 `lastEnded.reason` `canceled`다. 재시도 중인 구독은 결제되지 않은 기간이라 바로 끝나 응답이 `free`다. 결제 수단을 바꾸며 새 카드로 결제하는 중이면 결과를 본 뒤 처리한다
 - 되돌리기 `POST /v1/me/subscription/resume`은 본문 없이 보낸다. 기간이 끝나기 전이면 해지 예약을 지우고 다음 결제가 다시 잡힌다. 기간이 끝난 해지 예약은 `BILLING_SUBSCRIPTION_NOT_ACTIVE`이고 새로 구독한다
 - 상위 변경 견적 `GET /v1/billing/upgrade-quote?planKey=`는 오늘 낼 금액을 서버가 계산해 준다. 월 요금 차액 `amountDiffMinor`에 남은 일수 `remainingDays`를 곱하고 기간 일수 `periodDays`로 나눠 원 단위로 내린 값이 `amountDueMinor`다. 남은 일수는 하루가 안 되어도 하루로 센다. `usageAfter`는 바꾼 뒤 한도로 본 이번 기간 사용량이다
 - 상위 변경 결제는 `POST /v1/billing/checkouts` 본문 `{ kind: "upgrade", planKey, planVersion, expectedAmountMinor }`다. `expectedAmountMinor`에 견적의 `amountDueMinor`를 그대로 보낸다. 서버가 다시 계산한 금액과 다르거나 `planVersion`이 지금 값과 다르면 `VERSION_CONFLICT`라 견적을 다시 받는다

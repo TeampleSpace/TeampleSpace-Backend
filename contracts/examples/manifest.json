@@ -750,6 +750,11 @@
     "valid": true
   },
   {
+    "example": "checkout-card-change.json",
+    "schema": "billing.schema.json#/$defs/CheckoutStart",
+    "valid": true
+  },
+  {
     "example": "checkout-upgrade.json",
     "schema": "billing.schema.json#/$defs/CheckoutStatus",
     "valid": true

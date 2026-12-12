@@ -107,6 +107,7 @@ public class RenewalService {
 
 	// 결제일이 된 구독 하나를 잠그고 이번 시도의 결제 기록을 만든다. 같은 시도는 주문 번호가 같아 두 번 만들 수 없다
 	// 상위 변경 결제가 처리 중이면 그 결과로 정해질 요금제와 금액으로 결제하도록 끝날 때까지 기다린다. 환불 중이면 환불 결과를 기다린다
+	// 결제 수단 변경이 처리 중이면 새 카드로 바로 하는 결제와 겹치지 않게 기다린다
 	private boolean schedule() {
 		Instant now = clock.instant();
 		Optional<Due> found = jdbc.sql("""
@@ -114,7 +115,8 @@ public class RenewalService {
 				       BIN_TO_UUID(user_id), amount_minor, pending_amount_minor
 				FROM subscriptions
 				WHERE status IN ('active', 'past_due') AND next_charge_at <= ?
-				  AND NOT EXISTS (SELECT 1 FROM checkout_sessions c WHERE c.open_user_id = subscriptions.user_id AND c.kind = 'upgrade')
+				  AND NOT EXISTS (SELECT 1 FROM checkout_sessions c WHERE c.open_user_id = subscriptions.user_id AND c.status = 'processing'
+				                  AND c.kind IN ('upgrade', 'card_change'))
 				  AND NOT EXISTS (SELECT 1 FROM billing_transactions r WHERE r.subscription_id = subscriptions.id AND r.kind = 'refund'
 				                  AND r.state = 'pending')
 				ORDER BY next_charge_at LIMIT 1 FOR UPDATE OF subscriptions SKIP LOCKED
