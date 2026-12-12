@@ -230,6 +230,11 @@ public class DocumentCommands {
 						return reject(document, slide.version(), null);
 					}
 					ElementPatchRequest.require(count("slide_elements", elementId) == 0);
+					if (jdbc.sql("SELECT COUNT(*) FROM slide_elements WHERE slide_id = UUID_TO_BIN(?) AND deleted_at IS NULL")
+						.param(slideId.toString()).query(Integer.class).single() >= ElementRules.ELEMENTS_PER_SLIDE) {
+						throw ApiException.field(ErrorCode.VALIDATION_FAILED, "element", "LIMIT_EXCEEDED",
+								"슬라이드 하나에 요소는 " + ElementRules.ELEMENTS_PER_SLIDE + "개까지 놓을 수 있어요.");
+					}
 					// 슬라이드 이미지는 이 프로젝트의 PNG, JPEG, WebP 파일만 놓고 지운 자료의 원본은 놓지 않는다
 					ElementPatchRequest.require(!type.equals("image") || jdbc.sql("""
 							SELECT COUNT(*) FROM file_objects f
