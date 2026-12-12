@@ -17,9 +17,10 @@
       "description": "GET /v1/billing/plans 응답. 금액은 서버 요금제에서만 정한다",
       "type": "object",
       "additionalProperties": false,
-      "required": ["planVersion", "currency", "checkoutEnabled", "testMode", "plans"],
+      "required": ["planVersion", "termsVersion", "currency", "checkoutEnabled", "testMode", "plans"],
       "properties": {
         "planVersion": { "type": "string", "minLength": 1 },
+        "termsVersion": { "type": "string", "minLength": 1, "description": "결제를 시작할 때 동의를 받는 결제 약관 버전" },
         "currency": { "const": "KRW" },
         "checkoutEnabled": { "type": "boolean" },
         "testMode": { "type": "boolean" },
@@ -38,6 +39,67 @@
             }
           }
         }
+      }
+    },
+    "Checkout": {
+      "description": "결제 하나. 금액, 요금제, 약관 버전은 시작할 때 서버 값으로 고정한다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "status", "planKey", "planVersion", "amountMinor", "currency", "orderName", "expiresAt", "failure"],
+      "properties": {
+        "id": { "$ref": "document.schema.json#/$defs/Uuid" },
+        "kind": { "enum": ["subscribe", "upgrade", "card_change"] },
+        "status": { "enum": ["pending", "processing", "succeeded", "failed", "expired"] },
+        "planKey": { "type": "string", "minLength": 1 },
+        "planVersion": { "type": "string", "minLength": 1 },
+        "amountMinor": { "type": "integer", "minimum": 0 },
+        "currency": { "const": "KRW" },
+        "orderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "expiresAt": { "$ref": "document.schema.json#/$defs/Timestamp", "description": "이 시각까지 카드 등록을 마쳐야 한다" },
+        "failure": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["code", "message", "retryable"],
+              "properties": {
+                "code": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+                "message": { "type": "string" },
+                "retryable": { "type": "boolean" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "CheckoutStart": {
+      "description": "POST /v1/billing/checkouts 응답. authUrl이 null이면 토스 SDK의 카드 등록을 부른다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkout", "toss"],
+      "properties": {
+        "checkout": { "$ref": "#/$defs/Checkout" },
+        "toss": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["clientKey", "customerKey", "authUrl"],
+          "properties": {
+            "clientKey": { "type": "string", "minLength": 1 },
+            "customerKey": { "type": "string", "minLength": 22, "maxLength": 255 },
+            "authUrl": { "type": ["string", "null"], "description": "로컬 대역의 카드 등록 화면. 운영과 토스 테스트 환경에서는 null" }
+          }
+        }
+      }
+    },
+    "CheckoutStatus": {
+      "description": "GET /v1/billing/checkouts/{checkoutId}와 확인 요청의 응답. subscription은 승인을 여는 변경부터 채운다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checkout", "subscription"],
+      "properties": {
+        "checkout": { "$ref": "#/$defs/Checkout" },
+        "subscription": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/Subscription" }] }
       }
     },
     "Subscription": {

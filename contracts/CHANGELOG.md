@@ -13,6 +13,16 @@
 - `verdict`에 `inconclusive`를 더한다. 출처가 4000자를 넘으면 문장과 겹치는 구간만 골라 판정하고, 그 안에서 근거를 찾지 못한 문장은 `unsupported` 대신 `inconclusive`와 안내 `note`를 담는다
 - 판정 프롬프트 버전이 `material-verification-v2`로 바뀐다. 오류 코드는 바뀌지 않는다
 
+## 2026-12-12 결제 시작과 카드 등록
+
+기준 커밋은 `d5204fa`다.
+
+- `POST /v1/billing/checkouts`, `POST /v1/billing/checkouts/{checkoutId}/confirm`, `GET /v1/billing/checkouts/{checkoutId}`를 추가했다. 형식은 `billing.schema.json`의 `CheckoutStart`, `CheckoutStatus`이고 설명은 `billing.md`의 결제와 카드 등록에 있다
+- 요금제 조회에 `termsVersion`이 추가됐다. 결제를 시작할 때 이 값과 `planVersion`을 함께 보낸다
+- 오류 코드 `BILLING_CHECKOUT_IN_PROGRESS`, `BILLING_CHECKOUT_EXPIRED`(409)와 결제 실패 코드 `BILLING_CARD_DECLINED`, `BILLING_CARD_REGISTRATION_FAILED`, `BILLING_PROVIDER_UNAVAILABLE`을 추가했다
+- 새 결제는 사용자마다 시간당 10번까지 연다. 넘으면 `RATE_LIMITED`(429)다
+- 승인 전이라 결제는 `processing`에서 멈추고 `checkoutEnabled`는 계속 false다. 로컬 대역의 카드 등록 화면을 쓰면 `toss.authUrl`에 주소가 온다
+
 ## 2026-12-12 동시 요청의 사용량 한도 판정
 
 - 같은 사용자가 동시에 보낸 요청도 남은 한도만큼만 만들어지고 나머지는 `USAGE_LIMIT_EXCEEDED`로 거절한다. 작업 등록, 프로젝트 생성, 업로드 준비에 모두 적용된다
