@@ -316,7 +316,8 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		Map<String, Object> basic = subscribe("basic");
 		assertCode(user.request("POST", "/billing/checkouts", basic, 400), "IDEMPOTENCY_KEY_REQUIRED");
 		assertCode(user.post("/billing/checkouts", subscribe("free"), 422), "VALIDATION_FAILED");
-		assertCode(user.post("/billing/checkouts", with(basic, "kind", "card_change"), 422), "VALIDATION_FAILED");
+		assertCode(user.post("/billing/checkouts", with(basic, "kind", "refund"), 422), "VALIDATION_FAILED");
+		assertCode(user.post("/billing/checkouts", Map.of("kind", "card_change"), 409), "BILLING_SUBSCRIPTION_NOT_ACTIVE");
 		assertCode(user.post("/billing/checkouts", upgrade("pro", 1), 409), "BILLING_SUBSCRIPTION_NOT_ACTIVE");
 		assertCode(user.post("/billing/checkouts", with(basic, "termsAccepted", false), 422), "REQUIRED_CONSENT");
 		assertCode(user.post("/billing/checkouts", with(basic, "planVersion", "old"), 409), "VERSION_CONFLICT");
@@ -1370,6 +1371,127 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	private void setStatus(String job, String status) {
 		jdbc.sql("UPDATE jobs SET status = ? WHERE id = UUID_TO_BIN(?)").params(status, job).update();
+	}
+
+	@Test
+	void cardChangesReplaceTheKeyOnlyAfterIssuingAndDeleteTheOldOne() throws Exception {
+		Browser user = signup("결제 수단 변경");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		String customerKey = jdbc.sql("SELECT customer_key FROM billing_customers WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		String oldKey = toss.billingKey(customerKey);
+		byte[] oldHash = hash(user);
+
+		// 새 카드 등록이 실패하면 이전 카드를 그대로 쓴다
+		JsonNode refused = user.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String refusedId = refused.path("checkout").path("id").asString();
+		toss.failNext(403, "REJECT_CARD_COMPANY");
+		user.request("POST", "/billing/checkouts/" + refusedId + "/confirm", register(refused, "success"), 202);
+		awaitStatus(user, refusedId, "failed");
+		assertThat(hash(user)).isEqualTo(oldHash);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_key_deletions WHERE billing_key_hash = ?").param(oldHash)
+			.query(Long.class).single()).isZero();
+
+		String key = UUID.randomUUID().toString();
+		JsonNode started = user.request("POST", "/billing/checkouts", Map.of("kind", "card_change"), 201, key);
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStart", started.toString())).isEmpty();
+		assertThat(started.path("checkout").path("kind").asString()).isEqualTo("card_change");
+		assertThat(started.path("checkout").path("amountMinor").asLong()).isZero();
+		assertThat(user.request("POST", "/billing/checkouts", Map.of("kind", "card_change"), 201, key)).isEqualTo(started);
+		String checkout = started.path("checkout").path("id").asString();
+		assertThat(user.post("/billing/checkouts", Map.of("kind", "card_change"), 200).path("checkout").path("id").asString())
+			.isEqualTo(checkout);
+		// 지우기가 한 번 실패해도 다시 시도한다
+		toss.failNextDelete(500, "FAILED_INTERNAL_SYSTEM_PROCESSING");
+		int approved = toss.approved();
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 202);
+		JsonNode done = awaitStatus(user, checkout, "succeeded");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStatus", done.toString())).isEmpty();
+		assertThat(done.path("checkout").path("failure").isNull()).isTrue();
+		assertThat(done.path("subscription").path("status").asString()).isEqualTo("active");
+		assertThat(done.path("subscription").path("paymentMethod").isNull()).isFalse();
+		assertThat(toss.approved()).isEqualTo(approved);
+		assertThat(hash(user)).isNotEqualTo(oldHash).isEqualTo(sha256(toss.billingKey(customerKey)));
+		awaitValue("SELECT state FROM billing_key_deletions WHERE customer_id = (SELECT id FROM billing_customers WHERE customer_key = ?)",
+				customerKey, "done");
+		assertThat(toss.deleted(oldKey)).isTrue();
+		assertThat(jdbc.sql("SELECT CONCAT(attempts, ' ', billing_key_ciphertext IS NULL) FROM billing_key_deletions WHERE billing_key_hash = ?")
+			.param(oldHash).query(String.class).single()).isEqualTo("2 1");
+
+		// 토스가 보낸 이전 빌링키 삭제 웹훅은 다시 찾지 않고 끝난다
+		String event = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\""
+				+ oldKey + "\"}}";
+		assertThat(signed(event).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + event), "processed");
+		assertThat(hash(user)).isEqualTo(sha256(toss.billingKey(customerKey)));
+
+		// 다음 정기 결제는 새 빌링키로 나간다. 이전 빌링키는 대역에서 지워져 승인되지 않는다
+		due(id);
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", "r" + id.replace("-", "") + "-1-1", "done");
+	}
+
+	@Test
+	void cardChangesChargeARetryingSubscriptionRightAway() throws Exception {
+		Browser user = signup("재시도 중 카드 변경");
+		String id = retrying(user);
+		int approved = toss.approved();
+		JsonNode started = user.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 202);
+		JsonNode done = awaitStatus(user, checkout, "succeeded");
+		assertThat(toss.approved()).isEqualTo(approved + 1);
+		assertThat(done.path("checkout").path("amountMinor").asLong()).isEqualTo(3500);
+		assertThat(done.path("checkout").path("failure").isNull()).isTrue();
+		JsonNode subscription = done.path("subscription");
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(subscription.path("retry").isNull()).isTrue();
+		assertThat(subscription.path("nextChargeAt").asString()).isEqualTo(subscription.path("currentPeriod").path("end").asString());
+		assertThat(jdbc.sql("SELECT CONCAT(retry_count, ' ', next_charge_at = current_period_end) FROM subscriptions WHERE id = UUID_TO_BIN(?)")
+			.param(id).query(String.class).single()).isEqualTo("0 1");
+		assertThat(jdbc.sql("SELECT CONCAT(amount_minor, ' ', state) FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)")
+			.param(checkout).query(String.class).single()).isEqualTo("3500 done");
+	}
+
+	@Test
+	void declinedChargesAfterACardChangeKeepTheRetrySchedule() throws Exception {
+		Browser user = signup("재시도 중 카드 변경 거절");
+		String id = retrying(user);
+		String before = jdbc.sql("SELECT CONCAT(retry_count, ' ', next_charge_at) FROM subscriptions WHERE id = UUID_TO_BIN(?)")
+			.param(id).query(String.class).single();
+		byte[] oldHash = hash(user);
+		JsonNode started = user.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "decline"), 202);
+		JsonNode done = awaitStatus(user, checkout, "succeeded");
+		// 카드는 바뀌고 밀린 결제만 거절된다. 재시도 횟수와 일정은 그대로다
+		assertThat(done.path("checkout").path("failure").path("code").asString()).isEqualTo("BILLING_CARD_DECLINED");
+		assertThat(done.path("subscription").path("status").asString()).isEqualTo("past_due");
+		assertThat(done.path("subscription").path("retry").path("attempt").asInt()).isEqualTo(1);
+		assertThat(hash(user)).isNotEqualTo(oldHash);
+		assertThat(jdbc.sql("SELECT CONCAT(retry_count, ' ', next_charge_at) FROM subscriptions WHERE id = UUID_TO_BIN(?)")
+			.param(id).query(String.class).single()).isEqualTo(before);
+		assertThat(jdbc.sql("SELECT CONCAT(state, ' ', failure_code, ' ', subscription_id = UUID_TO_BIN(?)) FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)")
+			.params(id, checkout).query(String.class).single()).isEqualTo("failed BILLING_CARD_DECLINED 1");
+	}
+
+	// 첫 결제는 되고 정기 결제가 거절되는 카드로 구독해 재시도 중으로 만든다
+	private String retrying(Browser user) throws Exception {
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "renewal-decline"), 202);
+		awaitStatus(user, checkout, "succeeded");
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		due(id);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "past_due");
+		return id;
+	}
+
+	private byte[] hash(Browser user) {
+		return jdbc.sql("SELECT billing_key_hash FROM billing_customers WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(byte[].class).single();
 	}
 
 	private static Map<String, Object> sized(long bytes) {
