@@ -20,6 +20,8 @@ public class AuthSettings {
 
 	public String secret() { return value("secret"); }
 
+	public String proxySecret() { return value("proxy-secret"); }
+
 	public boolean secureCookie() { return !value("secure-cookie").equals("false"); }
 
 	public boolean configured() { return secret().length() >= 32 && validUrl(origin()); }

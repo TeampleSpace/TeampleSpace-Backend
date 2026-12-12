@@ -3,6 +3,12 @@ package com.teamplespace.materials.controller;
 import java.util.Map;
 import java.util.UUID;
 
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -20,15 +26,18 @@ import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.materials.service.MaterialComments;
 import com.teamplespace.materials.service.MaterialComments.CommentRequest;
 import com.teamplespace.materials.service.MaterialResearch;
+import com.teamplespace.materials.service.MaterialVerification;
 import com.teamplespace.materials.service.ResearchApplications;
 import com.teamplespace.materials.service.MaterialService.DeleteRequest;
 import com.teamplespace.materials.service.MaterialService.LinkRequest;
 import com.teamplespace.materials.service.MaterialService.MemoRequest;
 import com.teamplespace.materials.service.MaterialService.NoteRequest;
 import com.teamplespace.materials.service.MaterialService.PatchRequest;
+import com.teamplespace.materials.service.MaterialService.VerificationRequest;
 import com.teamplespace.materials.service.MaterialService;
 import com.teamplespace.materials.service.MaterialSummary;
 import com.teamplespace.materials.service.UploadService.FileRequest;
+import com.teamplespace.materials.service.UploadService.ImageRequest;
 import com.teamplespace.materials.service.UploadService.UploadRequest;
 import com.teamplespace.materials.service.UploadService;
 
@@ -49,10 +58,13 @@ public class MaterialController {
 	private final MaterialComments comments;
 	private final MaterialResearch research;
 	private final ResearchApplications applications;
+	private final MaterialVerification verifications;
 	private final AuthService auth;
 
 	public MaterialController(MaterialService materials, UploadService uploads, MaterialSummary summaries,
-			MaterialComments comments, MaterialResearch research, ResearchApplications applications, AuthService auth) {
+			MaterialComments comments, MaterialResearch research, ResearchApplications applications, MaterialVerification verifications,
+			AuthService auth) {
+		this.verifications = verifications;
 		this.applications = applications;
 		this.research = research;
 		this.materials = materials;
@@ -66,6 +78,25 @@ public class MaterialController {
 	ResponseEntity<?> prepareUpload(@PathVariable UUID projectId, @RequestBody UploadRequest input,
 			HttpServletRequest request) {
 		return ResponseEntity.status(201).body(uploads.prepare(actor(request), projectId, input));
+	}
+
+	@PostMapping("/projects/{projectId}/images")
+	ResponseEntity<?> createImage(@PathVariable UUID projectId, @RequestBody ImageRequest input,
+			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {
+		return ResponseEntity.status(201).body(uploads.createImage(actor(request), projectId, input, key));
+	}
+
+	// 확인한 형식으로만 내려 주고 팀원 탈퇴가 바로 반영되도록 캐시를 다시 확인하게 한다
+	@GetMapping("/projects/{projectId}/images/{fileObjectId}")
+	ResponseEntity<Resource> image(@PathVariable UUID projectId, @PathVariable UUID fileObjectId,
+			HttpServletRequest request) {
+		var file = uploads.image(actor(request), projectId, fileObjectId);
+		return ResponseEntity.ok()
+			.contentType(MediaType.parseMediaType(file.mimeType()))
+			.cacheControl(CacheControl.noCache().cachePrivate())
+			.header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().build().toString())
+			.header("X-Content-Type-Options", "nosniff")
+			.body(new FileSystemResource(file.path()));
 	}
 
 	@PostMapping("/projects/{projectId}/materials/file")
@@ -90,6 +121,18 @@ public class MaterialController {
 	ResponseEntity<JsonNode> summarize(@PathVariable UUID materialId, @RequestBody JsonNode input,
 			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {
 		return ResponseEntity.accepted().body(summaries.create(actor(request), materialId, key, input));
+	}
+
+	@PostMapping("/materials/{materialId}/verification-jobs")
+	ResponseEntity<JsonNode> crossCheck(@PathVariable UUID materialId, @RequestBody JsonNode input,
+			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {
+		return ResponseEntity.accepted().body(verifications.create(actor(request), materialId, key, input));
+	}
+
+	@PutMapping("/materials/{materialId}/verification")
+	Map<String, Object> verify(@PathVariable UUID materialId, @RequestBody VerificationRequest input,
+			HttpServletRequest request) {
+		return materials.verify(actor(request), materialId, input);
 	}
 
 	@PostMapping("/projects/{projectId}/research-jobs")

@@ -11,5 +11,12 @@
       "title": "AI 활용 가이드",
       "url": "https://example.org/guide"
     }
+  ],
+  "images": [
+    {
+      "url": "https://example.com/images/survey-chart.png",
+      "alt": "대학생 생성형 AI 이용률 도표",
+      "sourceUrl": "https://example.com/survey"
+    }
   ]
 }

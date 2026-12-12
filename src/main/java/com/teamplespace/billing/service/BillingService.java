@@ -169,14 +169,15 @@ public class BillingService {
 				.param(user.toString()).query(Long.class).single();
 		}
 		if (metric.equals(UPLOAD_BYTES)) {
-			// 살아 있는 프로젝트의 전송 중인 업로드와 지우지 않은 자료의 파일을 올린 사람 기준으로 더한다
+			// 살아 있는 프로젝트의 전송 중인 업로드, 지우지 않은 자료의 파일, 올린 메모 이미지를 올린 사람 기준으로 더한다
+			// 조사 결과를 저장하며 서버가 복사한 웹 이미지는 업로드가 아니라 세지 않는다
 			return jdbc.sql("""
 					SELECT COALESCE(SUM(u.size_bytes), 0) FROM uploads u
 					JOIN projects p ON p.id = u.project_id AND p.status = 'active'
 					LEFT JOIN materials m ON m.source_file_id = u.file_object_id
 					WHERE u.user_id = UUID_TO_BIN(:user)
 					  AND ((u.state = 'prepared' AND u.expires_at > :now)
-					    OR (u.state = 'consumed' AND m.id IS NOT NULL AND m.deleted_at IS NULL))
+					    OR (u.state = 'consumed' AND (u.kind = 'image' OR (m.id IS NOT NULL AND m.deleted_at IS NULL))))
 					""")
 				.param("user", user.toString())
 				.param("now", utc(clock.instant()))

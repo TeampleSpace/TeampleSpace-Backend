@@ -45,7 +45,7 @@ public class OAuthService {
 			if(provider.equals("google")) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 			if(provider.equals("kakao") && request.getHeader("User-Agent")!=null && request.getHeader("User-Agent").toLowerCase(java.util.Locale.ROOT).contains("kakaotalk")) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 		}
-		if(session==null) session=auth.createSession(null,response);
+		if(session==null) session=auth.createAnonymousSession(request,response);
 		auth.rateLimit("oauth:"+session.id(),20,3600);
 		String state=secrets.token(),nonce=secrets.token(),verifier=secrets.token();
 		String payload=json.writeValueAsString(Map.of("purpose",purpose,"returnTo",target,"nonce",nonce,"verifier",secrets.encrypt(verifier),"startedAt",Instant.now().toString()));
