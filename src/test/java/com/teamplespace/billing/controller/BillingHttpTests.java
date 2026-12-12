@@ -406,6 +406,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	@Test
 	void lostApproveResponsesAreFoundByOrderAndChargedOnce() throws Exception {
+		int before = toss.approved();
 		Browser user = signup("승인 응답 유실");
 		toss.dropNextApprove();
 		confirmed(user);
@@ -415,6 +416,14 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
 			.param(user.userId).query(Long.class).single()).isEqualTo(1);
 		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("active");
+
+		// 200이지만 해석할 수 없는 승인 응답도 실패로 끝내지 않고 주문 조회로 확인한다
+		Browser garbled = signup("승인 응답 오류");
+		toss.garbleNextApprove();
+		confirmed(garbled);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(garbled.userId).query(Long.class).single()).isEqualTo(1);
+		assertThat(toss.approved()).isEqualTo(before + 2);
 	}
 
 	@Test

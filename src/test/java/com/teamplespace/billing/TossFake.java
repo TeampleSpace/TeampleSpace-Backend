@@ -32,7 +32,7 @@ import tools.jackson.databind.node.ObjectNode;
 // 로컬 실행은 ./gradlew tossFake, 테스트는 start로 직접 띄운다
 public final class TossFake {
 
-	private record Step(long delayMillis, boolean drop, int status, String code) {
+	private record Step(long delayMillis, boolean drop, boolean garble, int status, String code) {
 	}
 
 	private record Stored(int status, String body) {
@@ -100,26 +100,31 @@ public final class TossFake {
 
 	// 다음 발급 요청 하나의 동작을 정한다
 	public void failNext(int status, String code) {
-		steps.add(new Step(0, false, status, code));
+		steps.add(new Step(0, false, false, status, code));
 	}
 
 	// 처리는 하되 응답 없이 연결을 끊는다. 결과 불명을 만든다
 	public void dropNext() {
-		steps.add(new Step(0, true, 0, null));
+		steps.add(new Step(0, true, false, 0, null));
 	}
 
 	public void delayNext(Duration delay) {
-		steps.add(new Step(delay.toMillis(), false, 0, null));
+		steps.add(new Step(delay.toMillis(), false, false, 0, null));
 	}
 
 	// 다음 승인 요청 하나의 동작을 정한다
 	public void failNextApprove(int status, String code) {
-		approveSteps.add(new Step(0, false, status, code));
+		approveSteps.add(new Step(0, false, false, status, code));
 	}
 
 	// 승인은 하되 응답 없이 연결을 끊는다
 	public void dropNextApprove() {
-		approveSteps.add(new Step(0, true, 0, null));
+		approveSteps.add(new Step(0, true, false, 0, null));
+	}
+
+	// 승인은 하되 필수 값이 빠진 200 응답을 보낸다
+	public void garbleNextApprove() {
+		approveSteps.add(new Step(0, false, true, 0, null));
 	}
 
 	// 실제로 승인한 결제 수. 멱등 재요청은 세지 않는다
@@ -228,6 +233,10 @@ public final class TossFake {
 			}
 			if (step != null && step.drop()) {
 				http.close();
+				return;
+			}
+			if (step != null && step.garble()) {
+				send(http, 200, "application/json", "{\"status\":\"DONE\"}");
 				return;
 			}
 			send(http, reply.status(), "application/json", reply.body());
