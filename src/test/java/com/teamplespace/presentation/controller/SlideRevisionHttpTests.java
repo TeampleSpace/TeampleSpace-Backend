@@ -21,6 +21,7 @@ import org.springframework.test.context.TestPropertySource;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.teamplespace.contracts.ContractSchemas;
+import com.teamplespace.presentation.service.SlideRevision;
 import com.teamplespace.processing.service.JobQueue;
 import com.teamplespace.support.DocumentFixture;
 import com.teamplespace.support.HttpIntegrationSupport;
@@ -196,6 +197,32 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 		JsonNode again = owner.request("POST", url, request("다시"), 202, UUID.randomUUID().toString());
 		runUntilDone(again);
 		assertThat(owner.get("/jobs/" + again.get("id").asString()).get("status").asString()).isEqualTo("succeeded");
+	}
+
+	@Test
+	void sameSlideWaitsForTheRunningRequestAndRequestsAreLimitedPerHour() throws Exception {
+		Browser owner = signup("제한 소유자");
+		Browser member = signup("제한 팀원");
+		String project = createProject(owner, "AI 수정 제한");
+		join(owner, member, project);
+		JsonNode slide = slide(owner, project, 1);
+		String url = "/slides/" + slide.get("id").asString() + "/ai-revision-jobs";
+		answer.set(Map.of(1, "바꾼 제목"));
+
+		// 같은 슬라이드에 진행 중인 수정이 있으면 다른 팀원의 요청도 새 작업을 만들지 않는다
+		JsonNode first = owner.request("POST", url, request("짧게"), 202, UUID.randomUUID().toString());
+		assertThat(member.request("POST", url, request("길게"), 409, UUID.randomUUID().toString()).get("error").get("code")
+			.asString()).isEqualTo("REQUEST_IN_PROGRESS");
+		runUntilDone(first);
+
+		// 사용자마다 한 시간에 정한 수까지만 새 작업을 만든다
+		for (int count = 1; count < SlideRevision.HOURLY_LIMIT; count++) {
+			runUntilDone(owner.request("POST", url, request("짧게 " + count), 202, UUID.randomUUID().toString()));
+		}
+		assertThat(owner.request("POST", url, request("한 번 더"), 429, UUID.randomUUID().toString()).get("error").get("code")
+			.asString()).isEqualTo("RATE_LIMITED");
+		// 다른 팀원은 따로 센다
+		member.request("POST", url, request("다른 사람"), 202, UUID.randomUUID().toString());
 	}
 
 	// 테스트의 재시도 대기는 0초라 다시 대기열에 오른 작업을 바로 꺼낸다
