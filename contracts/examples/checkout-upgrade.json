@@ -1,0 +1,15 @@
+{
+  "checkout": {
+    "id": "6b1f8c2a-3d4e-4f5a-9b6c-7d8e9f0a1b2c",
+    "kind": "upgrade",
+    "status": "processing",
+    "planKey": "pro",
+    "planVersion": "2026-12-draft",
+    "amountMinor": 2580,
+    "currency": "KRW",
+    "orderName": "TeampleSpace pro 요금제 변경 차액",
+    "expiresAt": "2026-12-23T09:35:00Z",
+    "failure": null
+  },
+  "subscription": null
+}

@@ -1,0 +1,23 @@
+{
+  "subscription": {
+    "planKey": "pro",
+    "status": "active",
+    "currentPeriod": {
+      "start": "2026-12-12T09:05:12Z",
+      "end": "2027-01-12T09:05:12Z"
+    },
+    "cancelAtPeriodEnd": false,
+    "nextChargeAt": "2027-01-12T09:05:12Z",
+    "paymentMethod": { "cardCompany": "현대", "last4": "123*" },
+    "retry": null,
+    "pendingPlan": { "planKey": "basic", "effectiveAt": "2027-01-12T09:05:12Z" },
+    "lastEnded": null,
+    "testMode": true,
+    "usage": {
+      "presentationGeneration": { "used": 4, "limit": 30 },
+      "materialAi": { "used": 12, "limit": 150 },
+      "ownedProjects": { "used": 5, "limit": null },
+      "uploadBytes": { "used": 3145728, "limit": 2147483648 }
+    }
+  }
+}
