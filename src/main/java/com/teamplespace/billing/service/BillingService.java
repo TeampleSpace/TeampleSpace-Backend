@@ -179,7 +179,8 @@ public class BillingService {
 		result.put("cancelAtPeriodEnd", current.cancelAtPeriodEnd());
 		boolean paid = !FREE.equals(current.planKey());
 		result.put("nextChargeAt", paid && !current.cancelAtPeriodEnd() ? current.period().end() : null);
-		result.put("paymentMethod", paid ? Map.of("cardCompany", CARD_COMPANIES.getOrDefault(current.issuerCode(), "카드"),
+		result.put("paymentMethod", paid ? Map.of("cardCompany", current.issuerCode() == null ? "카드"
+				: CARD_COMPANIES.getOrDefault(current.issuerCode(), "카드"),
 				"last4", current.last4() == null ? "" : current.last4()) : null);
 		result.put("testMode", testMode);
 		result.put("usage", usage);

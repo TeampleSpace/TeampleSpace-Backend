@@ -161,11 +161,14 @@ public class CheckoutService {
 			throw new ApiException(ErrorCode.VERSION_CONFLICT);
 		}
 
+		Instant now = clock.instant();
+		// 갱신 없이 기간이 끝난 구독은 끝난 것으로 바꿔 다시 구독할 수 있게 한다. 한도도 이미 free로 센다
+		jdbc.sql("UPDATE subscriptions SET status = 'expired' WHERE live_user_id = UUID_TO_BIN(?) AND current_period_end <= ?")
+			.params(actor.toString(), utc(now)).update();
 		if (jdbc.sql("SELECT 1 FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?)").param(actor.toString())
 			.query(Integer.class).optional().isPresent()) {
 			throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_EXISTS);
 		}
-		Instant now = clock.instant();
 		UUID customer = customer(actor);
 		Optional<Row> open = rows("WHERE c.open_user_id = UUID_TO_BIN(?) FOR UPDATE", actor.toString()).stream().findFirst();
 		Row checkout = null;
@@ -421,14 +424,14 @@ public class CheckoutService {
 				// 없는지 알 수 없으니 승인을 다시 부르지 않고 기다린다
 				result = new TossClient.Failure(failure.status(), failure.code(), true);
 			}
+			else if (result instanceof TossClient.Failure && claim.attempts() >= MAX_ATTEMPTS) {
+				// 마지막 승인 요청이 끝나고 한참 지나도 주문이 없으면 승인되지 않은 것으로 끝낸다. 다시 부르지 않는다
+				// 기본 간격이면 마지막 승인 뒤 160초로 승인 제한 시간 65초보다 길다
+				result = new TossClient.Failure(0, "NOT_FOUND_PAYMENT", false);
+			}
 			else if (!(result instanceof TossClient.Paid paid && paid.status().equals("DONE"))) {
-				boolean missing = result instanceof TossClient.Failure;
 				result = toss.approve(billingKey, claim.customerKey(), claim.orderId(), claim.amountMinor(), claim.orderName(),
 						"approve-" + claim.id());
-				// 주문이 없다고 확인했는데도 결과를 계속 모르면 승인되지 않은 것으로 끝낸다
-				if (missing && result instanceof TossClient.Failure failure && failure.unknown() && claim.attempts() >= MAX_ATTEMPTS) {
-					result = new TossClient.Failure(failure.status(), failure.code(), false);
-				}
 			}
 		}
 		TossClient.Result outcome = result;
