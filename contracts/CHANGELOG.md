@@ -13,6 +13,7 @@
 - `PUT /v1/materials/{materialId}/verification`으로 현재 개정에 확인 표시를 붙이거나 뗀다. 본문이 바뀌면 `unverified`로 돌아간다
 - `POST /v1/materials/{materialId}/verification-jobs`로 인용 문장과 출처를 대조한다. 결과는 `MaterialVerificationResult`이고 확인 표시를 바꾸지 않는다
 - `featureFlags.materialVerification`과 작업 오류 코드 `JOB_VERIFICATION_PROVIDER_UNAVAILABLE`, `JOB_VERIFICATION_INVALID_RESULT`, `JOB_VERIFICATION_ACCESS_REVOKED`를 추가
+
 ## 2026-12-12 인증 요청의 접속 주소별 제한
 
 - `GET /v1/auth/bootstrap`이 쿠키 없이 새 익명 세션을 만들 때 같은 접속 주소에서 시간당 120회를 넘으면 429 `RATE_LIMITED`와 `Retry-After`를 돌려준다. 쿠키가 있는 요청은 세지 않는다
