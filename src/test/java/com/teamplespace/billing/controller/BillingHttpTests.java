@@ -28,6 +28,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -39,6 +42,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.scheduling.TaskScheduler;
 
 import com.teamplespace.billing.TossFake;
 import com.teamplespace.billing.service.BillingProperties;
@@ -48,6 +52,7 @@ import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.processing.service.JobQueue;
 import com.teamplespace.support.HttpIntegrationSupport;
+import com.teamplespace.billing.service.CheckoutService;
 
 import tools.jackson.databind.JsonNode;
 
@@ -66,6 +71,9 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	@Autowired
 	private BillingService billing;
+
+	@Autowired
+	private TaskScheduler scheduler;
 
 	@DynamicPropertySource
 	static void settings(DynamicPropertyRegistry properties) {
@@ -285,6 +293,56 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(failed.path("checkout").path("failure").path("code").asString()).isEqualTo("BILLING_CARD_REGISTRATION_FAILED");
 		toss.failNext(401, "UNAUTHORIZED_KEY");
 		assertFailure(user, "success", "BILLING_PROVIDER_UNAVAILABLE");
+	}
+
+	@Test
+	void checkoutStartsAreLimitedPerHour() throws Exception {
+		Browser user = signup("결제 시작 제한");
+		for (int i = 0; i < CheckoutService.HOURLY_STARTS; i++) {
+			user.post("/billing/checkouts", subscribe(i % 2 == 0 ? "basic" : "pro"), 201);
+		}
+		// 대기 중인 같은 결제를 돌려받는 것은 토스를 부르지 않아 세지 않는다
+		user.post("/billing/checkouts", subscribe("pro"), 200);
+		assertCode(user.post("/billing/checkouts", subscribe("basic"), 429), "RATE_LIMITED");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isEqualTo(CheckoutService.HOURLY_STARTS);
+	}
+
+	@Test
+	void brokenIssueInputsEndTheCheckoutAndSlowCallsLeaveTheSchedulerFree() throws Exception {
+		Browser user = signup("발급 입력 오류");
+		toss.failNext(403, null);
+		assertFailure(user, "success", "BILLING_PROVIDER_UNAVAILABLE");
+
+		// 복호화할 수 없는 인증 키는 임대가 끝날 때마다 다시 잡지 않고 실패로 끝낸다
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		String id = started.path("checkout").path("id").asString();
+		jdbc.sql("""
+				UPDATE checkout_sessions SET status = 'processing', step = 'issue', auth_key_ciphertext = ?, auth_key_iv = ?,
+				       next_attempt_at = UTC_TIMESTAMP(6)
+				WHERE id = UUID_TO_BIN(?)
+				""").params(new byte[40], new byte[12], id).update();
+		JsonNode failed = awaitStatus(user, id, "failed");
+		assertThat(failed.path("checkout").path("failure").path("code").asString()).isEqualTo("BILLING_CARD_REGISTRATION_FAILED");
+		assertThat(toss.issued(started.path("toss").path("customerKey").asString())).isZero();
+		assertThat(jdbc.sql("SELECT attempts FROM checkout_sessions WHERE id = UUID_TO_BIN(?)").param(id)
+			.query(Integer.class).single()).isEqualTo(1);
+
+		// 토스 호출이 늦어도 공용 스케줄러의 다른 일은 바로 돈다
+		Browser slow = signup("느린 발급");
+		toss.delayNext(Duration.ofSeconds(3));
+		JsonNode slowStarted = slow.post("/billing/checkouts", subscribe("basic"), 201);
+		String slowId = slowStarted.path("checkout").path("id").asString();
+		slow.request("POST", "/billing/checkouts/" + slowId + "/confirm", register(slowStarted, "success"), 202);
+		long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+		while (jdbc.sql("SELECT lease_expires_at IS NULL FROM checkout_sessions WHERE id = UUID_TO_BIN(?)").param(slowId)
+			.query(Boolean.class).single() && System.nanoTime() < until) {
+			Thread.sleep(50);
+		}
+		CompletableFuture<Void> ran = new CompletableFuture<>();
+		scheduler.schedule(() -> ran.complete(null), Instant.now());
+		ran.get(1, TimeUnit.SECONDS);
+		awaitStep(slowId, "approve");
 	}
 
 	@Test

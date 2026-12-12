@@ -227,7 +227,11 @@ public final class TossFake {
 		return secretKey == null ? secret.startsWith("test_") : secret.equals(secretKey);
 	}
 
+	// 코드를 주지 않으면 본문 없이 응답한다
 	private static Stored failure(int status, String code) {
+		if (code == null) {
+			return new Stored(status, "");
+		}
 		return new Stored(status, JSON.createObjectNode().put("code", code).put("message", "대역 오류 " + code).toString());
 	}
 
