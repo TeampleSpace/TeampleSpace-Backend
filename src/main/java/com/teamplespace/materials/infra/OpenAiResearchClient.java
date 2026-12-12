@@ -167,10 +167,10 @@ public class OpenAiResearchClient {
 		}
 	}
 
-	// 이어 묻는 말이 저장이나 형태 변경인지 웹 검색 없이 가린다. 분류하지 못하면 null을 돌려 조사로 처리한다
+	// 이어 묻는 말이 저장이나 형태 변경인지 웹 검색 없이 가린다. 분류하지 못하면 작업을 실패로 끝낸다
 	public Intent intent(String pinnedModel, String message, String answer, int sourceCount) {
 		if (!enabled) {
-			return null;
+			throw unavailable(false);
 		}
 		var input = json.createObjectNode().put("message", message).put("answer", answer).put("sourceCount", sourceCount);
 		var request = responses.structuredRequest(pinnedModel, INTENT_RULES, json.writeValueAsString(input), 12000,
@@ -179,12 +179,15 @@ public class OpenAiResearchClient {
 		try {
 			output = responses.generate(endpoint, apiKey, request, Duration.ofSeconds(150));
 		}
-		catch (OpenAiResponsesClient.Failure | JacksonException ex) {
-			return null;
+		catch (OpenAiResponsesClient.Failure failure) {
+			throw failure.invalidResult() ? unreadable() : unavailable(failure.retryable());
+		}
+		catch (JacksonException ex) {
+			throw unreadable();
 		}
 		String action = output == null ? "" : output.path("action").asString("");
 		if (!ACTIONS.contains(action) || !output.path("title").isString() || !output.path("markdown").isString()) {
-			return null;
+			throw unreadable();
 		}
 		String title = output.get("title").asString().strip();
 		String markdown = output.get("markdown").asString().strip();
@@ -198,9 +201,13 @@ public class OpenAiResearchClient {
 		}
 		markdown = renumber(markdown, same).strip();
 		if (markdown.isEmpty() || markdown.codePointCount(0, markdown.length()) > MARKDOWN_MAX) {
-			throw new JobFailure("JOB_RESEARCH_INVALID_RESULT", "다시 정리한 답변을 읽지 못했어요.", false);
+			throw unreadable();
 		}
 		return new Intent(action, title, markdown);
+	}
+
+	private static JobFailure unreadable() {
+		return new JobFailure("JOB_RESEARCH_INVALID_RESULT", "요청을 처리한 결과를 읽지 못했어요.", false);
 	}
 
 	private Result result(JsonNode output, Set<String> searched, ResearchEdits plan) {
