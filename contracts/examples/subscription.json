@@ -8,6 +8,8 @@
   "cancelAtPeriodEnd": false,
   "nextChargeAt": null,
   "paymentMethod": null,
+  "retry": null,
+  "lastEnded": null,
   "testMode": true,
   "usage": {
     "presentationGeneration": { "used": 0, "limit": 1 },
