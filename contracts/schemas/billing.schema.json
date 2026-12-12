@@ -254,7 +254,7 @@
         "amountMinor": { "type": "integer", "minimum": 0 },
         "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
         "status": { "enum": ["done", "failed", "canceled"], "description": "승인 중인 결제는 끝난 뒤에 나온다. 부분 취소된 결제는 done이다" },
-        "occurredAt": { "type": "string", "format": "date-time", "description": "승인되거나 실패한 시각. 나중에 취소되어도 바뀌지 않는다" },
+        "occurredAt": { "type": "string", "format": "date-time", "description": "결제는 승인되거나 실패한 시각, 환불은 요청한 시각. 나중에 취소되어도 바뀌지 않는다" },
         "receiptUrl": { "type": ["string", "null"], "format": "uri", "description": "토스 영수증 주소. 없으면 null이다" },
         "testMode": { "type": "boolean", "description": "토스 테스트 키로 처리해 실제로 청구되지 않은 결제다" }
       }
