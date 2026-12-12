@@ -23,8 +23,11 @@ public class ExpiredDataCleanup {
 	private static final Map<String, String> TARGETS = new LinkedHashMap<>();
 
 	static {
-		TARGETS.put("auth_challenges", "DELETE FROM auth_challenges WHERE expires_at < UTC_TIMESTAMP(6) LIMIT ?");
-		TARGETS.put("auth_transactions", "DELETE FROM auth_transactions WHERE expires_at < UTC_TIMESTAMP(6) LIMIT ?");
+		// 만료 뒤 하루는 남겨 만료된 코드와 외부 로그인에 만료 오류를 그대로 알린다
+		TARGETS.put("auth_challenges",
+				"DELETE FROM auth_challenges WHERE expires_at < UTC_TIMESTAMP(6) - INTERVAL 1 DAY LIMIT ?");
+		TARGETS.put("auth_transactions",
+				"DELETE FROM auth_transactions WHERE expires_at < UTC_TIMESTAMP(6) - INTERVAL 1 DAY LIMIT ?");
 		TARGETS.put("auth_sessions", """
 				DELETE FROM auth_sessions WHERE expires_at < UTC_TIMESTAMP(6)
 				  AND NOT EXISTS (SELECT 1 FROM auth_challenges c WHERE c.session_id = auth_sessions.id)
@@ -35,7 +38,10 @@ public class ExpiredDataCleanup {
 		TARGETS.put("auth_rate_limits",
 				"DELETE FROM auth_rate_limits WHERE window_started_at < UTC_TIMESTAMP(6) - INTERVAL 1 DAY LIMIT ?");
 		// 이벤트는 7일 보관한다. 지운 구간의 커서로 다시 연결하면 스냅샷을 다시 읽게 된다
-		TARGETS.put("project_events", "DELETE FROM project_events WHERE created_at < NOW(6) - INTERVAL 7 DAY LIMIT ?");
+		// 프로젝트 안에서 중간이 먼저 빠지지 않도록 오래된 것부터 지운다. 인덱스 순서와 같아 따로 정렬하지 않는다
+		TARGETS.put("project_events", """
+				DELETE FROM project_events WHERE created_at < NOW(6) - INTERVAL 7 DAY
+				ORDER BY created_at, project_id, seq LIMIT ?""");
 	}
 
 	private final JdbcClient jdbc;
