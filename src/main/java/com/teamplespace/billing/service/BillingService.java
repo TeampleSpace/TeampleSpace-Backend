@@ -50,6 +50,22 @@ public class BillingService {
 	public record Period(Instant start, Instant end) {
 	}
 
+	// 지금 적용되는 요금제와 기간. 살아 있는 구독이 없으면 free와 달력 월이다
+	record Current(String planKey, String status, Period period, boolean cancelAtPeriodEnd, String issuerCode,
+			String last4) {
+	}
+
+	// 토스페이먼츠 카드사 두 자리 코드. 모르는 코드는 카드로 보여 준다
+	private static final Map<String, String> CARD_COMPANIES = Map.ofEntries(Map.entry("3K", "기업BC"),
+			Map.entry("46", "광주"), Map.entry("71", "롯데"), Map.entry("30", "산업"), Map.entry("31", "BC"),
+			Map.entry("51", "삼성"), Map.entry("38", "새마을"), Map.entry("41", "신한"), Map.entry("62", "신협"),
+			Map.entry("36", "씨티"), Map.entry("33", "우리"), Map.entry("W1", "우리"), Map.entry("37", "우체국"),
+			Map.entry("39", "저축은행"), Map.entry("35", "전북"), Map.entry("42", "제주"), Map.entry("15", "카카오뱅크"),
+			Map.entry("3A", "케이뱅크"), Map.entry("24", "토스뱅크"), Map.entry("21", "하나"), Map.entry("61", "현대"),
+			Map.entry("11", "KB국민"), Map.entry("91", "NH농협"), Map.entry("34", "Sh수협"), Map.entry("6D", "다이너스"),
+			Map.entry("4M", "마스터"), Map.entry("3C", "유니온페이"), Map.entry("7A", "아메리칸 익스프레스"),
+			Map.entry("4J", "JCB"), Map.entry("4V", "VISA"));
+
 	private final JdbcClient jdbc;
 	private final Clock clock;
 	private final BillingProperties properties;
@@ -143,28 +159,50 @@ public class BillingService {
 		result.put("planVersion", properties.planVersion());
 		result.put("currency", "KRW");
 		result.put("termsVersion", properties.termsVersion());
-		result.put("checkoutEnabled", false);
+		result.put("checkoutEnabled", true);
 		result.put("testMode", testMode);
 		result.put("plans", plans);
 		return result;
 	}
 
-	// 결제 전이라 모든 사용자가 free다
 	public Map<String, Object> subscription(UUID user) {
 		requireEnabled();
-		Period period = period();
+		Current current = current(user);
 		Map<String, Object> usage = new LinkedHashMap<>();
 		for (String metric : METRICS) {
-			usage.put(metric, usage(user, metric, period));
+			usage.put(metric, usage(user, metric, current));
 		}
 		Map<String, Object> result = new LinkedHashMap<>();
-		result.put("planKey", FREE);
-		result.put("status", FREE);
-		result.put("currentPeriod", Map.of("start", period.start(), "end", period.end()));
-		result.put("cancelAtPeriodEnd", false);
+		result.put("planKey", current.planKey());
+		result.put("status", current.status());
+		result.put("currentPeriod", Map.of("start", current.period().start(), "end", current.period().end()));
+		result.put("cancelAtPeriodEnd", current.cancelAtPeriodEnd());
+		boolean paid = !FREE.equals(current.planKey());
+		result.put("nextChargeAt", paid && !current.cancelAtPeriodEnd() ? current.period().end() : null);
+		result.put("paymentMethod", paid ? Map.of("cardCompany", CARD_COMPANIES.getOrDefault(current.issuerCode(), "카드"),
+				"last4", current.last4() == null ? "" : current.last4()) : null);
 		result.put("testMode", testMode);
 		result.put("usage", usage);
 		return result;
+	}
+
+	// 구독 기간 안의 살아 있는 구독. 기간이 끝났는데 갱신되지 않았으면 free로 본다
+	Current current(UUID user) {
+		Instant now = clock.instant();
+		return jdbc.sql("""
+				SELECT s.plan_key, s.status, s.current_period_start, s.current_period_end, s.cancel_at_period_end,
+				       b.card_issuer_code, b.card_last4
+				FROM subscriptions s JOIN billing_customers b ON b.id = s.customer_id
+				WHERE s.live_user_id = UUID_TO_BIN(:user) AND s.current_period_start <= :now AND s.current_period_end > :now
+				""")
+			.param("user", user.toString())
+			.param("now", utc(now))
+			.query((rs, n) -> new Current(rs.getString(1), rs.getString(2),
+					new Period(rs.getObject(3, LocalDateTime.class).toInstant(ZoneOffset.UTC),
+							rs.getObject(4, LocalDateTime.class).toInstant(ZoneOffset.UTC)),
+					rs.getBoolean(5), rs.getString(6), rs.getString(7)))
+			.optional()
+			.orElseGet(() -> new Current(FREE, FREE, period(), false, null, null));
 	}
 
 	// 작업 유형에 걸린 한도를 확인한다. 세지 않는 유형은 그냥 지나간다
@@ -184,17 +222,13 @@ public class BillingService {
 		}
 		jdbc.sql("SELECT 1 FROM users WHERE id = UUID_TO_BIN(?) FOR UPDATE").param(user.toString()).query(Integer.class)
 			.optional();
-		Period period = period();
-		Usage usage = usage(user, metric, period);
+		Current current = current(user);
+		Usage usage = usage(user, metric, current);
 		if (usage.limit() == null || usage.used() + adding <= usage.limit()) {
 			return;
 		}
-		Instant resetsAt = JOB_METRICS.containsValue(metric) ? period.end() : null;
-		throw ApiException.usageLimit(metric, usage.limit(), usage.used(), resetsAt, FREE);
-	}
-
-	public Usage usage(UUID user, String metric) {
-		return usage(user, metric, period());
+		Instant resetsAt = JOB_METRICS.containsValue(metric) ? current.period().end() : null;
+		throw ApiException.usageLimit(metric, usage.limit(), usage.used(), resetsAt, current.planKey());
 	}
 
 	// 무료 사용량은 한국 시간 달력 월로 센다
@@ -203,9 +237,10 @@ public class BillingService {
 		return new Period(start.toInstant(), start.plusMonths(1).toInstant());
 	}
 
-	private Usage usage(UUID user, String metric, Period period) {
-		Long limit = limits(properties.plans().get(FREE)).get(metric);
-		return new Usage(used(user, metric, period), limit);
+	// 구독 중이면 그 요금제의 지금 한도를 쓰고 사용량은 구독 기간으로 센다
+	private Usage usage(UUID user, String metric, Current current) {
+		Long limit = limits(properties.plans().get(current.planKey())).get(metric);
+		return new Usage(used(user, metric, current.period()), limit);
 	}
 
 	private long used(UUID user, String metric, Period period) {
