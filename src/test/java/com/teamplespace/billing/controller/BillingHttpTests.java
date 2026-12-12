@@ -648,7 +648,8 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		String id = subscriptionId(user);
 		// 처음 시작이 두 달 넘게 전의 31일이고 서버가 그동안 멈춰 결제일을 지났다
 		ZoneId seoul = ZoneId.of("Asia/Seoul");
-		ZonedDateTime now = ZonedDateTime.now(seoul);
+		// DB는 마이크로초까지 두므로 비교할 시각은 초 단위로 둔다
+		ZonedDateTime now = ZonedDateTime.now(seoul).withNano(0);
 		ZonedDateTime anchor = now.minusMonths(2);
 		while (anchor.toLocalDate().lengthOfMonth() != 31) {
 			anchor = anchor.minusMonths(1);
@@ -749,6 +750,35 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(jdbc.sql("SELECT period_index FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(second).query(Integer.class)
 			.single()).isEqualTo(1);
 		assertThat(subscription.path("nextChargeAt").asString()).isEqualTo(subscription.path("currentPeriod").path("end").asString());
+
+		// 재시도 중에 서버가 그 기간을 넘겨 멈췄으면 지난 기간은 결제하지 않고 지금이 든 기간을 한 번 결제한다
+		Browser stalled = signup("재시도 중 중단");
+		confirmed(stalled);
+		onlyRenew(stalled);
+		String third = subscriptionId(stalled);
+		toss.failNextApprove(403, "REJECT_CARD_PAYMENT");
+		due(third);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", third, "past_due");
+		ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Seoul")).withNano(0);
+		ZonedDateTime anchor = now.minusMonths(2).minusDays(5);
+		int index = 1;
+		while (!anchor.plusMonths(index + 1).isAfter(now)) {
+			index++;
+		}
+		jdbc.sql("UPDATE subscriptions SET billing_anchor = ? WHERE id = UUID_TO_BIN(?)").params(utc(anchor), third).update();
+		int before = toss.approved();
+		due(third);
+		String order = "r" + third.replace("-", "") + "-" + index + "-1";
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", order, "done");
+		Thread.sleep(1000);
+		assertThat(toss.approved()).isEqualTo(before + 1);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE order_id = ?")
+			.param("r" + third.replace("-", "") + "-1-2").query(Long.class).single()).isZero();
+		subscription = stalled.get("/me/subscription");
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(subscription.path("retry").isNull()).isTrue();
+		assertThat(Instant.parse(subscription.path("currentPeriod").path("end").asString()))
+			.isEqualTo(anchor.plusMonths(index + 1).toInstant());
 	}
 
 	@Test
