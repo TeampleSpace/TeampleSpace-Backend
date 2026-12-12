@@ -1,6 +1,8 @@
 package com.teamplespace.materials.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
 
 import java.io.ByteArrayOutputStream;
 import java.net.http.HttpResponse;
@@ -13,6 +15,11 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -22,6 +29,7 @@ import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.teamplespace.contracts.ContractSchemas;
@@ -43,7 +51,7 @@ class FileMaterialHttpTests extends HttpIntegrationSupport {
 	@Autowired
 	JobQueue queue;
 
-	@Autowired
+	@MockitoSpyBean
 	FileStorage storage;
 
 	@Autowired
@@ -51,6 +59,38 @@ class FileMaterialHttpTests extends HttpIntegrationSupport {
 
 	@Autowired
 	TransactionTemplate transaction;
+
+	// 등록한 파일을 검사하는 동안에도 같은 프로젝트의 다른 쓰기는 기다리지 않는다
+	@Test
+	void fileInspectionDoesNotHoldTheProjectLock() throws Exception {
+		Browser owner = signup("검사 중 쓰기");
+		String projectId = createProject(owner, "검사 중 쓰기 " + UUID.randomUUID());
+		byte[] bytes = pdf(1);
+		JsonNode ticket = prepare(owner, projectId, bytes, "검사 중.pdf");
+		assertThat(put(owner, ticket, bytes)).isEqualTo(204);
+		CountDownLatch inspecting = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		doAnswer(call -> {
+			inspecting.countDown();
+			release.await(30, TimeUnit.SECONDS);
+			return call.callRealMethod();
+		}).when(storage).sha256(startsWith("files/" + projectId));
+		ExecutorService requests = Executors.newFixedThreadPool(2);
+		try {
+			Future<JsonNode> registration = requests.submit(() -> owner.post("/projects/" + projectId + "/materials/file",
+					Map.of("uploadId", ticket.get("uploadId").asString()), 201));
+			assertThat(inspecting.await(10, TimeUnit.SECONDS)).isTrue();
+			Future<JsonNode> memo = requests.submit(() -> owner.post("/projects/" + projectId + "/materials/memo",
+					Map.of("title", "검사 중 메모", "markdown", "본문"), 201));
+			assertThat(memo.get(5, TimeUnit.SECONDS).path("material").path("kind").asString()).isEqualTo("memo");
+			release.countDown();
+			assertThat(registration.get(30, TimeUnit.SECONDS).path("material").path("status").asString()).isEqualTo("processing");
+		}
+		finally {
+			release.countDown();
+			requests.shutdownNow();
+		}
+	}
 
 	@Test
 	void rolledBackRegistrationKeepsUploadAndRemovesUnreferencedCopyForRetry() throws Exception {
