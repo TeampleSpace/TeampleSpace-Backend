@@ -9,6 +9,7 @@
   "nextChargeAt": null,
   "paymentMethod": null,
   "retry": null,
+  "pendingPlan": null,
   "lastEnded": null,
   "testMode": true,
   "usage": {

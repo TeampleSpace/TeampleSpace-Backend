@@ -1,6 +1,6 @@
 # 구독과 사용량 계약
 
-개인 월 구독의 요금제, 결제와 구독 시작, 내 구독과 사용량 조회다. 결제 대행사는 토스페이먼츠 정기 결제다.
+개인 월 구독의 요금제, 결제와 구독 시작, 해지와 요금제 변경, 내 구독과 사용량 조회다. 결제 대행사는 토스페이먼츠 정기 결제다.
 
 | 요청 | 성공 응답 |
 | --- | --- |
@@ -9,6 +9,11 @@
 | POST /v1/billing/checkouts | 201 [CheckoutStart](examples/checkout-start.json), 같은 결제를 돌려주면 200 |
 | POST /v1/billing/checkouts/{checkoutId}/confirm | 202 [CheckoutStatus](examples/checkout-status.json), 이미 처리 중이거나 끝났으면 200 |
 | GET /v1/billing/checkouts/{checkoutId} | 200 [CheckoutStatus](examples/checkout-status.json), 성공하면 [예제](examples/checkout-succeeded.json) |
+| POST /v1/me/subscription/cancel | 200 [SubscriptionReply](examples/subscription-cancel-scheduled.json) |
+| POST /v1/me/subscription/resume | 200 SubscriptionReply |
+| POST /v1/me/subscription/downgrade | 200 [SubscriptionReply](examples/subscription-downgrade-scheduled.json) |
+| DELETE /v1/me/subscription/downgrade | 200 SubscriptionReply |
+| GET /v1/billing/upgrade-quote?planKey= | 200 [UpgradeQuote](examples/upgrade-quote.json) |
 
 - 로그인한 사용자만 요청할 수 있고 그 밖에는 `UNAUTHENTICATED`다
 - 서버 설정에서 구독이 켜져 있고 토스페이먼츠 키 두 개가 모두 있을 때만 `featureFlags.billing`이 true다. false면 두 요청은 `SERVICE_UNAVAILABLE`이고 사용량 한도를 적용하지 않는다
@@ -35,7 +40,7 @@
 
 ## 결제와 카드 등록
 
-결제는 checkout 하나로 다룬다. 지금은 `kind`가 `subscribe`인 구독 시작만 받는다. 카드를 등록하면 서버가 빌링키를 저장하고 첫 결제를 승인한 뒤 구독을 시작한다.
+결제는 checkout 하나로 다룬다. `kind`가 `subscribe`인 구독 시작과 `upgrade`인 상위 요금제 변경을 받는다. 상위 변경은 아래 해지와 요금제 변경에 적는다. 구독 시작은 카드를 등록하면 서버가 빌링키를 저장하고 첫 결제를 승인한 뒤 구독을 시작한다.
 
 - 결제 시작 본문은 `{ kind, planKey, planVersion, termsVersion, termsAccepted }`이고 `Idempotency-Key`가 필요하다. 금액, 요금제, 약관 버전은 이때 서버 값으로 고정하고 클라이언트가 보낸 금액은 쓰지 않는다
 - 무료 요금제나 모르는 요금제는 `VALIDATION_FAILED`, 약관에 동의하지 않으면 `REQUIRED_CONSENT`, `planVersion`이나 `termsVersion`이 지금 값과 다르면 `VERSION_CONFLICT`다. 요금제 조회를 다시 읽고 시작한다
@@ -51,6 +56,21 @@
 - 다른 사용자의 결제는 `NOT_FOUND`다
 - `failed`의 `failure.code`는 `BILLING_CARD_DECLINED`(카드사 거절), `BILLING_CARD_REGISTRATION_FAILED`(카드 등록 인증 만료나 불일치), `BILLING_PROVIDER_UNAVAILABLE`(결제 대행사 설정이나 응답 문제), `BILLING_PAYMENT_FAILED`(카드 거절이 아닌 승인 실패)다. 실패하면 구독은 켜지지 않는다. 실패한 결제는 열린 결제가 아니라서 바로 다시 시작할 수 있다
 - 빌링키와 인증 키는 응답에 담지 않는다. 카드 번호는 저장하지 않고 카드사와 끝 네 자리만 둔다
+
+## 해지와 요금제 변경
+
+토스페이먼츠에 구독 관리 화면이 없어 서버 API로 한다. 쓰기 요청은 모두 `Idempotency-Key`가 필요하고 같은 키로 다시 보내면 저장한 응답을 돌려준다. 해지, 되돌리기, 하위 예약과 지우기의 응답은 `{ subscription }`이고 값은 내 구독 조회와 같다.
+
+- 살아 있는 구독이 없으면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409)다. 요금제 변경은 `past_due`일 때도 이 오류다
+- 해지 `POST /v1/me/subscription/cancel`은 본문 없이 보낸다. 기간이 끝날 때까지 지금 요금제 한도를 쓰고 다음 결제를 하지 않는다. `cancelAtPeriodEnd`가 true, `nextChargeAt`이 null이 되고 기간이 끝나면 `free`와 `lastEnded.reason` `canceled`다. 재시도 중인 구독은 결제되지 않은 기간이라 바로 끝나 응답이 `free`다
+- 되돌리기 `POST /v1/me/subscription/resume`은 본문 없이 보낸다. 기간이 끝나기 전이면 해지 예약을 지우고 다음 결제가 다시 잡힌다. 기간이 끝난 해지 예약은 `BILLING_SUBSCRIPTION_NOT_ACTIVE`이고 새로 구독한다
+- 상위 변경 견적 `GET /v1/billing/upgrade-quote?planKey=`는 오늘 낼 금액을 서버가 계산해 준다. 월 요금 차액 `amountDiffMinor`에 남은 일수 `remainingDays`를 곱하고 기간 일수 `periodDays`로 나눠 원 단위로 내린 값이 `amountDueMinor`다. 남은 일수는 하루가 안 되어도 하루로 센다. `usageAfter`는 바꾼 뒤 한도로 본 이번 기간 사용량이다
+- 상위 변경 결제는 `POST /v1/billing/checkouts` 본문 `{ kind: "upgrade", planKey, planVersion, expectedAmountMinor }`다. `expectedAmountMinor`에 견적의 `amountDueMinor`를 그대로 보낸다. 서버가 다시 계산한 금액과 다르거나 `planVersion`이 지금 값과 다르면 `VERSION_CONFLICT`라 견적을 다시 받는다
+- 카드 등록 없이 저장한 카드로 결제해 202 [CheckoutStatus](examples/checkout-upgrade.json)가 바로 오고 상태는 `processing`이다. 구독 시작처럼 상태 조회를 2초 간격으로 불러 `succeeded`이면 응답의 `subscription`이 새 요금제다. 결제가 확인된 뒤에만 요금제가 오르고 `failed`면 그대로다. 기간과 결제일은 그대로이고 다음 결제부터 새 요금제 금액이다. 차액 결제를 처리하는 사이 결제일이 되면 정기 결제는 그 결과를 기다려 바뀐 요금제 금액으로 결제한다
+- 지금보다 낮거나 같은 요금제는 `VALIDATION_FAILED`(`planKey`, `NOT_UPGRADE`)다. 토스에서 카드의 빌링키가 지워져 저장한 카드가 없으면 `BILLING_PAYMENT_METHOD_REQUIRED`(409)다. 처리 중인 결제가 있거나 정기 결제를 처리하는 중이면 `BILLING_CHECKOUT_IN_PROGRESS`(409)이고 끝난 뒤 다시 한다. 여러 번 눌러도 차액 결제는 한 번이다
+- 하위 변경 `POST /v1/me/subscription/downgrade` 본문 `{ planKey, planVersion }`은 다음 결제일부터 적용되게 예약한다. 그때까지 지금 요금제 한도를 쓰고 다음 결제는 예약한 요금제 금액이다. `pendingPlan`에 `{ planKey, effectiveAt }`이 담기고 `effectiveAt`은 지금 기간의 끝이다
+- 지금보다 낮은 유료 요금제만 예약할 수 있고 그 밖에는 `VALIDATION_FAILED`(`planKey`, `NOT_DOWNGRADE`)다. 무료로 바꾸려면 해지한다. `planVersion`이 다르면 `VERSION_CONFLICT`다. 다시 예약하면 앞의 예약을 바꾼다
+- `DELETE /v1/me/subscription/downgrade`는 예약을 지워 `pendingPlan`이 null이 된다. 상위 변경이 성공해도 하위 예약은 지워진다. 해지를 예약하면 하위 예약은 적용되지 않아 `pendingPlan`이 null로 보이고 되돌리면 다시 보인다
 
 ## 정기 결제
 

@@ -114,7 +114,10 @@ public class ProjectEvents {
 					rs.getString("actor_id"), rs.getString("mutation_id"), rs.getString("resource_id"),
 					json.readTree(rs.getString("payload")), rs.getObject("occurred_at", LocalDateTime.class)))
 			.list();
-		return new Replay(false, events);
+		// 두 조회 사이에 정리가 커서 다음 이벤트를 지웠으면 건너뛰지 않고 스냅샷을 다시 읽게 한다
+		boolean missing = events.isEmpty() ? after < current
+				: Long.parseLong(events.get(0).get("eventId").asString()) != after + 1;
+		return missing ? new Replay(true, List.of()) : new Replay(false, events);
 	}
 
 	// contracts/schemas/api.schema.json의 Event

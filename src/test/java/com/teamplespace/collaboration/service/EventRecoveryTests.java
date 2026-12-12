@@ -200,6 +200,21 @@ class EventRecoveryTests {
 		assertThat(client.versions.get(fixture.elementA.toString())).isEqualTo(5);
 	}
 
+	// 최소 순번을 확인한 뒤 정리가 커서 다음 이벤트를 지운 경우와 같다
+	@Test
+	void eventsMissingAfterTheCursorRequireANewSnapshot() {
+		for (int i = 1; i <= 4; i++) {
+			save(userA, fixture.elementA, i, "입력 " + i);
+		}
+		jdbc.sql("DELETE FROM project_events WHERE seq = 2").update();
+		assertThat(events.after(userB, projectId, "1", 100).snapshotRequired()).isTrue();
+		jdbc.sql("DELETE FROM project_events WHERE seq >= 3").update();
+		assertThat(events.after(userB, projectId, "2", 100).snapshotRequired()).isTrue();
+		Replay latest = events.after(userB, projectId, Long.toString(fixture.eventSeq()), 100);
+		assertThat(latest.snapshotRequired()).isFalse();
+		assertThat(latest.events()).isEmpty();
+	}
+
 	@Test
 	void unusableCursorRequiresANewSnapshot() {
 		for (int i = 1; i <= 4; i++) {

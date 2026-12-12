@@ -1,0 +1,14 @@
+{
+  "planKey": "pro",
+  "planVersion": "2026-12-draft",
+  "amountDiffMinor": 4000,
+  "remainingDays": 20,
+  "periodDays": 31,
+  "amountDueMinor": 2580,
+  "usageAfter": {
+    "presentationGeneration": { "used": 4, "limit": 30 },
+    "materialAi": { "used": 12, "limit": 150 },
+    "ownedProjects": { "used": 3, "limit": null },
+    "uploadBytes": { "used": 3145728, "limit": 2147483648 }
+  }
+}

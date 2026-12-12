@@ -52,7 +52,7 @@ public class BillingService {
 
 	// 지금 적용되는 요금제와 기간. 살아 있는 구독이 없으면 free와 달력 월이다
 	record Current(String planKey, String status, Period period, boolean cancelAtPeriodEnd, boolean hasCard,
-			String issuerCode, String last4, int retryCount, Instant nextChargeAt) {
+			String issuerCode, String last4, int retryCount, Instant nextChargeAt, String pendingPlanKey) {
 	}
 
 	// 토스페이먼츠 카드사 두 자리 코드. 모르는 코드는 카드로 보여 준다
@@ -168,10 +168,7 @@ public class BillingService {
 	public Map<String, Object> subscription(UUID user) {
 		requireEnabled();
 		Current current = current(user);
-		Map<String, Object> usage = new LinkedHashMap<>();
-		for (String metric : METRICS) {
-			usage.put(metric, usage(user, metric, current));
-		}
+		Map<String, Object> usage = usage(user, current, current.planKey());
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("planKey", current.planKey());
 		result.put("status", current.status());
@@ -194,6 +191,9 @@ public class BillingService {
 			retry.put("nextAttemptAt", current.nextChargeAt());
 		}
 		result.put("retry", retry);
+		// 해지를 예약했으면 하위 변경은 적용되지 않는다
+		result.put("pendingPlan", current.pendingPlanKey() == null || current.cancelAtPeriodEnd() ? null
+				: Map.of("planKey", current.pendingPlanKey(), "effectiveAt", current.period().end()));
 		result.put("lastEnded", paid ? null : lastEnded(user));
 		result.put("testMode", testMode);
 		result.put("usage", usage);
@@ -204,7 +204,8 @@ public class BillingService {
 	Current current(UUID user) {
 		return jdbc.sql("""
 				SELECT s.plan_key, s.status, s.current_period_start, s.current_period_end, s.cancel_at_period_end,
-				       b.billing_key_hash IS NOT NULL, b.card_issuer_code, b.card_last4, s.retry_count, s.next_charge_at
+				       b.billing_key_hash IS NOT NULL, b.card_issuer_code, b.card_last4, s.retry_count, s.next_charge_at,
+				       s.pending_plan_key
 				FROM subscriptions s JOIN billing_customers b ON b.id = s.customer_id
 				WHERE s.live_user_id = UUID_TO_BIN(?)
 				""")
@@ -213,9 +214,9 @@ public class BillingService {
 					new Period(rs.getObject(3, LocalDateTime.class).toInstant(ZoneOffset.UTC),
 							rs.getObject(4, LocalDateTime.class).toInstant(ZoneOffset.UTC)),
 					rs.getBoolean(5), rs.getBoolean(6), rs.getString(7), rs.getString(8), rs.getInt(9),
-					instant(rs.getObject(10, LocalDateTime.class))))
+					instant(rs.getObject(10, LocalDateTime.class)), rs.getString(11)))
 			.optional()
-			.orElseGet(() -> new Current(FREE, FREE, period(), false, false, null, null, 0, null));
+			.orElseGet(() -> new Current(FREE, FREE, period(), false, false, null, null, 0, null, null));
 	}
 
 	// 무료로 돌아온 이유와 시각. 가장 최근에 끝난 구독을 본다
@@ -272,6 +273,15 @@ public class BillingService {
 	private Usage usage(UUID user, String metric, Current current) {
 		Long limit = limits(properties.plans().get(current.planKey())).get(metric);
 		return new Usage(used(user, metric, current.period()), limit);
+	}
+
+	// 지금 기간의 사용량을 planKey의 한도로 보여 준다. 요금제를 바꾼 뒤의 사용량 미리 보기에도 쓴다
+	Map<String, Object> usage(UUID user, Current current, String planKey) {
+		Map<String, Object> usage = new LinkedHashMap<>();
+		for (String metric : METRICS) {
+			usage.put(metric, new Usage(used(user, metric, current.period()), limits(properties.plans().get(planKey)).get(metric)));
+		}
+		return usage;
 	}
 
 	private long used(UUID user, String metric, Period period) {
