@@ -119,6 +119,19 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void deletingAProjectReleasesItsPreparedUploads() throws Exception {
+		Browser user = signup("프로젝트 삭제 용량");
+		String project = createProject(user, "삭제할 프로젝트");
+		byte[] pdf = pdf();
+		user.request("POST", "/projects/" + project + "/uploads", upload(pdf), 201);
+		assertUsage(user.get("/me/subscription").path("usage"), "uploadBytes", pdf.length, 104857600);
+
+		long version = user.get("/projects/" + project).path("version").asLong();
+		user.request("DELETE", "/projects/" + project, Map.of("expectedVersion", version, "confirmationName", "삭제할 프로젝트"), 204);
+		assertUsage(user.get("/me/subscription").path("usage"), "uploadBytes", 0, 104857600);
+	}
+
+	@Test
 	void mixedOrUnknownSettingsStopTheServerWithoutShowingKeys() {
 		var plans = Map.of("free", new BillingProperties.Plan(0, Map.of("materialAi", 5L)));
 		var mixed = new BillingProperties(true, new BillingProperties.Toss("test_ck_hidden_value", "live_sk_hidden_value"), "v", plans);
@@ -129,6 +142,14 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		var typo = Map.of("free", new BillingProperties.Plan(0, Map.of("materialAI", 5L)));
 		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(),
 				new BillingProperties(false, new BillingProperties.Toss("", ""), "v", typo)))
+			.isInstanceOf(IllegalStateException.class);
+		var negativeLimit = Map.of("free", new BillingProperties.Plan(0, Map.of("materialAi", -1L)));
+		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(),
+				new BillingProperties(false, new BillingProperties.Toss("", ""), "v", negativeLimit)))
+			.isInstanceOf(IllegalStateException.class);
+		var negativeAmount = Map.of("free", new BillingProperties.Plan(-1, Map.of("materialAi", 5L)));
+		assertThatThrownBy(() -> new BillingService(jdbc, Clock.systemUTC(),
+				new BillingProperties(false, new BillingProperties.Toss("", ""), "v", negativeAmount)))
 			.isInstanceOf(IllegalStateException.class);
 		// 키가 하나뿐이면 시작하지만 꺼진 상태다
 		assertThat(new BillingService(jdbc, Clock.systemUTC(),
