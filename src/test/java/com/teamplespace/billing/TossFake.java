@@ -72,6 +72,9 @@ public final class TossFake {
 	// 빌링키마다 고객. 승인 때 맞는지 본다
 	private final Map<String, String> billingKeys = new ConcurrentHashMap<>();
 
+	// 주문마다 결제한 빌링키
+	private final Map<String, String> chargedKeys = new ConcurrentHashMap<>();
+
 	// 주문 번호마다 승인한 결제
 	private final Map<String, String> payments = new ConcurrentHashMap<>();
 
@@ -199,6 +202,10 @@ public final class TossFake {
 
 	public String billingKey(String customerKey) {
 		return lastBillingKey.get(customerKey);
+	}
+
+	public String chargedWith(String orderId) {
+		return chargedKeys.get(orderId);
 	}
 
 	// 카드 등록 화면. 성공, 결제 때 카드 거절, 정기 결제 때만 카드 거절, 등록 실패 네 가지로 돌려보낸다
@@ -390,6 +397,7 @@ public final class TossFake {
 		payment.putObject("card").put("issuerCode", "61").put("number", "43301234****123*").put("amount",
 				body.path("amount").asLong());
 		payments.put(orderId, payment.toString());
+		chargedKeys.put(orderId, billingKey);
 		return new Stored(200, payment.toString());
 	}
 

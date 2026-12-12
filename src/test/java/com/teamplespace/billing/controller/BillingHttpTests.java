@@ -1426,9 +1426,101 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + event), "processed");
 		assertThat(hash(user)).isEqualTo(sha256(toss.billingKey(customerKey)));
 
-		// 다음 정기 결제는 새 빌링키로 나간다. 이전 빌링키는 대역에서 지워져 승인되지 않는다
+		// 다음 정기 결제는 새 빌링키로 나간다
 		due(id);
-		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", "r" + id.replace("-", "") + "-1-1", "done");
+		String order = "r" + id.replace("-", "") + "-1-1";
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", order, "done");
+		assertThat(toss.chargedWith(order)).isEqualTo(toss.billingKey(customerKey)).isNotEqualTo(oldKey);
+	}
+
+	@Test
+	void renewalsUseTheNewCardEvenIfTheOldKeyCannotBeDeleted() throws Exception {
+		Browser user = signup("이전 빌링키 삭제 실패");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		String customerKey = jdbc.sql("SELECT customer_key FROM billing_customers WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		String oldKey = toss.billingKey(customerKey);
+		toss.failNextDelete(403, "FORBIDDEN_REQUEST");
+		JsonNode started = user.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 202);
+		awaitStatus(user, checkout, "succeeded");
+		awaitValue("SELECT CONCAT(state, ' ', failure_code) FROM billing_key_deletions WHERE user_id = UUID_TO_BIN(?)", user.userId,
+				"failed FORBIDDEN_REQUEST");
+		assertThat(toss.deleted(oldKey)).isFalse();
+		// 이전 빌링키가 토스에 남아 있어도 정기 결제는 새 빌링키로 나간다
+		due(id);
+		String order = "r" + id.replace("-", "") + "-1-1";
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", order, "done");
+		assertThat(toss.chargedWith(order)).isEqualTo(toss.billingKey(customerKey)).isNotEqualTo(oldKey);
+	}
+
+	@Test
+	void retriesWaitForACardChargeInProgress() throws Exception {
+		Browser user = signup("카드 변경 중 재시도 시각");
+		String id = retrying(user);
+		int approved = toss.approved();
+		JsonNode started = user.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		// 새 카드로 바로 하는 결제의 응답이 늦는 동안 재시도 시각이 된다
+		toss.delayNextApprove(Duration.ofSeconds(2), false);
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 202);
+		awaitValue("SELECT step FROM checkout_sessions WHERE id = UUID_TO_BIN(?)", checkout, "approve");
+		jdbc.sql("UPDATE subscriptions SET next_charge_at = UTC_TIMESTAMP(6) WHERE id = UUID_TO_BIN(?)").param(id).update();
+		awaitStatus(user, checkout, "succeeded");
+		assertThat(toss.approved()).isEqualTo(approved + 1);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'charge' AND order_id LIKE 'r%'")
+			.param(id).query(Long.class).single()).isEqualTo(1);
+		assertThat(jdbc.sql("SELECT CONCAT(status, ' ', retry_count, ' ', next_charge_at = current_period_end) FROM subscriptions WHERE id = UUID_TO_BIN(?)")
+			.param(id).query(String.class).single()).isEqualTo("active 0 1");
+	}
+
+	@Test
+	void cardChangesDoNotChargeWhileARetryIsInProgress() throws Exception {
+		Browser user = signup("재시도 중 카드 변경 겹침");
+		String id = retrying(user);
+		int approved = toss.approved();
+		JsonNode started = user.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		// 정기 결제 재시도의 응답이 늦는 동안 카드를 바꾼다
+		toss.delayNextApprove(Duration.ofSeconds(2), false);
+		jdbc.sql("UPDATE subscriptions SET next_charge_at = UTC_TIMESTAMP(6) WHERE id = UUID_TO_BIN(?)").param(id).update();
+		awaitValue("SELECT state FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'charge' AND state = 'pending'",
+				id, "pending");
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 202);
+		JsonNode done = awaitStatus(user, checkout, "succeeded");
+		// 처리 중인 재시도에 맡기고 바로 결제하지 않는다. 그 재시도는 먼저 읽은 이전 카드라 거절된다
+		assertThat(done.path("checkout").path("amountMinor").asLong()).isZero();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)").param(checkout)
+			.query(Long.class).single()).isZero();
+		String retried = "SELECT COUNT(*) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'charge' AND state = 'failed'";
+		awaitValue("SELECT CAST((" + retried + ") AS CHAR)", id, "2");
+		assertThat(toss.approved()).isEqualTo(approved);
+		assertThat(jdbc.sql("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(id).query(String.class).single())
+			.isEqualTo("past_due");
+
+		// 다음 재시도는 새 카드로 한 번 결제된다
+		jdbc.sql("UPDATE subscriptions SET next_charge_at = UTC_TIMESTAMP(6) WHERE id = UUID_TO_BIN(?)").param(id).update();
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "active");
+		assertThat(toss.approved()).isEqualTo(approved + 1);
+		String customerKey = jdbc.sql("SELECT customer_key FROM billing_customers WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		String order = jdbc.sql("SELECT order_id FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'charge' AND state = 'done' AND order_id LIKE 'r%'")
+			.param(id).query(String.class).single();
+		assertThat(toss.chargedWith(order)).isEqualTo(toss.billingKey(customerKey));
+	}
+
+	@Test
+	void cardChangesAreRefusedWhileRefunding() throws Exception {
+		Browser user = signup("환불 중 카드 변경");
+		confirmed(user);
+		String paymentKey = jdbc.sql("SELECT payment_key FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND kind = 'charge'")
+			.param(user.userId).query(String.class).single();
+		toss.refuseCancel(paymentKey, 500, "FAILED_INTERNAL_SYSTEM_PROCESSING");
+		user.post("/me/subscription/refund", null, 202);
+		assertCode(user.post("/billing/checkouts", Map.of("kind", "card_change"), 409), "BILLING_SUBSCRIPTION_NOT_ACTIVE");
 	}
 
 	@Test
@@ -1440,6 +1532,10 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		String checkout = started.path("checkout").path("id").asString();
 		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 202);
 		JsonNode done = awaitStatus(user, checkout, "succeeded");
+		assertThat(toss.approved()).isEqualTo(approved + 1);
+		// 다시 확인해도 결제는 한 번이다
+		assertThat(user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 200)
+			.path("checkout").path("status").asString()).isEqualTo("succeeded");
 		assertThat(toss.approved()).isEqualTo(approved + 1);
 		assertThat(done.path("checkout").path("amountMinor").asLong()).isEqualTo(3500);
 		assertThat(done.path("checkout").path("failure").isNull()).isTrue();
