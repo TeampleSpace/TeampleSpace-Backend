@@ -82,11 +82,12 @@ public class EventStreams {
 	public SseEmitter open(Actor actor, UUID projectId, String lastEventId) {
 		// 권한 오류는 스트림을 열기 전에 일반 오류 응답으로 알린다
 		access.requireMember(projectId, actor.userId());
+		String cursor = lastEventId != null ? lastEventId : Long.toString(events.currentSeq(projectId));
+		// 자리를 잡은 뒤에는 DB를 읽지 않아 실패한 요청이 자리를 남기지 않는다
 		if (opened.merge(actor.userId(), 1, Integer::sum) > PER_USER) {
 			release(actor.userId());
 			throw new ApiException(ErrorCode.RATE_LIMITED, 5);
 		}
-		String cursor = lastEventId != null ? lastEventId : Long.toString(events.currentSeq(projectId));
 		Subscription subscription = new Subscription(actor, projectId, cursor);
 		subscription.task = poller.scheduleWithFixedDelay(subscription, 0, POLL_MILLIS, TimeUnit.MILLISECONDS);
 		return subscription.emitter;
