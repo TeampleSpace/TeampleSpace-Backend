@@ -864,13 +864,18 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	@Test
 	void cancelingWhileRetryingEndsNow() throws Exception {
+		// 대역의 정기 결제 거절 카드는 첫 결제는 승인하고 정기 결제만 거절한다
 		Browser user = signup("재시도 중 해지");
-		confirmed(user);
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "renewal-decline"), 202);
+		awaitStatus(user, checkout, "succeeded");
 		onlyRenew(user);
 		String id = subscriptionId(user);
-		toss.failNextApprove(403, "REJECT_CARD_PAYMENT");
 		due(id);
 		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "past_due");
+		assertThat(jdbc.sql("SELECT failure_code FROM billing_transactions WHERE order_id = ?")
+			.param("r" + id.replace("-", "") + "-1-1").query(String.class).single()).isEqualTo("BILLING_CARD_DECLINED");
 		int before = toss.approved();
 		Instant asked = Instant.now();
 		JsonNode subscription = user.request("POST", "/me/subscription/cancel", null, 200, UUID.randomUUID().toString())
