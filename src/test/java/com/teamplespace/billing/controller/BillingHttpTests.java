@@ -103,7 +103,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		JsonNode plans = user.get("/billing/plans");
 		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/BillingPlans", plans.toString())).isEmpty();
 		assertThat(plans.path("testMode").asBoolean()).isTrue();
-		assertThat(plans.path("checkoutEnabled").asBoolean()).isFalse();
+		assertThat(plans.path("checkoutEnabled").asBoolean()).isTrue();
 		assertThat(plans.path("plans").get(0).path("planKey").asString()).isEqualTo("free");
 		assertThat(plans.path("plans").get(1).path("planKey").asString()).isEqualTo("basic");
 		assertThat(plans.path("plans").get(1).path("amountMinor").asLong()).isEqualTo(3500);
@@ -205,7 +205,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
-	void checkoutIssuesTheBillingKeyOnceAndHidesTheKeys(CapturedOutput output) throws Exception {
+	void checkoutChargesOnceStartsTheSubscriptionAndHidesTheKeys(CapturedOutput output) throws Exception {
 		Browser user = signup("카드 등록");
 		Browser other = signup("남의 결제");
 		JsonNode plans = user.get("/billing/plans");
@@ -231,6 +231,8 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(back.get("customerKey")).isEqualTo(customerKey);
 		String confirm = "/billing/checkouts/" + id + "/confirm";
 		other.request("POST", confirm, back, 404);
+		// 처리 중에 다시 보내는 경우를 보려고 발급을 늦춘다
+		toss.delayNext(Duration.ofMillis(1500));
 		JsonNode confirmed = user.request("POST", confirm, back, 202);
 		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStatus", confirmed.toString())).isEmpty();
 		assertThat(confirmed.path("checkout").path("status").asString()).isEqualTo("processing");
@@ -240,7 +242,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 			.path("checkout").path("status").asString()).isEqualTo("processing");
 		assertCode(user.post("/billing/checkouts", subscribe("pro"), 409), "BILLING_CHECKOUT_IN_PROGRESS");
 
-		awaitStep(id, "approve");
+		JsonNode status = awaitStatus(user, id, "succeeded");
 		assertThat(toss.issued(customerKey)).isEqualTo(1);
 		String billingKey = toss.billingKey(customerKey);
 		var stored = jdbc.sql("""
@@ -254,15 +256,37 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(stored[3]).isEqualTo("123*");
 		assertThat(stored[4]).as("인증 키는 빌링키를 저장하면 지운다").isNull();
 
-		JsonNode status = user.get("/billing/checkouts/" + id);
-		assertThat(status.path("checkout").path("status").asString()).isEqualTo("processing");
-		assertThat(status.path("subscription").isNull()).isTrue();
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStatus", status.toString())).isEmpty();
+		JsonNode subscription = status.path("subscription");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("basic");
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(subscription.path("paymentMethod").path("cardCompany").asString()).isEqualTo("현대");
+		assertThat(subscription.path("paymentMethod").path("last4").asString()).isEqualTo("123*");
+		assertThat(subscription.path("nextChargeAt").asString()).isEqualTo(subscription.path("currentPeriod").path("end").asString());
+		JsonNode mine = user.get("/me/subscription");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/Subscription", mine.toString())).isEmpty();
+		assertThat(mine).isEqualTo(subscription);
+		assertUsage(mine.path("usage"), "ownedProjects", 0, 3);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE id = UUID_TO_BIN(?)").param(id)
+			.query(String.class).single();
+		assertThat(toss.approved(orderId)).isTrue();
+		assertThat(jdbc.sql("""
+				SELECT CONCAT(state, ' ', amount_minor, ' ', payment_key IS NOT NULL) FROM billing_transactions
+				WHERE user_id = UUID_TO_BIN(?)
+				""").param(user.userId).query(String.class).list()).containsExactly("done 3500 1");
+		// 끝난 결제를 다시 확인해도 승인은 한 번이고 구독 중에는 새 결제를 열지 않는다
+		assertThat(user.request("POST", confirm, back, 200).path("checkout").path("status").asString()).isEqualTo("succeeded");
+		assertCode(user.post("/billing/checkouts", subscribe("pro"), 409), "BILLING_SUBSCRIPTION_EXISTS");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isEqualTo(1);
 		other.request("GET", "/billing/checkouts/" + id, null, 404);
+		assertThat(other.get("/me/subscription").path("planKey").asString()).isEqualTo("free");
 		// 키와 빌링키, 인증 키는 응답과 로그에 나오지 않는다
-		for (JsonNode body : List.of(started, confirmed, status, plans)) {
+		for (JsonNode body : List.of(started, confirmed, status, plans, mine)) {
 			assertThat(body.toString()).doesNotContain(SECRET_KEY, billingKey, authKey, ENCRYPTION_KEY);
 		}
-		assertThat(output.getAll()).doesNotContain(SECRET_KEY, billingKey, authKey, ENCRYPTION_KEY).contains("빌링키를 저장했습니다");
+		assertThat(output.getAll()).doesNotContain(SECRET_KEY, billingKey, authKey, ENCRYPTION_KEY)
+			.contains("빌링키를 저장했습니다", "구독을 시작했습니다");
 	}
 
 	@Test
@@ -364,7 +388,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		CompletableFuture<Void> ran = new CompletableFuture<>();
 		scheduler.schedule(() -> ran.complete(null), Instant.now());
 		ran.get(1, TimeUnit.SECONDS);
-		awaitStep(slowId, "approve");
+		awaitStatus(slow, slowId, "succeeded");
 	}
 
 	@Test
@@ -378,8 +402,76 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		toss.delayNext(Duration.ofSeconds(3));
 		customer = confirmed(slow);
 		assertThat(toss.issued(customer)).isEqualTo(1);
-		assertThat(jdbc.sql("SELECT attempts FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(slow.userId)
-			.query(Integer.class).single()).isGreaterThan(1);
+	}
+
+	@Test
+	void lostApproveResponsesAreFoundByOrderAndChargedOnce() throws Exception {
+		int before = toss.approved();
+		Browser user = signup("승인 응답 유실");
+		toss.dropNextApprove();
+		confirmed(user);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		assertThat(toss.approved(orderId)).isTrue();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(user.userId).query(Long.class).single()).isEqualTo(1);
+		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("active");
+
+		// 200이지만 해석할 수 없는 승인 응답도 실패로 끝내지 않고 주문 조회로 확인한다
+		Browser garbled = signup("승인 응답 오류");
+		toss.garbleNextApprove();
+		confirmed(garbled);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(garbled.userId).query(Long.class).single()).isEqualTo(1);
+		assertThat(toss.approved()).isEqualTo(before + 2);
+	}
+
+	@Test
+	void declinedOrUnansweredPaymentsStartNoSubscription() throws Exception {
+		Browser user = signup("결제 거절");
+		assertFailure(user, "decline", "BILLING_CARD_DECLINED");
+		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("free");
+		assertThat(jdbc.sql("SELECT state FROM billing_transactions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).list()).containsExactly("failed");
+
+		// 주문이 없다고 확인한 뒤에도 오류만 오면 몇 번 뒤 실패로 끝내고 다시 시작할 수 있다
+		toss.failNextApprove(500, "FAILED_INTERNAL_SYSTEM_PROCESSING");
+		assertFailure(user, "success", "BILLING_PROVIDER_UNAVAILABLE");
+		assertThat(toss.approved(jdbc.sql("""
+				SELECT order_id FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?) ORDER BY created_at DESC LIMIT 1
+				""").param(user.userId).query(String.class).single())).isFalse();
+		assertThat(jdbc.sql("""
+				SELECT provider_failure_code FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?) ORDER BY created_at DESC LIMIT 1
+				""").param(user.userId).query(String.class).single()).isEqualTo("NOT_FOUND_PAYMENT");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isZero();
+		user.post("/billing/checkouts", subscribe("basic"), 201);
+	}
+
+	@Test
+	void subscribedPlanLimitsApplyFromTheStart() throws Exception {
+		Browser user = signup("구독 한도");
+		user.post("/projects", Map.of("name", "첫 프로젝트"), 201);
+		assertError(user.post("/projects", Map.of("name", "둘째 프로젝트"), 403).path("error"), "ownedProjects", 1, 1, "free");
+		confirmed(user);
+		user.post("/projects", Map.of("name", "둘째 프로젝트"), 201);
+		user.post("/projects", Map.of("name", "셋째 프로젝트"), 201);
+		assertError(user.post("/projects", Map.of("name", "넷째 프로젝트"), 403).path("error"), "ownedProjects", 3, 3, "basic");
+
+		// 카드사 코드가 없으면 카드로 보여 준다
+		jdbc.sql("UPDATE billing_customers SET card_issuer_code = NULL WHERE user_id = UUID_TO_BIN(?)").param(user.userId).update();
+		assertThat(user.get("/me/subscription").path("paymentMethod").path("cardCompany").asString()).isEqualTo("카드");
+
+		// 갱신 없이 기간이 끝난 구독은 free로 세고 다시 구독할 수 있다
+		jdbc.sql("""
+				UPDATE subscriptions SET current_period_start = UTC_TIMESTAMP(6) - INTERVAL 40 DAY,
+				       current_period_end = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND
+				WHERE user_id = UUID_TO_BIN(?)
+				""").param(user.userId).update();
+		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("free");
+		user.post("/billing/checkouts", subscribe("pro"), 201);
+		assertThat(jdbc.sql("SELECT status FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single()).isEqualTo("expired");
 	}
 
 	@Test
@@ -538,12 +630,12 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(failed.path("checkout").path("failure").path("retryable").asBoolean()).isTrue();
 	}
 
-	// 결제를 시작하고 카드 등록을 확인한 뒤 빌링키가 저장될 때까지 기다린다
+	// 결제를 시작하고 카드 등록을 확인한 뒤 구독이 시작될 때까지 기다린다
 	private String confirmed(Browser user) throws Exception {
 		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
 		String id = started.path("checkout").path("id").asString();
 		user.request("POST", "/billing/checkouts/" + id + "/confirm", register(started, "success"), 202);
-		awaitStep(id, "approve");
+		awaitStatus(user, id, "succeeded");
 		return started.path("toss").path("customerKey").asString();
 	}
 
@@ -556,20 +648,6 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		}
 		assertThat(current.path("checkout").path("status").asString()).isEqualTo(status);
 		return current;
-	}
-
-	private void awaitStep(String id, String step) throws Exception {
-		long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-		String current = null;
-		while (System.nanoTime() < until) {
-			current = jdbc.sql("SELECT CONCAT(status, ' ', COALESCE(step, '')) FROM checkout_sessions WHERE id = UUID_TO_BIN(?)")
-				.param(id).query(String.class).single();
-			if (current.equals("processing " + step) || current.startsWith("failed")) {
-				break;
-			}
-			Thread.sleep(100);
-		}
-		assertThat(current).isEqualTo("processing " + step);
 	}
 
 	private static TossFake startToss() {
@@ -592,12 +670,16 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	// 프로젝트 수와 용량은 다시 채워지지 않아 resetsAt이 null이다
 	private static void assertError(JsonNode error, String metric, long limit, long used) {
+		assertError(error, metric, limit, used, "free");
+	}
+
+	private static void assertError(JsonNode error, String metric, long limit, long used, String planKey) {
 		assertThat(error.path("code").asString()).isEqualTo("USAGE_LIMIT_EXCEEDED");
 		assertThat(error.path("metric").asString()).isEqualTo(metric);
 		assertThat(error.path("limit").asLong()).isEqualTo(limit);
 		assertThat(error.path("used").asLong()).isEqualTo(used);
 		assertThat(error.path("resetsAt").isNull()).isTrue();
-		assertThat(error.path("planKey").asString()).isEqualTo("free");
+		assertThat(error.path("planKey").asString()).isEqualTo(planKey);
 	}
 
 	private long jobCount(UUID requester, String type) {

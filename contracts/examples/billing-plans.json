@@ -2,7 +2,7 @@
   "planVersion": "2026-12-draft",
   "termsVersion": "billing-2026-12-draft",
   "currency": "KRW",
-  "checkoutEnabled": false,
+  "checkoutEnabled": true,
   "testMode": true,
   "plans": [
     {

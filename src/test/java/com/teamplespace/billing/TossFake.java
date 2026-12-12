@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -27,11 +28,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-// 토스페이먼츠 로컬 대역. 카드 등록 화면과 빌링키 발급을 흉내 내고 실제 카드 번호는 받지 않는다
+// 토스페이먼츠 로컬 대역. 카드 등록 화면, 빌링키 발급, 자동결제 승인과 주문 번호 조회를 흉내 내고 실제 카드 번호는 받지 않는다
 // 로컬 실행은 ./gradlew tossFake, 테스트는 start로 직접 띄운다
 public final class TossFake {
 
-	private record Step(long delayMillis, boolean drop, int status, String code) {
+	private record Step(long delayMillis, boolean drop, boolean garble, int status, String code) {
 	}
 
 	private record Stored(int status, String body) {
@@ -52,6 +53,14 @@ public final class TossFake {
 	private final Map<String, Boolean> inFlight = new ConcurrentHashMap<>();
 
 	private final Queue<Step> steps = new ConcurrentLinkedQueue<>();
+
+	private final Queue<Step> approveSteps = new ConcurrentLinkedQueue<>();
+
+	// 빌링키마다 고객. 승인 때 맞는지 본다
+	private final Map<String, String> billingKeys = new ConcurrentHashMap<>();
+
+	// 주문 번호마다 승인한 결제
+	private final Map<String, String> payments = new ConcurrentHashMap<>();
 
 	private final Map<String, AtomicInteger> issued = new ConcurrentHashMap<>();
 
@@ -74,6 +83,8 @@ public final class TossFake {
 		TossFake fake = new TossFake(server, secretKey == null || secretKey.isBlank() ? null : secretKey);
 		server.createContext("/auth", fake::auth);
 		server.createContext("/v1/billing/authorizations/issue", fake::issue);
+		server.createContext("/v1/billing/", fake::approve);
+		server.createContext("/v1/payments/orders/", fake::order);
 		server.setExecutor(Executors.newCachedThreadPool());
 		server.start();
 		return fake;
@@ -89,16 +100,40 @@ public final class TossFake {
 
 	// 다음 발급 요청 하나의 동작을 정한다
 	public void failNext(int status, String code) {
-		steps.add(new Step(0, false, status, code));
+		steps.add(new Step(0, false, false, status, code));
 	}
 
 	// 처리는 하되 응답 없이 연결을 끊는다. 결과 불명을 만든다
 	public void dropNext() {
-		steps.add(new Step(0, true, 0, null));
+		steps.add(new Step(0, true, false, 0, null));
 	}
 
 	public void delayNext(Duration delay) {
-		steps.add(new Step(delay.toMillis(), false, 0, null));
+		steps.add(new Step(delay.toMillis(), false, false, 0, null));
+	}
+
+	// 다음 승인 요청 하나의 동작을 정한다
+	public void failNextApprove(int status, String code) {
+		approveSteps.add(new Step(0, false, false, status, code));
+	}
+
+	// 승인은 하되 응답 없이 연결을 끊는다
+	public void dropNextApprove() {
+		approveSteps.add(new Step(0, true, false, 0, null));
+	}
+
+	// 승인은 하되 필수 값이 빠진 200 응답을 보낸다
+	public void garbleNextApprove() {
+		approveSteps.add(new Step(0, false, true, 0, null));
+	}
+
+	// 실제로 승인한 결제 수. 멱등 재요청은 세지 않는다
+	public int approved() {
+		return payments.size();
+	}
+
+	public boolean approved(String orderId) {
+		return payments.containsKey(orderId);
 	}
 
 	// 고객마다 실제로 발급한 횟수. 멱등 재요청은 세지 않는다
@@ -138,6 +173,34 @@ public final class TossFake {
 	}
 
 	private void issue(HttpExchange http) throws IOException {
+		replay(http, steps, this::billing);
+	}
+
+	// 자동결제 승인. 거절용 빌링키는 카드사 거절로 답한다
+	private void approve(HttpExchange http) throws IOException {
+		String billingKey = URLDecoder.decode(http.getRequestURI().getRawPath().substring("/v1/billing/".length()),
+				StandardCharsets.UTF_8);
+		replay(http, approveSteps, body -> charge(billingKey, body));
+	}
+
+	private void order(HttpExchange http) throws IOException {
+		if (!authorized(http.getRequestHeaders().getFirst("Authorization"))) {
+			error(http, 401, "UNAUTHORIZED_KEY");
+			return;
+		}
+		String orderId = URLDecoder.decode(http.getRequestURI().getRawPath().substring("/v1/payments/orders/".length()),
+				StandardCharsets.UTF_8);
+		String payment = payments.get(orderId);
+		if (payment == null) {
+			error(http, 404, "NOT_FOUND_PAYMENT");
+			return;
+		}
+		send(http, 200, "application/json", payment);
+	}
+
+	// 같은 멱등 키는 저장한 응답을 돌려주고 처리 중이면 409다
+	private void replay(HttpExchange http, Queue<Step> queue, Function<JsonNode, Stored> handler)
+			throws IOException {
 		if (!"POST".equals(http.getRequestMethod())) {
 			error(http, 405, "METHOD_NOT_ALLOWED");
 			return;
@@ -159,9 +222,9 @@ public final class TossFake {
 			}
 		}
 		try {
-			Step step = steps.poll();
+			Step step = queue.poll();
 			JsonNode body = read(http.getRequestBody());
-			Stored reply = step != null && step.status() > 0 ? failure(step.status(), step.code()) : billing(body);
+			Stored reply = step != null && step.status() > 0 ? failure(step.status(), step.code()) : handler.apply(body);
 			if (step != null && step.delayMillis() > 0) {
 				sleep(step.delayMillis());
 			}
@@ -172,6 +235,10 @@ public final class TossFake {
 				http.close();
 				return;
 			}
+			if (step != null && step.garble()) {
+				send(http, 200, "application/json", "{\"status\":\"DONE\"}");
+				return;
+			}
 			send(http, reply.status(), "application/json", reply.body());
 		}
 		finally {
@@ -179,6 +246,46 @@ public final class TossFake {
 				inFlight.remove(key);
 			}
 		}
+	}
+
+	private Stored charge(String billingKey, JsonNode body) {
+		String customerKey = body.path("customerKey").isString() ? body.path("customerKey").asString() : null;
+		String orderId = body.path("orderId").isString() ? body.path("orderId").asString() : "";
+		if (!billingKeys.containsKey(billingKey)) {
+			return failure(400, "INVALID_BILL_KEY_REQUEST");
+		}
+		if (!billingKeys.get(billingKey).equals(customerKey)) {
+			return failure(400, "NOT_MATCHES_CUSTOMER_KEY");
+		}
+		if (!orderId.matches("[A-Za-z0-9\\-_=]{6,64}") || !body.path("orderName").isString()) {
+			return failure(400, "INVALID_REQUEST");
+		}
+		if (!body.path("amount").isNumber() || body.path("amount").asLong() < 100) {
+			return failure(400, "BELOW_MINIMUM_AMOUNT");
+		}
+		if (payments.containsKey(orderId)) {
+			return failure(400, "DUPLICATED_ORDER_ID");
+		}
+		if (billingKey.startsWith("fake_bk_decline_")) {
+			return failure(403, "REJECT_CARD_PAYMENT");
+		}
+		ObjectNode payment = JSON.createObjectNode()
+			.put("mId", "tvivarepublica")
+			.put("paymentKey", "fake_pk_" + UUID.randomUUID().toString().replace("-", ""))
+			.put("type", "BILLING")
+			.put("orderId", orderId)
+			.put("orderName", body.path("orderName").asString())
+			.put("currency", "KRW")
+			.put("method", "카드")
+			.put("totalAmount", body.path("amount").asLong())
+			.put("balanceAmount", body.path("amount").asLong())
+			.put("status", "DONE")
+			.put("requestedAt", OffsetDateTime.now().toString())
+			.put("approvedAt", OffsetDateTime.now().toString());
+		payment.putObject("card").put("issuerCode", "61").put("number", "43301234****123*").put("amount",
+				body.path("amount").asLong());
+		payments.put(orderId, payment.toString());
+		return new Stored(200, payment.toString());
 	}
 
 	private Stored billing(JsonNode body) {
@@ -194,6 +301,7 @@ public final class TossFake {
 		String billingKey = (authKey.startsWith("fake_ak_decline_") ? "fake_bk_decline_" : "fake_bk_") + UUID.randomUUID();
 		issued.computeIfAbsent(customerKey, ignored -> new AtomicInteger()).incrementAndGet();
 		lastBillingKey.put(customerKey, billingKey);
+		billingKeys.put(billingKey, customerKey);
 		ObjectNode billing = JSON.createObjectNode()
 			.put("mId", "tvivarepublica")
 			.put("customerKey", customerKey)
