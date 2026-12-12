@@ -76,6 +76,8 @@ class LinkFetcherTests {
 		server.createContext("/large", exchange -> respond(exchange, 200, "text/html",
 				"가".repeat(LinkFetcher.MAX_BYTES).getBytes(StandardCharsets.UTF_8)));
 		server.createContext("/image", exchange -> respond(exchange, 200, "image/png", new byte[] { 1, 2, 3 }));
+		server.createContext("/gzip-image", exchange -> gzipped(exchange, "image/png", new byte[] { 1, 2, 3 }));
+		server.createContext("/image-bomb", exchange -> gzipped(exchange, "image/png", new byte[LinkFetcher.IMAGE_MAX_BYTES + 1]));
 		server.createContext("/empty", exchange -> respond(exchange, 200, "text/html",
 				"<html><body><script>render()</script></body></html>".getBytes(StandardCharsets.UTF_8)));
 		server.createContext("/missing", exchange -> respond(exchange, 404, "text/html", new byte[0]));
@@ -132,6 +134,15 @@ class LinkFetcherTests {
 			exchange.getResponseBody().write(body);
 		}
 		exchange.close();
+	}
+
+	private static void gzipped(HttpExchange exchange, String contentType, byte[] body) throws java.io.IOException {
+		ByteArrayOutputStream packed = new ByteArrayOutputStream();
+		try (GZIPOutputStream gzip = new GZIPOutputStream(packed)) {
+			gzip.write(body);
+		}
+		exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+		respond(exchange, 200, contentType, packed.toByteArray());
 	}
 
 	private static void redirect(HttpExchange exchange, String location) throws java.io.IOException {
@@ -320,6 +331,10 @@ class LinkFetcherTests {
 	@Test
 	void imagesUseTheSameRulesAndOnlyImageResponses() {
 		assertThat(local.fetchImage(base + "/image").bytes()).containsExactly(1, 2, 3);
+		// 압축한 응답은 풀어서 돌려주고 푼 크기로 상한을 잰다
+		assertThat(local.fetchImage(base + "/gzip-image").bytes()).containsExactly(1, 2, 3);
+		assertThat(catchThrowableOfType(JobFailure.class, () -> local.fetchImage(base + "/image-bomb")).code())
+			.isEqualTo("LINK_TOO_LARGE");
 		// 리디렉션으로 옮겨 간 주소에도 같은 차단 규칙을 적용한다
 		server.createContext("/to-image", exchange -> redirect(exchange, "/image"));
 		assertThat(local.fetchImage(base + "/to-image").bytes()).containsExactly(1, 2, 3);

@@ -67,18 +67,39 @@ class ResearchImages {
 		StringBuilder text = new StringBuilder();
 		for (JsonNode image : images) {
 			String staged = key(projectId, image.path("url").asString(""));
-			MaterialFileType type = storage.exists(staged) && storage.size(staged) <= MaterialFileType.IMAGE_MAX_BYTES
-					? MaterialFileType.image(storage.path(staged)) : null;
-			if (type == null) {
+			UUID fileId = UUID.randomUUID();
+			String finalKey = null;
+			MaterialFileType type;
+			byte[] checksum;
+			long size;
+			// 파일 하나를 복사하지 못하면 그 이미지와 부분 파일만 빼고 저장은 계속한다
+			try {
+				type = storage.exists(staged) && storage.size(staged) <= MaterialFileType.IMAGE_MAX_BYTES
+						? MaterialFileType.image(storage.path(staged)) : null;
+				if (type == null) {
+					continue;
+				}
+				finalKey = "images/" + projectId + "/" + fileId + "." + type.extension;
+				storage.promote(staged, finalKey);
+				checksum = storage.sha256(finalKey);
+				size = storage.size(finalKey);
+			}
+			catch (RuntimeException ex) {
+				if (finalKey != null) {
+					try {
+						storage.delete(finalKey);
+					}
+					catch (RuntimeException ignored) {
+						// 지우지 못한 부분 파일은 어디에도 연결되지 않는다
+					}
+				}
 				continue;
 			}
-			UUID fileId = UUID.randomUUID();
-			String finalKey = "images/" + projectId + "/" + fileId + "." + type.extension;
-			storage.promote(staged, finalKey);
+			String copied = finalKey;
 			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 				@Override
 				public void afterCompletion(int completion) {
-					if (completion == STATUS_ROLLED_BACK) storage.delete(finalKey);
+					if (completion == STATUS_ROLLED_BACK) storage.delete(copied);
 				}
 			});
 			jdbc.sql("""
@@ -86,8 +107,7 @@ class ResearchImages {
 					                          verified_at)
 					VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), 'research_image', ?, ?, ?, ?, 'ready', UTC_TIMESTAMP(6))
 					""")
-				.params(fileId.toString(), projectId.toString(), finalKey, storage.sha256(finalKey), type.mime,
-						storage.size(finalKey))
+				.params(fileId.toString(), projectId.toString(), copied, checksum, type.mime, size)
 				.update();
 			String alt = image.path("alt").asString("").replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]");
 			text.append("![").append(alt).append("](").append(UploadService.imageUrl(projectId, fileId)).append(")\n\n")
