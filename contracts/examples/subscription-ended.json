@@ -1,0 +1,20 @@
+{
+  "planKey": "free",
+  "status": "free",
+  "currentPeriod": {
+    "start": "2027-01-31T15:00:00Z",
+    "end": "2027-02-28T15:00:00Z"
+  },
+  "cancelAtPeriodEnd": false,
+  "nextChargeAt": null,
+  "paymentMethod": null,
+  "retry": null,
+  "lastEnded": { "reason": "payment_failed", "at": "2027-01-21T09:06:02Z" },
+  "testMode": true,
+  "usage": {
+    "presentationGeneration": { "used": 0, "limit": 1 },
+    "materialAi": { "used": 0, "limit": 5 },
+    "ownedProjects": { "used": 2, "limit": 1 },
+    "uploadBytes": { "used": 3145728, "limit": 104857600 }
+  }
+}

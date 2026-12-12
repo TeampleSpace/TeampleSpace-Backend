@@ -52,7 +52,7 @@ public class BillingService {
 
 	// 지금 적용되는 요금제와 기간. 살아 있는 구독이 없으면 free와 달력 월이다
 	record Current(String planKey, String status, Period period, boolean cancelAtPeriodEnd, boolean hasCard,
-			String issuerCode, String last4) {
+			String issuerCode, String last4, int retryCount, Instant nextChargeAt) {
 	}
 
 	// 토스페이먼츠 카드사 두 자리 코드. 모르는 코드는 카드로 보여 준다
@@ -178,33 +178,62 @@ public class BillingService {
 		result.put("currentPeriod", Map.of("start", current.period().start(), "end", current.period().end()));
 		result.put("cancelAtPeriodEnd", current.cancelAtPeriodEnd());
 		boolean paid = !FREE.equals(current.planKey());
-		result.put("nextChargeAt", paid && !current.cancelAtPeriodEnd() ? current.period().end() : null);
+		boolean pastDue = current.status().equals("past_due");
+		result.put("nextChargeAt", !paid || current.cancelAtPeriodEnd() ? null
+				: pastDue ? current.nextChargeAt() : current.period().end());
 		// 토스에서 빌링키가 지워졌으면 결제 수단이 없다
 		result.put("paymentMethod", paid && current.hasCard() ? Map.of("cardCompany", current.issuerCode() == null ? "카드"
 				: CARD_COMPANIES.getOrDefault(current.issuerCode(), "카드"),
 				"last4", current.last4() == null ? "" : current.last4()) : null);
+		Map<String, Object> retry = null;
+		if (pastDue) {
+			// 처리 중인 재시도는 다음 시각이 없다
+			retry = new LinkedHashMap<>();
+			retry.put("attempt", current.retryCount());
+			retry.put("maxAttempts", RenewalService.MAX_RETRIES);
+			retry.put("nextAttemptAt", current.nextChargeAt());
+		}
+		result.put("retry", retry);
+		result.put("lastEnded", paid ? null : lastEnded(user));
 		result.put("testMode", testMode);
 		result.put("usage", usage);
 		return result;
 	}
 
-	// 구독 기간 안의 살아 있는 구독. 기간이 끝났는데 갱신되지 않았으면 free로 본다
+	// 살아 있는 구독. 기간이 끝났어도 정기 결제가 갱신하거나 끝낼 때까지는 그 요금제다. 재시도 중에도 유료 한도를 둔다
 	Current current(UUID user) {
-		Instant now = clock.instant();
 		return jdbc.sql("""
 				SELECT s.plan_key, s.status, s.current_period_start, s.current_period_end, s.cancel_at_period_end,
-				       b.billing_key_hash IS NOT NULL, b.card_issuer_code, b.card_last4
+				       b.billing_key_hash IS NOT NULL, b.card_issuer_code, b.card_last4, s.retry_count, s.next_charge_at
 				FROM subscriptions s JOIN billing_customers b ON b.id = s.customer_id
-				WHERE s.live_user_id = UUID_TO_BIN(:user) AND s.current_period_start <= :now AND s.current_period_end > :now
+				WHERE s.live_user_id = UUID_TO_BIN(?)
 				""")
-			.param("user", user.toString())
-			.param("now", utc(now))
+			.param(user.toString())
 			.query((rs, n) -> new Current(rs.getString(1), rs.getString(2),
 					new Period(rs.getObject(3, LocalDateTime.class).toInstant(ZoneOffset.UTC),
 							rs.getObject(4, LocalDateTime.class).toInstant(ZoneOffset.UTC)),
-					rs.getBoolean(5), rs.getBoolean(6), rs.getString(7), rs.getString(8)))
+					rs.getBoolean(5), rs.getBoolean(6), rs.getString(7), rs.getString(8), rs.getInt(9),
+					instant(rs.getObject(10, LocalDateTime.class))))
 			.optional()
-			.orElseGet(() -> new Current(FREE, FREE, period(), false, false, null, null));
+			.orElseGet(() -> new Current(FREE, FREE, period(), false, false, null, null, 0, null));
+	}
+
+	// 무료로 돌아온 이유와 시각. 가장 최근에 끝난 구독을 본다
+	private Map<String, Object> lastEnded(UUID user) {
+		return jdbc.sql("""
+				SELECT ended_reason, ended_at FROM subscriptions
+				WHERE user_id = UUID_TO_BIN(?) AND ended_reason IS NOT NULL
+				ORDER BY ended_at DESC LIMIT 1
+				""")
+			.param(user.toString())
+			.query((rs, n) -> Map.<String, Object>of("reason", rs.getString(1),
+					"at", rs.getObject(2, LocalDateTime.class).toInstant(ZoneOffset.UTC)))
+			.optional()
+			.orElse(null);
+	}
+
+	private static Instant instant(LocalDateTime value) {
+		return value == null ? null : value.toInstant(ZoneOffset.UTC);
 	}
 
 	// 작업 유형에 걸린 한도를 확인한다. 세지 않는 유형은 그냥 지나간다
