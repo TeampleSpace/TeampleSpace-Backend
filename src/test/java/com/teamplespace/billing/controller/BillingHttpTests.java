@@ -20,6 +20,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -315,7 +316,8 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		Map<String, Object> basic = subscribe("basic");
 		assertCode(user.request("POST", "/billing/checkouts", basic, 400), "IDEMPOTENCY_KEY_REQUIRED");
 		assertCode(user.post("/billing/checkouts", subscribe("free"), 422), "VALIDATION_FAILED");
-		assertCode(user.post("/billing/checkouts", with(basic, "kind", "upgrade"), 422), "VALIDATION_FAILED");
+		assertCode(user.post("/billing/checkouts", with(basic, "kind", "card_change"), 422), "VALIDATION_FAILED");
+		assertCode(user.post("/billing/checkouts", upgrade("pro", 1), 409), "BILLING_SUBSCRIPTION_NOT_ACTIVE");
 		assertCode(user.post("/billing/checkouts", with(basic, "termsAccepted", false), 422), "REQUIRED_CONSENT");
 		assertCode(user.post("/billing/checkouts", with(basic, "planVersion", "old"), 409), "VERSION_CONFLICT");
 		assertCode(user.post("/billing/checkouts", with(basic, "termsVersion", "old"), 409), "VERSION_CONFLICT");
@@ -824,19 +826,193 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
-	void canceledSubscriptionsEndWithoutCharging() throws Exception {
+	void canceledSubscriptionsKeepThePlanUntilThePeriodEndsWithoutCharging() throws Exception {
 		Browser user = signup("해지 예약");
+		assertCode(user.request("POST", "/me/subscription/cancel", null, 409, UUID.randomUUID().toString()),
+				"BILLING_SUBSCRIPTION_NOT_ACTIVE");
 		confirmed(user);
 		onlyRenew(user);
 		String id = subscriptionId(user);
 		int before = toss.approved();
-		jdbc.sql("UPDATE subscriptions SET cancel_at_period_end = TRUE WHERE id = UUID_TO_BIN(?)").param(id).update();
+		assertCode(user.request("POST", "/me/subscription/cancel", null, 400), "IDEMPOTENCY_KEY_REQUIRED");
+
+		String key = UUID.randomUUID().toString();
+		JsonNode canceled = user.request("POST", "/me/subscription/cancel", null, 200, key);
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/SubscriptionReply", canceled.toString())).isEmpty();
+		JsonNode subscription = canceled.path("subscription");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("basic");
+		assertThat(subscription.path("cancelAtPeriodEnd").asBoolean()).isTrue();
+		assertThat(subscription.path("nextChargeAt").isNull()).isTrue();
+		assertUsage(subscription.path("usage"), "ownedProjects", 0, 3);
+		// 같은 키는 저장한 응답이다
+		assertThat(user.request("POST", "/me/subscription/cancel", null, 200, key)).isEqualTo(canceled);
+
+		subscription = user.request("POST", "/me/subscription/resume", null, 200, UUID.randomUUID().toString()).path("subscription");
+		assertThat(subscription.path("cancelAtPeriodEnd").asBoolean()).isFalse();
+		assertThat(subscription.path("nextChargeAt").asString()).isEqualTo(subscription.path("currentPeriod").path("end").asString());
+
+		user.request("POST", "/me/subscription/cancel", null, 200, UUID.randomUUID().toString());
 		due(id);
 		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "canceled");
 		assertThat(toss.approved()).isEqualTo(before);
-		JsonNode subscription = user.get("/me/subscription");
+		subscription = user.get("/me/subscription");
 		assertThat(subscription.path("status").asString()).isEqualTo("free");
 		assertThat(subscription.path("lastEnded").path("reason").asString()).isEqualTo("canceled");
+		assertCode(user.request("POST", "/me/subscription/resume", null, 409, UUID.randomUUID().toString()),
+				"BILLING_SUBSCRIPTION_NOT_ACTIVE");
+	}
+
+	@Test
+	void cancelingWhileRetryingEndsNow() throws Exception {
+		Browser user = signup("재시도 중 해지");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		toss.failNextApprove(403, "REJECT_CARD_PAYMENT");
+		due(id);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "past_due");
+		int before = toss.approved();
+		Instant asked = Instant.now();
+		JsonNode subscription = user.request("POST", "/me/subscription/cancel", null, 200, UUID.randomUUID().toString())
+			.path("subscription");
+		// 결제되지 않은 새 기간이라 기간 끝까지 두지 않고 바로 끝낸다
+		assertThat(subscription.path("status").asString()).isEqualTo("free");
+		assertThat(subscription.path("lastEnded").path("reason").asString()).isEqualTo("canceled");
+		Instant ended = Instant.parse(subscription.path("lastEnded").path("at").asString());
+		assertThat(ended).isBetween(asked.minusSeconds(5), Instant.now());
+		assertThat(jdbc.sql("SELECT current_period_end > ended_at FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(id)
+			.query(Boolean.class).single()).isTrue();
+		Thread.sleep(1000);
+		assertThat(toss.approved()).isEqualTo(before);
+	}
+
+	@Test
+	void upgradesChargeTheProratedDifferenceOnce() throws Exception {
+		Browser user = signup("상위 변경");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		// 기간 중간으로 옮겨 남은 일수를 정한다
+		ZonedDateTime start = ZonedDateTime.now(ZoneId.of("Asia/Seoul")).withNano(0).minusDays(10).minusHours(1);
+		ZonedDateTime end = start.plusMonths(1);
+		jdbc.sql("""
+				UPDATE subscriptions SET billing_anchor = :start, current_period_start = :start, current_period_end = :end,
+				       next_charge_at = :end
+				WHERE id = UUID_TO_BIN(:id)
+				""").param("start", utc(start)).param("end", utc(end)).param("id", id).update();
+		long periodDays = ChronoUnit.DAYS.between(start, end);
+		long remainingDays = ChronoUnit.DAYS.between(ZonedDateTime.now(ZoneId.of("Asia/Seoul")), end) + 1;
+		long due = 4000 * remainingDays / periodDays;
+
+		JsonNode quote = user.get("/billing/upgrade-quote?planKey=pro");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/UpgradeQuote", quote.toString())).isEmpty();
+		assertThat(quote.path("amountDiffMinor").asLong()).isEqualTo(4000);
+		assertThat(quote.path("periodDays").asLong()).isEqualTo(periodDays);
+		assertThat(quote.path("remainingDays").asLong()).isEqualTo(remainingDays);
+		assertThat(quote.path("amountDueMinor").asLong()).isEqualTo(due);
+		assertThat(quote.path("usageAfter").path("ownedProjects").path("limit").isNull()).isTrue();
+		assertCode(user.request("GET", "/billing/upgrade-quote?planKey=basic", null, 422), "VALIDATION_FAILED");
+		assertCode(user.post("/billing/checkouts", upgrade("pro", due + 1), 409), "VERSION_CONFLICT");
+		assertCode(user.post("/billing/checkouts", with(upgrade("pro", due), "planVersion", "old"), 409), "VERSION_CONFLICT");
+
+		// 승인이 늦어도 연달아 누른 요청은 결제를 새로 열지 않는다
+		int before = toss.approved();
+		toss.delayNextApprove(Duration.ofSeconds(2), false);
+		String key = UUID.randomUUID().toString();
+		JsonNode started = user.request("POST", "/billing/checkouts", upgrade("pro", due), 202, key);
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStatus", started.toString())).isEmpty();
+		assertThat(started.path("checkout").path("kind").asString()).isEqualTo("upgrade");
+		assertThat(started.path("checkout").path("amountMinor").asLong()).isEqualTo(due);
+		assertThat(user.request("POST", "/billing/checkouts", upgrade("pro", due), 202, key)).isEqualTo(started);
+		assertCode(user.post("/billing/checkouts", upgrade("pro", due), 409), "BILLING_CHECKOUT_IN_PROGRESS");
+		// 결제가 확인되기 전에는 요금제가 그대로다
+		assertThat(user.get("/me/subscription").path("planKey").asString()).isEqualTo("basic");
+
+		JsonNode done = awaitStatus(user, started.path("checkout").path("id").asString(), "succeeded");
+		assertThat(toss.approved()).isEqualTo(before + 1);
+		JsonNode subscription = done.path("subscription");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("pro");
+		assertThat(Instant.parse(subscription.path("currentPeriod").path("end").asString())).isEqualTo(end.toInstant());
+		assertThat(Instant.parse(subscription.path("nextChargeAt").asString())).isEqualTo(end.toInstant());
+		assertThat(jdbc.sql("SELECT CONCAT(amount_minor, ' ', state) FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)")
+			.param(started.path("checkout").path("id").asString()).query(String.class).single()).isEqualTo(due + " done");
+		assertThat(jdbc.sql("SELECT amount_minor FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(id).query(Long.class)
+			.single()).isEqualTo(7500);
+		assertCode(user.post("/billing/checkouts", upgrade("pro", due), 422), "VALIDATION_FAILED");
+	}
+
+	@Test
+	void declinedUpgradesKeepThePlan() throws Exception {
+		Browser user = signup("상위 변경 거절");
+		confirmed(user);
+		onlyRenew(user);
+		long due = user.get("/billing/upgrade-quote?planKey=pro").path("amountDueMinor").asLong();
+		toss.failNextApprove(403, "REJECT_CARD_PAYMENT");
+		JsonNode started = user.post("/billing/checkouts", upgrade("pro", due), 202);
+		JsonNode failed = awaitStatus(user, started.path("checkout").path("id").asString(), "failed");
+		assertThat(failed.path("checkout").path("failure").path("code").asString()).isEqualTo("BILLING_CARD_DECLINED");
+		assertThat(user.get("/me/subscription").path("planKey").asString()).isEqualTo("basic");
+
+		// 토스에서 빌링키가 지워졌으면 결제하지 않는다
+		jdbc.sql("UPDATE billing_customers SET billing_key_hash = NULL, billing_key_ciphertext = NULL WHERE user_id = UUID_TO_BIN(?)")
+			.param(user.userId).update();
+		assertCode(user.post("/billing/checkouts", upgrade("pro", due), 409), "BILLING_PAYMENT_METHOD_REQUIRED");
+	}
+
+	@Test
+	void downgradesApplyFromTheNextRenewal() throws Exception {
+		Browser user = signup("하위 변경");
+		confirmed(user, "pro");
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		assertCode(user.post("/me/subscription/downgrade", downgrade("free"), 422), "VALIDATION_FAILED");
+		assertCode(user.post("/me/subscription/downgrade", downgrade("pro"), 422), "VALIDATION_FAILED");
+		assertCode(user.post("/me/subscription/downgrade", with(downgrade("basic"), "planVersion", "old"), 409),
+				"VERSION_CONFLICT");
+
+		JsonNode scheduled = user.post("/me/subscription/downgrade", downgrade("basic"), 200);
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/SubscriptionReply", scheduled.toString())).isEmpty();
+		JsonNode subscription = scheduled.path("subscription");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("pro");
+		assertThat(subscription.path("pendingPlan").path("planKey").asString()).isEqualTo("basic");
+		assertThat(subscription.path("pendingPlan").path("effectiveAt").asString())
+			.isEqualTo(subscription.path("currentPeriod").path("end").asString());
+		assertThat(user.request("DELETE", "/me/subscription/downgrade", null, 200, UUID.randomUUID().toString())
+			.path("subscription").path("pendingPlan").isNull()).isTrue();
+
+		// 해지를 예약하면 하위 예약은 적용되지 않고 되돌리면 다시 보인다
+		user.post("/me/subscription/downgrade", downgrade("basic"), 200);
+		assertThat(user.request("POST", "/me/subscription/cancel", null, 200, UUID.randomUUID().toString())
+			.path("subscription").path("pendingPlan").isNull()).isTrue();
+		assertThat(user.request("POST", "/me/subscription/resume", null, 200, UUID.randomUUID().toString())
+			.path("subscription").path("pendingPlan").path("planKey").asString()).isEqualTo("basic");
+
+		due(id);
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", "r" + id.replace("-", "") + "-1-1", "done");
+		assertThat(jdbc.sql("SELECT amount_minor FROM billing_transactions WHERE order_id = ?")
+			.param("r" + id.replace("-", "") + "-1-1").query(Long.class).single()).isEqualTo(3500);
+		subscription = user.get("/me/subscription");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("basic");
+		assertThat(subscription.path("pendingPlan").isNull()).isTrue();
+		assertUsage(subscription.path("usage"), "ownedProjects", 0, 3);
+		assertThat(jdbc.sql("SELECT amount_minor FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(id).query(Long.class)
+			.single()).isEqualTo(3500);
+	}
+
+	private static Map<String, Object> upgrade(String planKey, long expected) {
+		Map<String, Object> body = new HashMap<>();
+		body.put("kind", "upgrade");
+		body.put("planKey", planKey);
+		body.put("planVersion", "2026-12-draft");
+		body.put("expectedAmountMinor", expected);
+		return body;
+	}
+
+	private static Map<String, Object> downgrade(String planKey) {
+		Map<String, Object> body = new HashMap<>();
+		body.put("planKey", planKey);
+		body.put("planVersion", "2026-12-draft");
+		return body;
 	}
 
 	@Test
@@ -1067,7 +1243,11 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	private String confirmed(Browser user) throws Exception {
-		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		return confirmed(user, "basic");
+	}
+
+	private String confirmed(Browser user, String planKey) throws Exception {
+		JsonNode started = user.post("/billing/checkouts", subscribe(planKey), 201);
 		String id = started.path("checkout").path("id").asString();
 		user.request("POST", "/billing/checkouts/" + id + "/confirm", register(started, "success"), 202);
 		awaitStatus(user, id, "succeeded");
