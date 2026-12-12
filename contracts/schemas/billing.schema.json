@@ -106,7 +106,7 @@
       "description": "GET /v1/me/subscription 응답. 사용량은 currentPeriod 안에서 센다",
       "type": "object",
       "additionalProperties": false,
-      "required": ["planKey", "status", "currentPeriod", "cancelAtPeriodEnd", "nextChargeAt", "paymentMethod", "retry", "pendingPlan", "lastEnded", "testMode", "usage"],
+      "required": ["planKey", "status", "currentPeriod", "cancelAtPeriodEnd", "nextChargeAt", "paymentMethod", "retry", "pendingPlan", "refund", "lastEnded", "testMode", "usage"],
       "properties": {
         "planKey": { "type": "string", "minLength": 1 },
         "status": { "type": "string", "minLength": 1, "description": "구독이 없으면 free, 구독 중이면 active, 정기 결제가 실패해 다시 시도하는 중이면 past_due다. past_due에도 유료 한도를 쓴다. 클라이언트는 모르는 값을 구독 중으로 본다" },
@@ -166,6 +166,23 @@
               "properties": {
                 "planKey": { "type": "string", "minLength": 1 },
                 "effectiveAt": { "$ref": "document.schema.json#/$defs/Timestamp" }
+              }
+            }
+          ]
+        },
+        "refund": {
+          "description": "환불 판단. 구독 중이 아니면 null이다. deadline은 기준 결제 뒤 7일이다. reason은 eligible이 false인 이유로 period_passed, used이고 처리 중이거나 앞 환불이 실패했으면 null이다. status는 처리 중이면 processing, 실패했으면 failed이고 아니면 null이다",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["eligible", "reason", "deadline", "status"],
+              "properties": {
+                "eligible": { "type": "boolean" },
+                "reason": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
+                "deadline": { "$ref": "document.schema.json#/$defs/Timestamp" },
+                "status": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] }
               }
             }
           ]

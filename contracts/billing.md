@@ -1,6 +1,6 @@
 # 구독과 사용량 계약
 
-개인 월 구독의 요금제, 결제와 구독 시작, 해지와 요금제 변경, 내 구독과 사용량 조회다. 결제 대행사는 토스페이먼츠 정기 결제다.
+개인 월 구독의 요금제, 결제와 구독 시작, 해지와 요금제 변경, 환불, 내 구독과 사용량 조회다. 결제 대행사는 토스페이먼츠 정기 결제다.
 
 | 요청 | 성공 응답 |
 | --- | --- |
@@ -14,6 +14,7 @@
 | POST /v1/me/subscription/downgrade | 200 [SubscriptionReply](examples/subscription-downgrade-scheduled.json) |
 | DELETE /v1/me/subscription/downgrade | 200 SubscriptionReply |
 | GET /v1/billing/upgrade-quote?planKey= | 200 [UpgradeQuote](examples/upgrade-quote.json) |
+| POST /v1/me/subscription/refund | 202 [SubscriptionReply](examples/subscription-refund-processing.json) |
 
 - 로그인한 사용자만 요청할 수 있고 그 밖에는 `UNAUTHENTICATED`다
 - 서버 설정에서 구독이 켜져 있고 토스페이먼츠 키 두 개가 모두 있을 때만 `featureFlags.billing`이 true다. false면 두 요청은 `SERVICE_UNAVAILABLE`이고 사용량 한도를 적용하지 않는다
@@ -71,6 +72,18 @@
 - 하위 변경 `POST /v1/me/subscription/downgrade` 본문 `{ planKey, planVersion }`은 다음 결제일부터 적용되게 예약한다. 그때까지 지금 요금제 한도를 쓰고 다음 결제는 예약한 요금제 금액이다. `pendingPlan`에 `{ planKey, effectiveAt }`이 담기고 `effectiveAt`은 지금 기간의 끝이다
 - 지금보다 낮은 유료 요금제만 예약할 수 있고 그 밖에는 `VALIDATION_FAILED`(`planKey`, `NOT_DOWNGRADE`)다. 무료로 바꾸려면 해지한다. `planVersion`이 다르면 `VERSION_CONFLICT`다. 다시 예약하면 앞의 예약을 바꾼다
 - `DELETE /v1/me/subscription/downgrade`는 예약을 지워 `pendingPlan`이 null이 된다. 상위 변경이 성공해도 하위 예약은 지워진다. 해지를 예약하면 하위 예약은 적용되지 않아 `pendingPlan`이 null로 보이고 되돌리면 다시 보인다
+
+## 환불
+
+결제한 뒤 7일 안이고 그 뒤로 AI 작업을 쓰지 않았으면 전액 환불하고 무료로 돌아간다. 부분 환불은 없다.
+
+- 내 구독 조회의 `refund`가 판단이다. 구독 중이 아니면 null이고 `{ eligible, reason, deadline, status }`다. 기준 결제는 구독 시작이나 정기 결제의 가장 최근 승인이고 `deadline`은 그 7일 뒤다. 상위 변경 차액은 기준이 아니고 기준 뒤에 낸 차액은 같이 환불한다
+- `eligible`이 false인 이유 `reason`은 기한이 지났으면 `period_passed`, 기준 결제 뒤에 사용량 한도에서 차감되는 AI 작업을 요청했으면 `used`다. 실패하거나 취소된 작업은 세지 않는다. 처리 중이거나 앞 환불이 실패했으면 null이다
+- `status`는 환불을 처리하는 중이면 `processing`, 토스에서 취소를 거절해 실패했으면 `failed`이고 그 밖에는 null이다. 실패한 환불은 다시 요청할 수 없어 문의로 처리한다
+- 환불 `POST /v1/me/subscription/refund`는 본문 없이 `Idempotency-Key`와 함께 보낸다. 202 `{ subscription }`이 바로 오고 `refund.status`가 `processing`이다. 내 구독 조회를 2초 간격으로 불러 `status`가 `free`이고 `lastEnded.reason`이 `refunded`면 끝난 것이다
+- 처리 중에 다시 보내도 새로 환불하지 않고 같은 형식으로 답한다. 연달아 누르거나 토스 취소 웹훅이 함께 와도 결제마다 취소는 한 번이다
+- 처리하는 동안은 무료 한도로 판정해 유료 한도를 더 쓸 수 없고 상위 변경은 `BILLING_SUBSCRIPTION_NOT_ACTIVE`다. 정기 결제는 환불 결과를 기다린다
+- 조건에 맞지 않거나 앞 환불이 실패했으면 `BILLING_REFUND_NOT_ALLOWED`(409), 살아 있는 구독이 없으면 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409), 상위 변경 결제가 처리 중이면 `BILLING_CHECKOUT_IN_PROGRESS`(409)다
 
 ## 정기 결제
 
