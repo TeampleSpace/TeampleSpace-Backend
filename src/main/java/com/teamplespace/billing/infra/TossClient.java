@@ -23,7 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class TossClient {
 
-	public sealed interface Result permits Issued, Paid, Failure {
+	public sealed interface Result permits Issued, Paid, Deleted, Failure {
 	}
 
 	public record Issued(String billingKey, String issuerCode, String cardNumber) implements Result {
@@ -36,6 +36,9 @@ public class TossClient {
 
 	// 결제 객체에서 쓰는 값만 둔다. status가 DONE이면 승인된 결제다
 	public record Paid(String paymentKey, String orderId, String status, long totalAmount, String approvedAt) implements Result {
+	}
+
+	public record Deleted() implements Result {
 	}
 
 	// unknown이면 토스에서 처리됐는지 알 수 없어 같은 멱등 키로 다시 부른다
@@ -101,6 +104,12 @@ public class TossClient {
 			return found == null ? new Failure(0, "BILLING_KEY_UNREADABLE", false) : new Failure(404, "NOT_FOUND_PAYMENT", true);
 		}
 		return approve(billingKey, customerKey, orderId, amount, orderName, idempotencyKey);
+	}
+
+	// 빌링키를 지운다. 성공하면 빈 본문의 200이다
+	public Result deleteBillingKey(String billingKey) {
+		return send(request("/v1/billing/" + URLEncoder.encode(billingKey, StandardCharsets.UTF_8), null).DELETE(),
+				node -> new Deleted());
 	}
 
 	// 승인 결과를 모를 때 주문 번호로 결제를 찾는다. 없으면 404 NOT_FOUND_PAYMENT다

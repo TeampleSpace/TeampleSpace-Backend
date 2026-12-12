@@ -13,6 +13,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -55,6 +56,11 @@ public final class TossFake {
 	private final Queue<Step> steps = new ConcurrentLinkedQueue<>();
 
 	private final Queue<Step> approveSteps = new ConcurrentLinkedQueue<>();
+
+	private final Queue<Step> deleteSteps = new ConcurrentLinkedQueue<>();
+
+	// 지운 빌링키
+	private final Set<String> deleted = ConcurrentHashMap.newKeySet();
 
 	// 빌링키마다 고객. 승인 때 맞는지 본다
 	private final Map<String, String> billingKeys = new ConcurrentHashMap<>();
@@ -133,6 +139,15 @@ public final class TossFake {
 		approveSteps.add(new Step(0, false, true, 0, null));
 	}
 
+	// 다음 빌링키 삭제 요청 하나의 동작을 정한다
+	public void failNextDelete(int status, String code) {
+		deleteSteps.add(new Step(0, false, false, status, code));
+	}
+
+	public boolean deleted(String billingKey) {
+		return deleted.contains(billingKey);
+	}
+
 	// 실제로 승인한 결제 수. 멱등 재요청은 세지 않는다
 	public int approved() {
 		return payments.size();
@@ -197,7 +212,30 @@ public final class TossFake {
 	private void approve(HttpExchange http) throws IOException {
 		String billingKey = URLDecoder.decode(http.getRequestURI().getRawPath().substring("/v1/billing/".length()),
 				StandardCharsets.UTF_8);
+		if ("DELETE".equals(http.getRequestMethod())) {
+			delete(http, billingKey);
+			return;
+		}
 		replay(http, approveSteps, body -> charge(billingKey, body));
+	}
+
+	// 빌링키 삭제. 지우면 빈 본문의 200이고 없는 빌링키는 404다
+	private void delete(HttpExchange http, String billingKey) throws IOException {
+		if (!authorized(http.getRequestHeaders().getFirst("Authorization"))) {
+			error(http, 401, "UNAUTHORIZED_KEY");
+			return;
+		}
+		Step step = deleteSteps.poll();
+		if (step != null && step.status() > 0) {
+			error(http, step.status(), step.code());
+			return;
+		}
+		if (billingKeys.remove(billingKey) == null) {
+			error(http, 404, "NOT_FOUND_BILLING_KEY");
+			return;
+		}
+		deleted.add(billingKey);
+		send(http, 200, "application/json", "");
 	}
 
 	private void order(HttpExchange http) throws IOException {

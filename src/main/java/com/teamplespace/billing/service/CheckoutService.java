@@ -149,8 +149,12 @@ public class CheckoutService {
 		if ("upgrade".equals(text(body, "kind"))) {
 			return upgrade(actor, key, body);
 		}
+		if ("card_change".equals(text(body, "kind"))) {
+			return cardChange(actor, key);
+		}
 		if (!"subscribe".equals(text(body, "kind"))) {
-			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "kind", "NOT_ALLOWED", "구독 시작과 상위 요금제 변경만 할 수 있어요.");
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "kind", "NOT_ALLOWED",
+					"구독 시작, 상위 요금제 변경, 결제 수단 변경만 할 수 있어요.");
 		}
 		String planKey = text(body, "planKey");
 		BillingProperties.Plan plan = billing.plan(planKey);
@@ -215,6 +219,56 @@ public class CheckoutService {
 			checkout = row(actor, id);
 			status = 201;
 		}
+		return started(key, checkout, status);
+	}
+
+	// 카드 등록과 확인은 구독 시작과 같다. 새 빌링키를 받은 뒤에만 바꾸고 재시도 중이면 새 카드로 한 번 결제한다
+	private Reply cardChange(UUID actor, IdempotencyStore.Key key) {
+		if (jdbc.sql("SELECT 1 FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?) FOR UPDATE").param(actor.toString())
+			.query(Integer.class).optional().isEmpty()) {
+			throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE);
+		}
+		Instant now = clock.instant();
+		Optional<Row> open = rows("WHERE c.open_user_id = UUID_TO_BIN(?) FOR UPDATE", actor.toString()).stream().findFirst();
+		Row checkout = null;
+		if (open.isPresent()) {
+			Row row = open.get();
+			if (row.status().equals("processing")) {
+				throw new ApiException(ErrorCode.BILLING_CHECKOUT_IN_PROGRESS);
+			}
+			if (row.kind().equals("card_change") && row.expiresAt().isAfter(now)) {
+				checkout = row;
+			}
+			else {
+				jdbc.sql("UPDATE checkout_sessions SET status = 'expired' WHERE id = UUID_TO_BIN(?)").param(row.id().toString()).update();
+			}
+		}
+		int status = 200;
+		if (checkout == null) {
+			auth.rateLimit("checkout:" + actor, HOURLY_STARTS, 3600);
+			UUID id = UUID.randomUUID();
+			// 금액은 재시도 중인 구독을 바로 결제할 때 정한다
+			jdbc.sql("""
+					INSERT INTO checkout_sessions (id, user_id, customer_id, kind, plan_key, plan_version, amount_minor, currency,
+					                               order_id, order_name, terms_version, terms_accepted_at, status, expires_at)
+					SELECT UUID_TO_BIN(:id), user_id, customer_id, 'card_change', plan_key, plan_version, 0, 'KRW', :orderId,
+					       CONCAT('TeampleSpace ', plan_key, ' 요금제 1개월'), terms_version, :now, 'pending', :expires
+					FROM subscriptions WHERE live_user_id = UUID_TO_BIN(:user)
+					""")
+				.param("id", id.toString())
+				.param("orderId", "k" + id.toString().replace("-", ""))
+				.param("now", utc(now))
+				.param("expires", utc(now.plus(PENDING_TTL)))
+				.param("user", actor.toString())
+				.update();
+			checkout = row(actor, id);
+			status = 201;
+		}
+		return started(key, checkout, status);
+	}
+
+	private Reply started(IdempotencyStore.Key key, Row checkout, int status) {
+		BillingProperties properties = billing.properties();
 		Map<String, Object> tossView = new LinkedHashMap<>();
 		tossView.put("clientKey", properties.toss().clientKey());
 		tossView.put("customerKey", checkout.customerKey());
@@ -400,6 +454,9 @@ public class CheckoutService {
 	}
 
 	private void finish(Claim claim, TossClient.Result result) {
+		// 결제 시작과 같은 순서로 사용자 다음 결제를 잠근다
+		jdbc.sql("SELECT 1 FROM users WHERE id = UUID_TO_BIN(?) FOR UPDATE").param(claim.user().toString())
+			.query(Integer.class).optional();
 		boolean held = jdbc.sql("""
 				SELECT 1 FROM checkout_sessions
 				WHERE id = UUID_TO_BIN(?) AND status = 'processing' AND step = 'issue' AND lease_token = ? FOR UPDATE
@@ -411,6 +468,21 @@ public class CheckoutService {
 		if (result instanceof TossClient.Issued issued) {
 			BillingCipher.Sealed sealed = cipher().seal(issued.billingKey(), aad(claim.customerId()));
 			String number = issued.cardNumber();
+			if (claim.kind().equals("card_change")) {
+				// 이전 빌링키는 새 빌링키로 바꾼 뒤 작업기가 토스에서 지운다
+				jdbc.sql("""
+						INSERT INTO billing_key_deletions (id, customer_id, billing_key_ciphertext, billing_key_iv, billing_key_hash,
+						                                   state, next_attempt_at)
+						SELECT UUID_TO_BIN(:id), id, billing_key_ciphertext, billing_key_iv, billing_key_hash, 'pending', :now
+						FROM billing_customers
+						WHERE id = UUID_TO_BIN(:customer) AND billing_key_hash IS NOT NULL AND billing_key_hash <> :hash
+						""")
+					.param("id", UUID.randomUUID().toString())
+					.param("now", utc(now))
+					.param("customer", claim.customerId().toString())
+					.param("hash", sha256(issued.billingKey()))
+					.update();
+			}
 			jdbc.sql("""
 					UPDATE billing_customers SET billing_key_ciphertext = :ciphertext, billing_key_iv = :iv, billing_key_version = 1,
 					       billing_key_hash = :hash, billing_key_issued_at = :now, card_issuer_code = :issuer, card_last4 = :last4
@@ -424,6 +496,10 @@ public class CheckoutService {
 				.param("last4", number == null || number.length() < 4 ? null : number.substring(number.length() - 4))
 				.param("id", claim.customerId().toString())
 				.update();
+			if (claim.kind().equals("card_change")) {
+				changed(claim, now);
+				return;
+			}
 			// 승인 단계는 시도 횟수를 새로 센다
 			jdbc.sql("""
 					UPDATE checkout_sessions SET step = 'approve', auth_key_ciphertext = NULL, auth_key_iv = NULL, attempts = 0,
@@ -457,6 +533,37 @@ public class CheckoutService {
 			.param("id", claim.id().toString())
 			.update();
 		log.warn("빌링키를 발급하지 못했습니다 checkout={} status={} code={}", claim.id(), failure.status(), failure.code());
+	}
+
+	// 재시도 중인 구독은 새 카드로 바로 한 번 결제한다. 해지를 예약했거나 기간이 지났거나 정기 결제가 처리 중이면 정기 결제에 맡긴다
+	private void changed(Claim claim, Instant now) {
+		Optional<Long> amount = jdbc.sql("""
+				SELECT s.amount_minor FROM subscriptions s
+				WHERE s.live_user_id = UUID_TO_BIN(:user) AND s.status = 'past_due' AND NOT s.cancel_at_period_end
+				  AND s.current_period_end > :now
+				  AND NOT EXISTS (SELECT 1 FROM billing_transactions t WHERE t.subscription_id = s.id AND t.kind = 'charge'
+				                  AND t.state = 'pending')
+				FOR UPDATE
+				""")
+			.param("user", claim.user().toString())
+			.param("now", utc(now))
+			.query(Long.class)
+			.optional();
+		if (amount.isPresent()) {
+			jdbc.sql("""
+					UPDATE checkout_sessions SET step = 'approve', amount_minor = :amount, auth_key_ciphertext = NULL,
+					       auth_key_iv = NULL, attempts = 0, lease_token = NULL, lease_expires_at = NULL, next_attempt_at = :now
+					WHERE id = UUID_TO_BIN(:id)
+					""").param("amount", amount.get()).param("now", utc(now)).param("id", claim.id().toString()).update();
+			log.info("결제 수단을 바꾸고 밀린 결제를 시도합니다 checkout={}", claim.id());
+			return;
+		}
+		jdbc.sql("""
+				UPDATE checkout_sessions SET status = 'succeeded', auth_key_ciphertext = NULL, auth_key_iv = NULL, lease_token = NULL,
+				       lease_expires_at = NULL
+				WHERE id = UUID_TO_BIN(?)
+				""").param(claim.id().toString()).update();
+		log.info("결제 수단을 바꿨습니다 checkout={}", claim.id());
 	}
 
 	// 같은 결제는 고정한 주문 번호와 같은 멱등 키로 불러 두 번 승인되지 않는다
@@ -494,6 +601,10 @@ public class CheckoutService {
 			}
 			if (claim.kind().equals("upgrade")) {
 				upgraded(claim, paid, now);
+				return;
+			}
+			if (claim.kind().equals("card_change")) {
+				recharged(claim, paid, now);
 				return;
 			}
 			// 기간은 승인을 확인한 시각부터 한국 시간으로 한 달이다. 다음 달에 같은 날이 없으면 그 달 말일에 끝난다
@@ -541,17 +652,43 @@ public class CheckoutService {
 			return;
 		}
 		String code = failureCode(failure);
-		record(claim, null, "failed", null, claim.amountMinor(), code, failure.code(), now);
+		boolean changed = claim.kind().equals("card_change");
+		// 결제 수단 변경은 카드가 이미 바뀌었다. 밀린 결제가 거절돼도 재시도 일정과 횟수는 그대로 두고 결과만 남긴다
+		record(claim, changed ? live(claim.user()).orElse(null) : null, "failed", null, claim.amountMinor(), code, failure.code(), now);
 		jdbc.sql("""
-				UPDATE checkout_sessions SET status = 'failed', failure_code = :code, provider_failure_code = :provider,
+				UPDATE checkout_sessions SET status = :status, failure_code = :code, provider_failure_code = :provider,
 				       lease_token = NULL, lease_expires_at = NULL
 				WHERE id = UUID_TO_BIN(:id)
 				""")
+			.param("status", changed ? "succeeded" : "failed")
 			.param("code", code)
 			.param("provider", clip(failure.code(), 64))
 			.param("id", claim.id().toString())
 			.update();
 		log.warn("결제가 승인되지 않았습니다 checkout={} status={} code={}", claim.id(), failure.status(), failure.code());
+	}
+
+	// 새 카드로 밀린 결제가 승인되면 결제일은 그대로 두고 active로 돌린다
+	private void recharged(Claim claim, TossClient.Paid paid, Instant now) {
+		Optional<UUID> subscription = live(claim.user());
+		subscription.ifPresent(id -> jdbc.sql("""
+				UPDATE subscriptions SET status = 'active', retry_count = 0, next_charge_at = current_period_end
+				WHERE id = UUID_TO_BIN(?) AND status = 'past_due'
+				""").param(id.toString()).update());
+		if (subscription.isEmpty()) {
+			log.error("밀린 결제가 승인됐지만 살아 있는 구독이 없습니다 checkout={}", claim.id());
+		}
+		record(claim, subscription.orElse(null), "done", paid.paymentKey(), paid.totalAmount(), null, null, now);
+		jdbc.sql("""
+				UPDATE checkout_sessions SET status = 'succeeded', lease_token = NULL, lease_expires_at = NULL
+				WHERE id = UUID_TO_BIN(?)
+				""").param(claim.id().toString()).update();
+		log.info("새 카드로 밀린 결제를 승인했습니다 checkout={}", claim.id());
+	}
+
+	private Optional<UUID> live(UUID user) {
+		return jdbc.sql("SELECT BIN_TO_UUID(id) FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?) FOR UPDATE")
+			.param(user.toString()).query(String.class).optional().map(UUID::fromString);
 	}
 
 	// 차액 결제가 확인된 뒤에만 요금제를 올린다. 결제일과 기간은 그대로이고 다음 결제부터 새 요금제 금액이다
