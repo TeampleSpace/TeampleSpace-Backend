@@ -711,13 +711,7 @@ public class MaterialService {
 		Map<String, Object> verification = new LinkedHashMap<>();
 		boolean verified = rs.getBoolean("verified");
 		verification.put("status", verified ? "verified" : "unverified");
-		Map<String, Object> by = null;
-		if (verified) {
-			by = new LinkedHashMap<>();
-			by.put("id", rs.getString("verified_by"));
-			by.put("name", rs.getString("verifier_name"));
-		}
-		verification.put("verifiedBy", by);
+		verification.put("verifiedBy", verified ? person(rs.getString("verified_by"), rs.getString("verifier_name")) : null);
 		verification.put("verifiedAt", verified ? instant(rs, "verified_at") : null);
 		return verification;
 	}
