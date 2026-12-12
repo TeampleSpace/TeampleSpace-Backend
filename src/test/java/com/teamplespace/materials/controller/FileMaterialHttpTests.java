@@ -92,6 +92,40 @@ class FileMaterialHttpTests extends HttpIntegrationSupport {
 		}
 	}
 
+	// 검사 중인 업로드로 이미지 등록이 함께 들어와도 서로 잠금을 기다리다 교착되지 않는다
+	@Test
+	void imageRequestForAnUploadUnderInspectionDoesNotDeadlock() throws Exception {
+		Browser owner = signup("검사 중 이미지");
+		String projectId = createProject(owner, "검사 중 이미지 " + UUID.randomUUID());
+		byte[] bytes = pdf(1);
+		JsonNode ticket = prepare(owner, projectId, bytes, "검사 중 이미지.pdf");
+		assertThat(put(owner, ticket, bytes)).isEqualTo(204);
+		CountDownLatch inspecting = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		doAnswer(call -> {
+			inspecting.countDown();
+			release.await(30, TimeUnit.SECONDS);
+			return call.callRealMethod();
+		}).when(storage).sha256(startsWith("files/" + projectId));
+		Map<String, String> body = Map.of("uploadId", ticket.get("uploadId").asString());
+		ExecutorService requests = Executors.newFixedThreadPool(2);
+		try {
+			Future<JsonNode> registration = requests.submit(() -> owner.post("/projects/" + projectId + "/materials/file", body, 201));
+			assertThat(inspecting.await(10, TimeUnit.SECONDS)).isTrue();
+			Future<JsonNode> image = requests.submit(() -> owner.request("POST", "/projects/" + projectId + "/images", body, 422,
+					UUID.randomUUID().toString()));
+			// 이미지 요청이 업로드 행을 기다리기 시작한 뒤 검사를 마친다
+			Thread.sleep(500);
+			release.countDown();
+			assertThat(registration.get(30, TimeUnit.SECONDS).path("material").path("status").asString()).isEqualTo("processing");
+			assertThat(image.get(30, TimeUnit.SECONDS).path("error").path("code").asString()).isEqualTo("VALIDATION_FAILED");
+		}
+		finally {
+			release.countDown();
+			requests.shutdownNow();
+		}
+	}
+
 	@Test
 	void rolledBackRegistrationKeepsUploadAndRemovesUnreferencedCopyForRetry() throws Exception {
 		Browser owner = signup("등록 재시도");
