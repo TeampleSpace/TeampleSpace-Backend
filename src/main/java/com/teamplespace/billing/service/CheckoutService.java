@@ -231,6 +231,10 @@ public class CheckoutService {
 			.query(Integer.class).optional().isEmpty()) {
 			throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE);
 		}
+		// 환불 중인 구독은 곧 끝나므로 카드를 바꾸지 않는다
+		if (billing.current(actor).refunding()) {
+			throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_NOT_ACTIVE);
+		}
 		Instant now = clock.instant();
 		Optional<Row> open = rows("WHERE c.open_user_id = UUID_TO_BIN(?) FOR UPDATE", actor.toString()).stream().findFirst();
 		Row checkout = null;
