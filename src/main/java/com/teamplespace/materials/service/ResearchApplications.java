@@ -230,6 +230,25 @@ public class ResearchApplications {
 		result.put("appliedMaterialId", id.toString());
 	}
 
+	// 대화에서 저장을 요청한 답변을 완료 트랜잭션에서 메모 자료로 만든다
+	// 그대로 저장하면 앞선 작업을 잠가 추가 버튼과 같은 자료를 쓴다
+	void save(JobQueue.Job job, UUID previousJobId, String title, ObjectNode result, boolean asIs) {
+		if (asIs) {
+			JsonNode previous = json.readTree(jdbc.sql("SELECT CAST(result_ref AS CHAR) FROM jobs WHERE id = UUID_TO_BIN(?) FOR UPDATE")
+				.param(previousJobId.toString()).query(String.class).single());
+			if (previous.has("appliedMaterialId")) {
+				result.set("appliedMaterialId", previous.get("appliedMaterialId"));
+				return;
+			}
+		}
+		UUID id = materials.insertMemo(job.requesterId(), job.projectId(), title, markdown(result), "research");
+		if (asIs) {
+			jdbc.sql("UPDATE jobs SET result_ref = JSON_SET(result_ref, '$.appliedMaterialId', ?) WHERE id = UUID_TO_BIN(?)")
+				.params(id.toString(), previousJobId.toString()).update();
+		}
+		result.put("appliedMaterialId", id.toString());
+	}
+
 	private static void requireFields(JsonNode body, String... names) {
 		if (body == null || !body.isObject() || !body.propertyNames().equals(Set.of(names))) {
 			throw new ApiException(ErrorCode.VALIDATION_FAILED);

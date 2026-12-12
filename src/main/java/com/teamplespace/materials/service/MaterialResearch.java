@@ -41,6 +41,10 @@ public class MaterialResearch implements JobHandler {
 	private record Previous(String status, JsonNode snapshot, JsonNode result, UUID requester) {
 	}
 
+	// 조사 없이 앞선 답변을 저장하거나 다시 쓴 결과
+	private record Reply(OpenAiResearchClient.Intent intent, JsonNode previous) {
+	}
+
 	private final ObjectMapper json;
 	private final ProjectAccess access;
 	private final JobQueue jobs;
@@ -111,19 +115,62 @@ public class MaterialResearch implements JobHandler {
 	public Object execute(JobQueue.Job job) {
 		Input input = input(job);
 		requireMember(job);
+		JsonNode conversation = job.input().path("conversation");
+		if (conversation.isObject()) {
+			JsonNode previous = jdbc.sql("""
+					SELECT CAST(result_ref AS CHAR) FROM jobs
+					WHERE project_id = UUID_TO_BIN(?) AND id = UUID_TO_BIN(?) AND type = ? AND result_ref IS NOT NULL
+					""").params(job.projectId().toString(), conversation.path("previousJobId").asString(""), TYPE)
+				.query(String.class).optional().map(text -> json.readTree(text)).orElse(null);
+			var intent = previous == null ? null : provider.intent(input.model(), input.topic(),
+					previous.path("markdown").asString(""), previous.path("sources").size());
+			if (intent != null && !"research".equals(intent.action())) {
+				return new Reply(intent, previous);
+			}
+		}
 		var context = applications.context(job);
-		return provider.research(input.model(), input.topic(), context, job.input().path("conversation").get("turns"));
+		return provider.research(input.model(), input.topic(), context, conversation.get("turns"));
 	}
 
 	@Override
 	public ObjectNode publish(JobQueue.Job job, Object output) {
 		Input input = input(job);
 		requireMember(job);
+		var node = json.createObjectNode().put("type", TYPE).put("topic", input.topic());
+		if (output instanceof Reply reply) {
+			var intent = reply.intent();
+			boolean asIs = intent.markdown().isEmpty();
+			node.put("action", intent.action())
+				.put("markdown", asIs ? reply.previous().path("markdown").asString("") : intent.markdown());
+			// 다시 쓴 본문도 앞선 출처를 그대로 쓴다
+			node.set("sources", reply.previous().path("sources").isArray() ? reply.previous().get("sources")
+					: json.createArrayNode());
+			if ("save".equals(intent.action())) {
+				var conversation = job.input().path("conversation");
+				applications.save(job, UUID.fromString(conversation.path("previousJobId").asString()),
+						title(intent.title(), conversation.path("subject").asString(input.topic())), node, asIs);
+			}
+			return node;
+		}
 		var result = (OpenAiResearchClient.Result) output;
-		var node = json.createObjectNode().put("type", TYPE).put("topic", input.topic()).put("markdown", result.markdown());
+		node.put("action", "research").put("markdown", result.markdown());
 		node.set("sources", json.valueToTree(result.sources()));
 		applications.publish(job, node);
 		return node;
+	}
+
+	// 사용자가 말한 제목이 없으면 대화에서 가장 최근에 조사한 질문을 자료 제목 한도에 맞춰 쓴다
+	private static String title(String given, String subject) {
+		String title = given.replaceAll("\\s+", " ").strip();
+		if (title.isEmpty()) {
+			title = subject.replaceAll("\\s+", " ").strip();
+		}
+		if (title.length() > MaterialService.TITLE_MAX) {
+			int end = MaterialService.TITLE_MAX;
+			if (Character.isHighSurrogate(title.charAt(end - 1))) end--;
+			title = title.substring(0, end).strip();
+		}
+		return title;
 	}
 
 	@Override
@@ -180,11 +227,16 @@ public class MaterialResearch implements JobHandler {
 		if (answer.codePointCount(0, answer.length()) > TURN_TEXT_MAX) {
 			answer = answer.substring(0, answer.offsetByCodePoints(0, TURN_TEXT_MAX));
 		}
-		turns.addObject().put("topic", snapshot.path("input").path("topic").asString("")).put("answer", answer);
+		String topic = snapshot.path("input").path("topic").asString("");
+		turns.addObject().put("topic", topic).put("answer", answer);
 		while (turns.size() > TURNS_MAX) turns.remove(0);
+		// 저장이나 다시 쓰기 결과에 이어 물으면 그 전에 조사한 질문을 제목 후보로 물려받는다
+		String action = result.path("action").asString("research");
+		String subject = action.equals("save") || action.equals("rewrite") ? earlier.path("subject").asString(topic) : topic;
 		var conversation = json.createObjectNode()
 			.put("threadId", earlier.path("threadId").asString(previous.toString()))
-			.put("previousJobId", previous.toString());
+			.put("previousJobId", previous.toString())
+			.put("subject", subject);
 		conversation.set("turns", turns);
 		return conversation;
 	}
