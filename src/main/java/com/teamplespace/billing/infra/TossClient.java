@@ -86,7 +86,8 @@ public class TossClient {
 		String paymentKey = text(node.path("paymentKey"));
 		String status = text(node.path("status"));
 		if (paymentKey == null || status == null || !node.path("totalAmount").isNumber()) {
-			return new Failure(200, "INVALID_RESPONSE", false);
+			// 승인됐는지 알 수 없으니 주문 번호 조회로 확인한다
+			return new Failure(200, "INVALID_RESPONSE", true);
 		}
 		return new Paid(paymentKey, text(node.path("orderId")), status, node.path("totalAmount").asLong(),
 				text(node.path("approvedAt")));
