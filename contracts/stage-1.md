@@ -28,12 +28,13 @@
 - 필수 약관은 terms와 privacy다. 유효한 문서 URL과 버전이 없으면 가입 완료를 거절한다
 - 모든 쓰기는 bootstrap이 발급한 쿠키와 X-CSRF-Token이 필요하다. Origin은 서버에 설정한 프론트 주소와 일치해야 한다
 - 로그인과 로그아웃으로 세션이 바뀐 뒤 bootstrap을 다시 읽는다
-- 쿠키 없는 bootstrap이 새 익명 세션을 만드는 횟수와 인증 코드 요청은 접속 주소별로도 제한한다. 넘으면 429 RATE_LIMITED와 Retry-After를 돌려준다. bootstrap이 429면 화면은 잠시 뒤 다시 시도하라고 안내한다
+- 쿠키 없는 bootstrap이 새 익명 세션을 만드는 횟수와 인증 코드 요청은 접속 주소별로도 제한한다. 한도는 서버 설정이고 기본값은 시간당 120회와 30회다. 넘으면 429 RATE_LIMITED와 Retry-After를 돌려준다. bootstrap이 429면 화면은 잠시 뒤 다시 시도하라고 안내한다
 - 소셜 로그인 성공 후 신규 사용자는 /onboarding, 기존 사용자는 검증한 returnTo 또는 /로 이동한다
 - 소셜 실패는 /auth/error?code=내부오류코드, 재인증 완료는 /account#reauthProof=일회증명으로 이동한다
 - canEmailReauth가 true일 때만 현재 계정 이메일로 재인증을 요청한다. 네이버 이메일은 검증된 주소로 간주하지 않는다. 그래서 네이버 가입자의 대표 이메일(email)은 null이고 같은 주소의 다른 가입을 막지 않는다
 - Google 소셜 재인증은 지원하지 않아 reauthEnabled가 false다. 검증된 계정 이메일이 있으면 이메일 코드로 재인증할 수 있다
 - 실제 메일과 제공자 설정이 없으면 기능을 비활성으로 알리고 요청은 거절한다
+- 인증 코드 요청에 purpose가 없거나 login, reauth가 아니면 422 VALIDATION_FAILED다. 메일은 코드를 저장한 뒤에 보내고, 보내지 못하면 그 코드를 지우고 이메일 기준 요청 횟수에는 넣지 않으며 503 PROVIDER_UNAVAILABLE과 Retry-After를 돌려준다. 접속 주소와 브라우저 기준 횟수에는 그대로 센다. 메일이 회복되면 기다리지 않고 다시 요청할 수 있다
 
 ## 프로젝트와 팀
 

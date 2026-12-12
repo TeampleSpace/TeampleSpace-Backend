@@ -2,6 +2,7 @@ package com.teamplespace.identity.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -13,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,11 +28,14 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.teamplespace.identity.service.AuthSecrets;
 import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.identity.service.ChallengeMail;
 import com.teamplespace.identity.service.OAuthGateway;
+import com.teamplespace.platform.error.ApiException;
+import com.teamplespace.platform.error.ErrorCode;
 
 import jakarta.servlet.http.Cookie;
 import tools.jackson.databind.JsonNode;
@@ -48,7 +53,9 @@ import tools.jackson.databind.ObjectMapper;
 	"teamplespace.auth.privacy-version=test-v1",
 	"teamplespace.auth.privacy-url=http://localhost:5174/legal/privacy",
 	"teamplespace.auth.google.client-id=test-client",
-	"teamplespace.auth.google.client-secret=test-secret"
+	"teamplespace.auth.google.client-secret=test-secret",
+	"teamplespace.auth.challenges-per-address=8",
+	"teamplespace.auth.anonymous-sessions-per-address=12"
 })
 @AutoConfigureMockMvc
 class AuthIntegrationTests {
@@ -145,14 +152,71 @@ class AuthIntegrationTests {
 		assertCode(browser.send(post("/v1/auth/sessions"),Map.of("challengeId",id,"code",codes.get(browser.email))),410,"CHALLENGE_EXPIRED");
 	}
 
+	// 메일은 코드를 저장한 트랜잭션이 끝난 뒤에 보낸다
+	@Test void mailIsSentAfterTheChallengeIsCommitted() throws Exception {
+		var browser=new Browser();AtomicBoolean inTransaction=new AtomicBoolean(true);
+		doAnswer(invocation->{inTransaction.set(TransactionSynchronizationManager.isActualTransactionActive());codes.put(invocation.getArgument(0),invocation.getArgument(1));return null;})
+			.when(mail).send(eq(browser.email),anyString());
+		String id=browser.challenge("login");
+		assertThat(inTransaction.get()).isFalse();
+		assertThat(jdbc.sql("SELECT state FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(id).query(String.class).single()).isEqualTo("pending");
+	}
+
+	// 보내지 못한 코드는 지워 쓸 수 없게 하고 요청 제한에도 세지 않아 바로 다시 요청할 수 있다
+	@Test void failedMailRemovesTheCodeAndAllowsRetry() throws Exception {
+		var browser=new Browser();
+		doAnswer(invocation->{throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE,60);}).when(mail).send(eq(browser.email),anyString());
+		for(int i=0;i<6;i++)assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),503,"PROVIDER_UNAVAILABLE");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=?").param(browser.email).query(Integer.class).single()).isZero();
+		setupMail();
+		browser.login();
+	}
+
+	// 메일을 보내지 못하면 이메일 기준 횟수만 돌려주고 접속 주소와 브라우저 기준 횟수는 남긴다
+	@Test void failedMailRestoresOnlyEmailCounts() throws Exception {
+		String address=publicAddress();
+		var browser=new Browser(address);
+		String session=jdbc.sql("SELECT BIN_TO_UUID(id) FROM auth_sessions WHERE token_hash=?").param(secrets.hash(browser.cookie.getValue())).query(String.class).single();
+		doAnswer(invocation->{throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE,60);}).when(mail).send(eq(browser.email),anyString());
+		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),503,"PROVIDER_UNAVAILABLE");
+		assertThat(requests("email:"+browser.email)).isZero();
+		assertThat(requests("email-ip:"+browser.email+":"+address)).isZero();
+		assertThat(requests("ip:"+address)).isEqualTo(1);
+		assertThat(requests("browser:"+session)).isEqualTo(1);
+	}
+
+	int requests(String bucket) {
+		return jdbc.sql("SELECT requests FROM auth_rate_limits WHERE bucket_hash=?").param(secrets.hash(bucket)).query(Integer.class).single();
+	}
+
+	// 메일을 보내는 사이 제한 구간이 새로 시작됐으면 새 구간의 횟수는 건드리지 않는다
+	@Test void failedMailKeepsCountsOfANewWindow() throws Exception {
+		var browser=new Browser();
+		byte[] bucket=secrets.hash("email:"+browser.email);
+		doAnswer(invocation->{
+			jdbc.sql("UPDATE auth_rate_limits SET window_started_at=UTC_TIMESTAMP(6)+INTERVAL 1 SECOND,requests=3 WHERE bucket_hash=?").param(bucket).update();
+			throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE,60);
+		}).when(mail).send(eq(browser.email),anyString());
+		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),503,"PROVIDER_UNAVAILABLE");
+		assertThat(jdbc.sql("SELECT requests FROM auth_rate_limits WHERE bucket_hash=?").param(bucket).query(Integer.class).single()).isEqualTo(3);
+	}
+
+	// 용도를 빼면 입력 오류다
+	@Test void challengeWithoutPurposeIsAValidationError() throws Exception {
+		var browser=new Browser();
+		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email)),422,"VALIDATION_FAILED");
+		assertThat(codes).doesNotContainKey(browser.email);
+	}
+
 	@Test void challengeCooldownIsEnforced() throws Exception {
 		var browser=new Browser();browser.challenge("login");
 		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),429,"RATE_LIMITED");
 	}
 
+	// 주소별 한도는 설정 값을 따른다. 이 시험은 8로 둔다
 	@Test void challengeLimitSurvivesNewSessions() throws Exception {
 		String address=publicAddress();
-		for(int i=0;i<30;i++)new Browser(address).challenge("login");
+		for(int i=0;i<8;i++)new Browser(address).challenge("login");
 		var browser=new Browser(address);
 		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),429,"RATE_LIMITED");
 		assertThat(codes).doesNotContainKey(browser.email);
@@ -161,7 +225,7 @@ class AuthIntegrationTests {
 	@Test void anonymousSessionIssuanceIsLimitedPerAddress() throws Exception {
 		String address=publicAddress();
 		var kept=new Browser(address);
-		for(int i=1;i<120;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
+		for(int i=1;i<12;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
 		assertCode(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse(),429,"RATE_LIMITED");
 		kept.bootstrap();
 		new Browser(publicAddress());
@@ -169,7 +233,7 @@ class AuthIntegrationTests {
 
 	@Test void socialLoginStartSharesTheAnonymousSessionLimit() throws Exception {
 		String address=publicAddress();
-		for(int i=0;i<120;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
+		for(int i=0;i<12;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
 		// 쿠키 없이 소셜 로그인을 시작해도 같은 주소의 익명 세션 한도에 걸린다
 		var refused=mvc.perform(get("/v1/auth/oauth/google/authorize").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse();
 		assertCode(refused,429,"RATE_LIMITED");

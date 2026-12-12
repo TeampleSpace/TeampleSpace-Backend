@@ -10,7 +10,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -113,7 +112,7 @@ public class AuthService {
 	// 익명 세션은 모두 여기서 만든다. 쿠키를 버려도 같은 주소에서는 계속 받지 못한다
 	public Session createAnonymousSession(HttpServletRequest request, HttpServletResponse response) {
 		String client = clientKey(request, settings.proxySecret());
-		if (client != null) rateLimit("anon-ip:" + client, 120, 3600);
+		if (client != null) rateLimit("anon-ip:" + client, settings.anonymousSessionsPerAddress(), 3600);
 		return createSession(null, response);
 	}
 
@@ -129,11 +128,35 @@ public class AuthService {
 		return new Session(id, userId, token, expires);
 	}
 
-	@Transactional
+	// 코드를 커밋한 뒤 메일을 보낸다. 메일 서버가 느려도 DB 연결과 잠금을 잡고 있지 않는다
 	public Map<String, Object> challenge(HttpServletRequest request, String email, String purpose) {
 		if (!settings.mailEnabled()) throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE, 60);
 		String normalized = normalizeEmail(email);
-		if (!List.of("login", "reauth").contains(purpose)) throw new ApiException(ErrorCode.VALIDATION_FAILED);
+		if (!"login".equals(purpose) && !"reauth".equals(purpose)) throw new ApiException(ErrorCode.VALIDATION_FAILED);
+		String code = secrets.code();
+		Instant expires = Instant.now().plusSeconds(300);
+		Stored stored = transaction.execute(status -> storeChallenge(request, normalized, purpose, code, expires));
+		try {
+			mail.send(normalized, code);
+		}
+		catch (RuntimeException ex) {
+			// 보내지 못한 코드는 지우고 이메일 기준 횟수를 돌려줘 메일이 회복되면 바로 다시 요청할 수 있게 한다
+			transaction.executeWithoutResult(status -> {
+				jdbc.sql("DELETE FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(stored.id().toString()).update();
+				// 그 사이 새 구간이 시작됐으면 새 구간의 횟수는 그대로 둔다
+				stored.windows().forEach((bucket, window) -> jdbc.sql("UPDATE auth_rate_limits SET requests=requests-1 WHERE bucket_hash=? AND window_started_at=? AND requests>0")
+					.params(secrets.hash(bucket), window).update());
+			});
+			throw ex;
+		}
+		return Map.of("challengeId", stored.id(), "expiresAt", expires, "retryAfter", 60);
+	}
+
+	// 저장한 코드와 메일 실패 때 돌려줄 이메일 기준 요청 제한 이름별 구간 시작 시각
+	private record Stored(UUID id, Map<String, Object> windows) {
+	}
+
+	private Stored storeChallenge(HttpServletRequest request, String normalized, String purpose, String code, Instant expires) {
 		Session session = session(request);
 		if (session == null) throw new ApiException(ErrorCode.CSRF_INVALID);
 		if (purpose.equals("reauth")) {
@@ -142,27 +165,31 @@ public class AuthService {
 					.params(session.userId().toString(), normalized).query(Integer.class).single() == 0) throw new ApiException(ErrorCode.REAUTH_REQUIRED);
 		}
 		String client = clientKey(request, settings.proxySecret());
+		Map<String, Integer> limits = new LinkedHashMap<>();
 		if (client != null) {
 			// 한 주소에서 다른 사람 주소의 몫을 다 쓰지 못하게 주소별로 나눈다
-			rateLimit("ip:" + client, 30, 3600);
-			rateLimit("email-ip:" + normalized + ":" + client, 5, 3600);
-			rateLimit("email:" + normalized, 15, 3600);
+			limits.put("ip:" + client, settings.challengesPerAddress());
+			limits.put("email-ip:" + normalized + ":" + client, 5);
+			limits.put("email:" + normalized, 15);
 		}
 		else {
-			rateLimit("email:" + normalized, 5, 3600);
+			limits.put("email:" + normalized, 5);
 		}
-		rateLimit("browser:" + session.id(), 10, 3600);
+		limits.put("browser:" + session.id(), 10);
+		Map<String, Object> windows = new LinkedHashMap<>();
+		limits.forEach((bucket, max) -> {
+			rateLimit(bucket, max, 3600);
+			// 메일을 보내지 못하면 이메일 기준 횟수만 돌려준다. 접속 주소와 브라우저 기준 상한은 그대로 센다
+			if (bucket.startsWith("email:") || bucket.startsWith("email-ip:")) windows.put(bucket, jdbc.sql("SELECT window_started_at FROM auth_rate_limits WHERE bucket_hash=?").param(secrets.hash(bucket)).query().singleValue());
+		});
 		if (jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=? AND created_at > UTC_TIMESTAMP(6)-INTERVAL 60 SECOND")
 				.param(normalized).query(Integer.class).single() > 0) throw new ApiException(ErrorCode.RATE_LIMITED,60);
 		UUID id = UUID.randomUUID();
-		String code = secrets.code();
-		Instant expires = Instant.now().plusSeconds(300);
 		jdbc.sql("INSERT INTO auth_challenges (id,email_normalized,purpose,session_id,user_id,code_hash,state,expires_at)"
 				+ " VALUES (UUID_TO_BIN(?),?,?,UUID_TO_BIN(?),UUID_TO_BIN(?),?,'pending',?)")
 			.params(id.toString(), normalized, purpose, session.id().toString(), session.userId() == null ? null : session.userId().toString(),
 					secrets.hmac(id + ":" + code), Timestamp.from(expires)).update();
-		mail.send(normalized, code);
-		return Map.of("challengeId", id, "expiresAt", expires, "retryAfter", 60);
+		return new Stored(id, windows);
 	}
 
 	// 인증 요청 제한에 쓰는 접속 주소. 사용자를 구분할 수 없는 주소면 null이다

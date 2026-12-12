@@ -10,9 +10,12 @@ import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.Timeout;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PreDestroy;
@@ -41,6 +44,8 @@ public class OpenAiResponsesClient {
 			return retryable;
 		}
 	}
+
+	private static final Logger log = LoggerFactory.getLogger(OpenAiResponsesClient.class);
 
 	private static final int MAX_RESPONSE_BYTES = 256 * 1024;
 
@@ -80,6 +85,7 @@ public class OpenAiResponsesClient {
 			return output(response);
 		}
 		catch (JacksonException ex) {
+			log.warn("AI 제공자 결과 글이 JSON이 아님");
 			throw new Failure(true, false);
 		}
 	}
@@ -99,13 +105,16 @@ public class OpenAiResponsesClient {
 			return http.execute(post, response -> {
 				int status = response.getCode();
 				if (status < 200 || status >= 300) {
+					logProviderError(status, response);
 					throw new Failure(false, status == 408 || status == 429 || status >= 500);
 				}
 				if (response.getEntity() == null) {
+					log.warn("AI 제공자 응답 본문 없음");
 					throw new Failure(true, false);
 				}
 				byte[] body = response.getEntity().getContent().readNBytes(MAX_RESPONSE_BYTES + 1);
 				if (body.length > MAX_RESPONSE_BYTES) {
+					log.warn("AI 제공자 응답이 너무 큼");
 					throw new Failure(true, false);
 				}
 				JsonNode parsed = json.readTree(body);
@@ -114,9 +123,11 @@ public class OpenAiResponsesClient {
 			});
 		}
 		catch (JacksonException ex) {
+			log.warn("AI 제공자 응답이 JSON이 아님");
 			throw new Failure(true, false);
 		}
 		catch (IOException ex) {
+			log.warn("AI 제공자 연결 실패 {}", ex.getClass().getSimpleName());
 			throw new Failure(false, true);
 		}
 	}
@@ -133,6 +144,25 @@ public class OpenAiResponsesClient {
 		ProviderUsage.record(0, usage.path("input_tokens").asLong(0), usage.path("output_tokens").asLong(0), searches);
 	}
 
+	// 오류 본문에서 종류와 코드만 남긴다. 메시지에는 키 일부나 요청 내용이 섞일 수 있어 남기지 않는다
+	private void logProviderError(int status, ClassicHttpResponse response) {
+		JsonNode error = null;
+		try {
+			if (response.getEntity() != null) {
+				error = json.readTree(response.getEntity().getContent().readNBytes(16 * 1024)).path("error");
+			}
+		}
+		catch (IOException | JacksonException ex) {
+			// 본문을 못 읽어도 상태 코드는 남긴다
+		}
+		log.warn("AI 제공자 오류 응답 상태 {} 종류 {} 코드 {}", status, token(error, "type"), token(error, "code"));
+	}
+
+	private static String token(JsonNode node, String field) {
+		String value = node == null ? "" : node.path(field).asString("");
+		return value.matches("[A-Za-z0-9_.-]{1,64}") ? value : "없음";
+	}
+
 	public JsonNode output(JsonNode response) {
 		if (response != null && "completed".equals(response.path("status").asString(""))) {
 			for (JsonNode message : response.path("output")) {
@@ -146,6 +176,8 @@ public class OpenAiResponsesClient {
 				}
 			}
 		}
+		log.warn("AI 제공자 응답에 결과가 없음 상태 {} 이유 {}", token(response, "status"),
+				token(response == null ? null : response.path("incomplete_details"), "reason"));
 		throw new Failure(true, false);
 	}
 
