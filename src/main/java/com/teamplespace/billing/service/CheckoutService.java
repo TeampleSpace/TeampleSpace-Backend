@@ -162,9 +162,7 @@ public class CheckoutService {
 		}
 
 		Instant now = clock.instant();
-		// 갱신 없이 기간이 끝난 구독은 끝난 것으로 바꿔 다시 구독할 수 있게 한다. 한도도 이미 free로 센다
-		jdbc.sql("UPDATE subscriptions SET status = 'expired' WHERE live_user_id = UUID_TO_BIN(?) AND current_period_end <= ?")
-			.params(actor.toString(), utc(now)).update();
+		// 기간이 끝난 구독도 정기 결제가 갱신하거나 끝낼 때까지는 살아 있는 구독이다
 		if (jdbc.sql("SELECT 1 FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?)").param(actor.toString())
 			.query(Integer.class).optional().isPresent()) {
 			throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_EXISTS);
@@ -414,32 +412,10 @@ public class CheckoutService {
 		catch (RuntimeException ex) {
 			log.error("빌링키를 복호화하지 못했습니다 checkout={}", claim.id());
 		}
-		// 빌링키가 그사이 지워져도 앞 승인의 결과는 주문 번호로 먼저 찾는다
-		TossClient.Result result = claim.attempts() > 1 ? toss.paymentByOrderId(claim.orderId()) : null;
-		if (result instanceof TossClient.Failure failure && failure.status() != 404) {
-			// 없는지 알 수 없으니 승인을 다시 부르지 않고 기다린다
-			result = new TossClient.Failure(failure.status(), failure.code(), true);
-		}
-		else if (result instanceof TossClient.Failure && claim.attempts() >= MAX_ATTEMPTS) {
-			// 마지막 승인 요청이 끝나고 한참 지나도 주문이 없으면 승인되지 않은 것으로 끝낸다. 다시 부르지 않는다
-			// 기본 간격이면 마지막 승인 뒤 160초로 승인 제한 시간 65초보다 길다
-			result = new TossClient.Failure(0, "NOT_FOUND_PAYMENT", false);
-		}
-		else if (!(result instanceof TossClient.Paid paid && paid.status().equals("DONE"))) {
-			if (billingKey != null) {
-				result = toss.approve(billingKey, claim.customerKey(), claim.orderId(), claim.amountMinor(), claim.orderName(),
-						"approve-" + claim.id());
-			}
-			else if (result instanceof TossClient.Failure) {
-				// 앞 승인이 아직 조회되지 않을 수 있어 다시 부를 수 없어도 끝까지 확인한다
-				result = new TossClient.Failure(404, "NOT_FOUND_PAYMENT", true);
-			}
-			else {
-				result = new TossClient.Failure(0, "BILLING_KEY_UNREADABLE", false);
-			}
-		}
-		TossClient.Result outcome = result;
-		transaction.executeWithoutResult(status -> finishApprove(claim, outcome));
+		// 마지막 시도는 기본 간격이면 마지막 승인 뒤 160초로 승인 제한 시간 65초보다 길다
+		TossClient.Result result = toss.charge(billingKey, claim.customerKey(), claim.orderId(), claim.amountMinor(),
+				claim.orderName(), "approve-" + claim.id(), claim.attempts() > 1, claim.attempts() >= MAX_ATTEMPTS);
+		transaction.executeWithoutResult(status -> finishApprove(claim, result));
 	}
 
 	private void finishApprove(Claim claim, TossClient.Result result) {
@@ -463,9 +439,10 @@ public class CheckoutService {
 			UUID subscription = UUID.randomUUID();
 			jdbc.sql("""
 					INSERT INTO subscriptions (id, user_id, customer_id, checkout_session_id, plan_key, plan_version, amount_minor,
-					                           currency, terms_version, status, current_period_start, current_period_end)
+					                           currency, terms_version, status, current_period_start, current_period_end,
+					                           billing_anchor, next_charge_at)
 					SELECT UUID_TO_BIN(:subscription), user_id, customer_id, id, plan_key, plan_version, amount_minor, currency,
-					       terms_version, 'active', :start, :end
+					       terms_version, 'active', :start, :end, :start, :end
 					FROM checkout_sessions WHERE id = UUID_TO_BIN(:id)
 					""")
 				.param("subscription", subscription.toString())
@@ -501,9 +478,7 @@ public class CheckoutService {
 			}
 			return;
 		}
-		String code = failure.status() == 0 || failure.status() == 401 || failure.status() >= 500 || failure.code() == null
-				|| PROVIDER.contains(failure.code()) || failure.code().equals("BILLING_KEY_UNREADABLE") ? "BILLING_PROVIDER_UNAVAILABLE"
-				: DECLINED.contains(failure.code()) ? "BILLING_CARD_DECLINED" : "BILLING_PAYMENT_FAILED";
+		String code = failureCode(failure);
 		record(claim, null, "failed", null, claim.amountMinor(), code, failure.code(), now);
 		jdbc.sql("""
 				UPDATE checkout_sessions SET status = 'failed', failure_code = :code, provider_failure_code = :provider,
@@ -515,6 +490,12 @@ public class CheckoutService {
 			.param("id", claim.id().toString())
 			.update();
 		log.warn("결제가 승인되지 않았습니다 checkout={} status={} code={}", claim.id(), failure.status(), failure.code());
+	}
+
+	static String failureCode(TossClient.Failure failure) {
+		return failure.status() == 0 || failure.status() == 401 || failure.status() >= 500 || failure.code() == null
+				|| PROVIDER.contains(failure.code()) || failure.code().equals("BILLING_KEY_UNREADABLE") ? "BILLING_PROVIDER_UNAVAILABLE"
+				: DECLINED.contains(failure.code()) ? "BILLING_CARD_DECLINED" : "BILLING_PAYMENT_FAILED";
 	}
 
 	// 결제 기록은 주문마다 하나이고 지우지 않는다
@@ -605,11 +586,11 @@ public class CheckoutService {
 		return new BillingCipher(billing.encryptionKey());
 	}
 
-	private static byte[] aad(UUID id) {
+	static byte[] aad(UUID id) {
 		return id.toString().getBytes(StandardCharsets.UTF_8);
 	}
 
-	private static byte[] uuidBytes() {
+	static byte[] uuidBytes() {
 		byte[] token = new byte[16];
 		RANDOM.nextBytes(token);
 		return token;
@@ -629,7 +610,7 @@ public class CheckoutService {
 		return node != null && node.isString() ? node.asString() : null;
 	}
 
-	private static String clip(String value, int max) {
+	static String clip(String value, int max) {
 		return value == null || value.length() <= max ? value : value.substring(0, max);
 	}
 

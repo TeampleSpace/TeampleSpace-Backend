@@ -720,6 +720,16 @@
     "valid": true
   },
   {
+    "example": "subscription-past-due.json",
+    "schema": "billing.schema.json#/$defs/Subscription",
+    "valid": true
+  },
+  {
+    "example": "subscription-ended.json",
+    "schema": "billing.schema.json#/$defs/Subscription",
+    "valid": true
+  },
+  {
     "example": "checkout-start.json",
     "schema": "billing.schema.json#/$defs/CheckoutStart",
     "valid": true

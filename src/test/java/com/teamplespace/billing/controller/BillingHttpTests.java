@@ -17,6 +17,8 @@ import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -48,11 +50,14 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.scheduling.TaskScheduler;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.teamplespace.billing.TossFake;
 import com.teamplespace.billing.service.BillingProperties;
 import com.teamplespace.billing.service.BillingService;
 import com.teamplespace.billing.service.BillingWebhookService;
+import com.teamplespace.billing.service.RenewalService;
+import com.teamplespace.billing.infra.TossClient;
 import com.teamplespace.contracts.ContractSchemas;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
@@ -82,6 +87,12 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	@Autowired
 	private TaskScheduler scheduler;
+
+	@Autowired
+	private TossClient tossClient;
+
+	@Autowired
+	private TransactionTemplate transactions;
 
 	@DynamicPropertySource
 	static void settings(DynamicPropertyRegistry properties) {
@@ -470,17 +481,6 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		// 카드사 코드가 없으면 카드로 보여 준다
 		jdbc.sql("UPDATE billing_customers SET card_issuer_code = NULL WHERE user_id = UUID_TO_BIN(?)").param(user.userId).update();
 		assertThat(user.get("/me/subscription").path("paymentMethod").path("cardCompany").asString()).isEqualTo("카드");
-
-		// 갱신 없이 기간이 끝난 구독은 free로 세고 다시 구독할 수 있다
-		jdbc.sql("""
-				UPDATE subscriptions SET current_period_start = UTC_TIMESTAMP(6) - INTERVAL 40 DAY,
-				       current_period_end = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND
-				WHERE user_id = UUID_TO_BIN(?)
-				""").param(user.userId).update();
-		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("free");
-		user.post("/billing/checkouts", subscribe("pro"), 201);
-		assertThat(jdbc.sql("SELECT status FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
-			.query(String.class).single()).isEqualTo("expired");
 	}
 
 	@Test
@@ -640,6 +640,243 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	// 결제를 시작하고 카드 등록을 확인한 뒤 구독이 시작될 때까지 기다린다
+	@Test
+	void renewalsChargeOncePerPeriodCountedFromTheStart() throws Exception {
+		Browser user = signup("정기 결제");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		// 처음 시작이 두 달 넘게 전의 31일이고 서버가 그동안 멈춰 결제일을 지났다
+		ZoneId seoul = ZoneId.of("Asia/Seoul");
+		// DB는 마이크로초까지 두므로 비교할 시각은 초 단위로 둔다
+		ZonedDateTime now = ZonedDateTime.now(seoul).withNano(0);
+		ZonedDateTime anchor = now.minusMonths(2);
+		while (anchor.toLocalDate().lengthOfMonth() != 31) {
+			anchor = anchor.minusMonths(1);
+		}
+		anchor = anchor.withDayOfMonth(31);
+		int index = 1;
+		while (!anchor.plusMonths(index + 1).isAfter(now)) {
+			index++;
+		}
+		jdbc.sql("""
+				UPDATE subscriptions SET billing_anchor = :anchor, period_index = 0, current_period_start = :anchor,
+				       current_period_end = :end, next_charge_at = :end
+				WHERE id = UUID_TO_BIN(:id)
+				""").param("anchor", utc(anchor)).param("end", utc(anchor.plusMonths(1))).param("id", id).update();
+		int before = toss.approved();
+		// 여러 서버가 한꺼번에 깨어나도 한 번만 결제한다
+		List<RenewalService> servers = List.of(renewal(), renewal(), renewal());
+		CompletableFuture.allOf(servers.stream().map(server -> CompletableFuture.runAsync(server::poll))
+			.toArray(CompletableFuture[]::new)).get(10, TimeUnit.SECONDS);
+		String order = "r" + id.replace("-", "") + "-" + index + "-1";
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", order, "done");
+		Thread.sleep(1000);
+		servers.forEach(RenewalService::stop);
+		assertThat(toss.approved()).isEqualTo(before + 1);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?)").param(id)
+			.query(Long.class).single()).isEqualTo(2);
+		// 지난 기간은 건너뛰고 처음 시작한 날에서 센 기간으로 갱신한다
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/Subscription", subscription.toString())).isEmpty();
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(Instant.parse(subscription.path("currentPeriod").path("start").asString()))
+			.isEqualTo(anchor.plusMonths(index).toInstant());
+		assertThat(Instant.parse(subscription.path("currentPeriod").path("end").asString()))
+			.isEqualTo(anchor.plusMonths(index + 1).toInstant());
+		assertThat(subscription.path("nextChargeAt").asString()).isEqualTo(subscription.path("currentPeriod").path("end").asString());
+
+		// 승인 응답을 잃어도 같은 주문 번호로 찾아 다음 기간을 한 번만 결제한다
+		toss.dropNextApprove();
+		due(id);
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", "r" + id.replace("-", "") + "-" + (index + 1) + "-1",
+				"done");
+		assertThat(toss.approved()).isEqualTo(before + 2);
+	}
+
+	@Test
+	void failedRenewalsRetryEveryThreeDaysThenEndOnFree() throws Exception {
+		Browser user = signup("정기 결제 실패");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		toss.failNextApprove(403, "REJECT_CARD_PAYMENT");
+		due(id);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "past_due");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/Subscription", subscription.toString())).isEmpty();
+		assertThat(subscription.path("planKey").asString()).isEqualTo("basic");
+		assertThat(subscription.path("retry").path("attempt").asInt()).isEqualTo(1);
+		assertThat(subscription.path("retry").path("maxAttempts").asInt()).isEqualTo(3);
+		Instant next = Instant.parse(subscription.path("retry").path("nextAttemptAt").asString());
+		assertThat(next).isBetween(Instant.now().plus(Duration.ofDays(3)).minusSeconds(60),
+				Instant.now().plus(Duration.ofDays(3)));
+		assertThat(subscription.path("nextChargeAt").asString()).isEqualTo(subscription.path("retry").path("nextAttemptAt").asString());
+		// 재시도 중에는 유료 한도를 쓴다
+		assertUsage(subscription.path("usage"), "ownedProjects", 0, 3);
+
+		for (int retry = 2; retry <= 4; retry++) {
+			toss.failNextApprove(403, "REJECT_CARD_PAYMENT");
+			due(id);
+			awaitValue("SELECT CAST(retry_count AS CHAR) FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, String.valueOf(retry));
+		}
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "expired");
+		assertThat(jdbc.sql("""
+				SELECT order_id FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND state = 'failed' ORDER BY order_id
+				""").param(id).query(String.class).list())
+			.containsExactly("r" + id.replace("-", "") + "-1-1", "r" + id.replace("-", "") + "-1-2",
+					"r" + id.replace("-", "") + "-1-3", "r" + id.replace("-", "") + "-1-4");
+		subscription = user.get("/me/subscription");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/Subscription", subscription.toString())).isEmpty();
+		assertThat(subscription.path("status").asString()).isEqualTo("free");
+		assertThat(subscription.path("retry").isNull()).isTrue();
+		assertThat(subscription.path("lastEnded").path("reason").asString()).isEqualTo("payment_failed");
+		assertUsage(subscription.path("usage"), "ownedProjects", 0, 1);
+		user.post("/billing/checkouts", subscribe("basic"), 201);
+
+		// 한 번 실패한 뒤 재시도에서 성공하면 같은 기간으로 active가 된다
+		Browser recovered = signup("재시도 성공");
+		confirmed(recovered);
+		onlyRenew(recovered);
+		String second = subscriptionId(recovered);
+		toss.failNextApprove(403, "REJECT_CARD_PAYMENT");
+		due(second);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", second, "past_due");
+		due(second);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", second, "active");
+		subscription = recovered.get("/me/subscription");
+		assertThat(subscription.path("retry").isNull()).isTrue();
+		assertThat(subscription.path("lastEnded").isNull()).isTrue();
+		assertThat(jdbc.sql("SELECT period_index FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(second).query(Integer.class)
+			.single()).isEqualTo(1);
+		assertThat(subscription.path("nextChargeAt").asString()).isEqualTo(subscription.path("currentPeriod").path("end").asString());
+
+		// 재시도 중에 서버가 그 기간을 넘겨 멈췄으면 지난 기간은 결제하지 않고 지금이 든 기간을 한 번 결제한다
+		Browser stalled = signup("재시도 중 중단");
+		confirmed(stalled);
+		onlyRenew(stalled);
+		String third = subscriptionId(stalled);
+		toss.failNextApprove(403, "REJECT_CARD_PAYMENT");
+		due(third);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", third, "past_due");
+		ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Seoul")).withNano(0);
+		ZonedDateTime anchor = now.minusMonths(2).minusDays(5);
+		int index = 1;
+		while (!anchor.plusMonths(index + 1).isAfter(now)) {
+			index++;
+		}
+		jdbc.sql("UPDATE subscriptions SET billing_anchor = ? WHERE id = UUID_TO_BIN(?)").params(utc(anchor), third).update();
+		int before = toss.approved();
+		due(third);
+		String order = "r" + third.replace("-", "") + "-" + index + "-1";
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", order, "done");
+		Thread.sleep(1000);
+		assertThat(toss.approved()).isEqualTo(before + 1);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE order_id = ?")
+			.param("r" + third.replace("-", "") + "-1-2").query(Long.class).single()).isZero();
+		subscription = stalled.get("/me/subscription");
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(subscription.path("retry").isNull()).isTrue();
+		assertThat(Instant.parse(subscription.path("currentPeriod").path("end").asString()))
+			.isEqualTo(anchor.plusMonths(index + 1).toInstant());
+	}
+
+	@Test
+	void pendingRenewalsFromAnEndedPeriodAreSkipped() throws Exception {
+		// 결제 기록을 만든 뒤 승인 전에 서버가 멈추고 그 기간이 지나 다시 올라온 경우
+		Browser user = signup("승인 전 중단");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Seoul")).withNano(0);
+		ZonedDateTime anchor = now.minusMonths(2).minusDays(5);
+		int index = 1;
+		while (!anchor.plusMonths(index + 1).isAfter(now)) {
+			index++;
+		}
+		String stale = "r" + id.replace("-", "") + "-1-1";
+		jdbc.sql("""
+				UPDATE subscriptions SET billing_anchor = :anchor, period_index = 1, current_period_start = :start,
+				       current_period_end = :end, next_charge_at = NULL
+				WHERE id = UUID_TO_BIN(:id)
+				""")
+			.param("anchor", utc(anchor)).param("start", utc(anchor.plusMonths(1))).param("end", utc(anchor.plusMonths(2)))
+			.param("id", id).update();
+		int before = toss.approved();
+		jdbc.sql("""
+				INSERT INTO billing_transactions (id, user_id, subscription_id, provider, order_id, kind, state, amount_minor,
+				                                  currency, occurred_at, next_attempt_at, attempts, lease_expires_at)
+				SELECT UUID_TO_BIN(UUID()), user_id, id, 'toss', ?, 'charge', 'pending', amount_minor, 'KRW',
+				       UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 1, UTC_TIMESTAMP(6) - INTERVAL 1 MINUTE
+				FROM subscriptions WHERE id = UUID_TO_BIN(?)
+				""").params(stale, id).update();
+		String order = "r" + id.replace("-", "") + "-" + index + "-1";
+		awaitValue("SELECT state FROM billing_transactions WHERE order_id = ?", order, "done");
+		Thread.sleep(1000);
+		assertThat(toss.approved()).isEqualTo(before + 1);
+		assertThat(toss.approved(stale)).isFalse();
+		assertThat(jdbc.sql("SELECT CONCAT(state, ' ', failure_code) FROM billing_transactions WHERE order_id = ?").param(stale)
+			.query(String.class).single()).isEqualTo("failed BILLING_PERIOD_ENDED");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(Instant.parse(subscription.path("currentPeriod").path("end").asString()))
+			.isEqualTo(anchor.plusMonths(index + 1).toInstant());
+	}
+
+	@Test
+	void canceledSubscriptionsEndWithoutCharging() throws Exception {
+		Browser user = signup("해지 예약");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		int before = toss.approved();
+		jdbc.sql("UPDATE subscriptions SET cancel_at_period_end = TRUE WHERE id = UUID_TO_BIN(?)").param(id).update();
+		due(id);
+		awaitValue("SELECT status FROM subscriptions WHERE id = UUID_TO_BIN(?)", id, "canceled");
+		assertThat(toss.approved()).isEqualTo(before);
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(subscription.path("status").asString()).isEqualTo("free");
+		assertThat(subscription.path("lastEnded").path("reason").asString()).isEqualTo("canceled");
+	}
+
+	@Test
+	void abortedPaymentsFoundByOrderFailTheCheckout() throws Exception {
+		// 승인 응답을 잃은 사이 토스에서 결제가 중단으로 끝나면 기다리지 않고 실패로 끝낸다
+		Browser user = signup("승인 중단");
+		toss.delayNextApprove(Duration.ofMillis(1500), true);
+		String orderId = confirmAsync(user);
+		toss.changeStatus(orderId, "ABORTED");
+		String checkout = jdbc.sql("SELECT BIN_TO_UUID(id) FROM checkout_sessions WHERE order_id = ?").param(orderId)
+			.query(String.class).single();
+		JsonNode status = awaitStatus(user, checkout, "failed");
+		assertThat(status.path("checkout").path("failure").path("code").asString()).isEqualTo("BILLING_PAYMENT_FAILED");
+		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("free");
+	}
+
+	private RenewalService renewal() {
+		return new RenewalService(jdbc, Clock.systemUTC(), billing, tossClient, transactions, Duration.ofMillis(300));
+	}
+
+	// 다른 테스트와 이전 실행이 남긴 구독이 결제 대역의 다음 응답을 쓰지 않게 한다
+	private void onlyRenew(Browser user) {
+		jdbc.sql("UPDATE subscriptions SET next_charge_at = NULL WHERE user_id <> UUID_TO_BIN(?)").param(user.userId).update();
+	}
+
+	private String subscriptionId(Browser user) {
+		return jdbc.sql("SELECT BIN_TO_UUID(id) FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+	}
+
+	// 결제일이 지난 것처럼 다음 결제 시각을 당긴다
+	private void due(String subscription) {
+		jdbc.sql("UPDATE subscriptions SET next_charge_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = UUID_TO_BIN(?)")
+			.param(subscription).update();
+	}
+
+	private static LocalDateTime utc(ZonedDateTime time) {
+		return LocalDateTime.ofInstant(time.toInstant(), ZoneOffset.UTC);
+	}
+
 	@Test
 	void webhooksNeedARecentTossSignature() throws Exception {
 		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\"fake_bk_none\"}}";
