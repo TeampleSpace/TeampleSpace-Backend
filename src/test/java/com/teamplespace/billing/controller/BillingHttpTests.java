@@ -681,6 +681,30 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void deletionsBeforeTheKeyIsStoredAreAppliedLater() throws Exception {
+		Browser user = signup("발급 전 삭제");
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		String customerKey = started.path("toss").path("customerKey").asString();
+		// 토스는 발급을 마쳤지만 응답이 늦어 아직 저장하지 않은 사이에 삭제 웹훅이 온다
+		toss.delayNext(Duration.ofSeconds(3));
+		user.request("POST", "/billing/checkouts/" + started.path("checkout").path("id").asString() + "/confirm",
+				register(started, "success"), 202);
+		long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+		while (toss.billingKey(customerKey) == null && System.nanoTime() < until) {
+			Thread.sleep(50);
+		}
+		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\""
+				+ toss.billingKey(customerKey) + "\"}}";
+		assertThat(signed(body).statusCode()).isEqualTo(200);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_customers WHERE customer_key = ? AND billing_key_hash IS NOT NULL")
+			.param(customerKey).query(Long.class).single()).isZero();
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + body), "processed");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_customers WHERE customer_key = ? AND billing_key_hash IS NOT NULL")
+			.param(customerKey).query(Long.class).single()).isZero();
+		assertThat(user.get("/me/subscription").path("paymentMethod").isNull()).isTrue();
+	}
+
+	@Test
 	void paymentWebhooksFollowTheCurrentTossState() throws Exception {
 		Browser user = signup("결제 상태 변경");
 		confirmed(user);
