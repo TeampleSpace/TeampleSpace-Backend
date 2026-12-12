@@ -3,7 +3,17 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `b659e6b`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `4196973`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-12 발표 대본 키워드
+
+기준 커밋은 `4196973`다.
+
+- `POST /v1/presentations/{presentationId}/script-jobs`(본문 없음, 202 `Job`)와 `GET /v1/presentations/{presentationId}/script`(`PresentationScript`)를 추가했다. 설명은 `stage-3-generation.md`의 발표 대본 키워드에 있다
+- 작업 유형은 `presentation_script`이고 대상은 발표 자료다. 진행 중인 대본 작업이 있으면 그 작업을 돌려준다. 새 작업은 사용자마다 한 시간에 10번까지다
+- 슬라이드마다 키워드 3개에서 6개와 전환 멘트 한 줄을 만든다. 글이 없는 슬라이드는 빈 키워드와 null 전환 멘트다. 대본이 없거나 만든 뒤 글이 바뀐 슬라이드는 `stale: true`다. 실패하면 이전 대본이 남는다
+- 플래그 `featureFlags.presentationScript`를 추가했다. 꺼져 있으면 생성은 `SERVICE_UNAVAILABLE`이고 조회는 된다
+- 작업 실패 코드 `JOB_SCRIPT_PROVIDER_UNAVAILABLE`, `JOB_SCRIPT_INVALID_RESULT`, `JOB_SCRIPT_ACCESS_REVOKED`를 추가했다. 결과 참조는 `PresentationScriptResult`다
 
 ## 2026-12-12 출처 대조의 일부 확인 표시
 
