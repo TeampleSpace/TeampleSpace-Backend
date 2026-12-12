@@ -5,6 +5,13 @@
 
 지금의 기준 커밋은 `a8340f4`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-12 프로젝트 이미지 목록
+
+- `GET /v1/projects/{projectId}/images`를 더했다. 슬라이드에 이미지를 놓을 때 고를 목록으로, 이미지 요소 추가가 받는 파일과 같은 기준인 이 프로젝트의 PNG, JPEG, WebP 중 지운 자료의 원본이 아닌 것만 최근 것부터 나온다. 메모 이미지, 조사 저장 때 복사한 이미지, 이미지 파일 자료의 원본이 모두 나오고 GIF는 나오지 않는다
+- 응답은 `stage-2.schema.json`의 `ProjectImageList`다. 항목은 `fileObjectId`, `url`, `fileName`, `mimeType`, `sizeBytes`, `createdAt`, `materialId`이고 `fileName`은 올린 파일이 아니면 null, `materialId`는 이미지 파일 자료의 원본이 아니면 null이다
+- 활성 팀원만 조회하고 팀원이 아니면 `NOT_FOUND`다. limit은 기본 30, 최대 100이고 cursor는 앞 페이지 마지막 `fileObjectId`다. 틀린 cursor는 `INVALID_CURSOR`다
+- 예제 `project-image-list.json`을 더했다. 오류 코드는 바뀌지 않는다
+
 ## 2026-12-12 요소 입력과 프로젝트 글꼴 상한
 
 기준 커밋은 `a8340f4`다.
