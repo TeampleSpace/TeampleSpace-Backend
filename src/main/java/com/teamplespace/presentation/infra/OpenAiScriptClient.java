@@ -3,6 +3,7 @@ package com.teamplespace.presentation.infra;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -33,6 +34,8 @@ public class OpenAiScriptClient {
 	public static final int KEYWORDS_MAX = 6;
 	public static final int KEYWORD_MAX = 40;
 	public static final int TRANSITION_MAX = 200;
+	// 한 줄만 받는다. \n 말고도 줄을 나누는 문자를 모두 본다
+	private static final Pattern LINE_BREAK = Pattern.compile("[\\n\\r\\u000B\\u000C\\u0085\\u2028\\u2029]");
 
 	public record Slide(List<String> keywords, String transition) {
 	}
@@ -101,13 +104,13 @@ public class OpenAiScriptClient {
 			String transition = item.path("transition").asString("").strip();
 			if (number < 1 || number > count || slides[number - 1] != null || !words.isArray()
 					|| words.size() < KEYWORDS_MIN || words.size() > KEYWORDS_MAX || transition.isEmpty()
-					|| transition.contains("\n") || length(transition) > TRANSITION_MAX) {
+					|| LINE_BREAK.matcher(transition).find() || length(transition) > TRANSITION_MAX) {
 				throw invalidResult();
 			}
 			List<String> keywords = new ArrayList<>();
 			for (JsonNode word : words) {
 				String keyword = word.asString("").strip();
-				if (keyword.isEmpty() || keyword.contains("\n") || length(keyword) > KEYWORD_MAX) {
+				if (keyword.isEmpty() || LINE_BREAK.matcher(keyword).find() || length(keyword) > KEYWORD_MAX) {
 					throw invalidResult();
 				}
 				keywords.add(keyword);
