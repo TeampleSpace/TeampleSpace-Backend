@@ -2,6 +2,7 @@ package com.teamplespace.identity.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -13,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,11 +28,14 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.teamplespace.identity.service.AuthSecrets;
 import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.identity.service.ChallengeMail;
 import com.teamplespace.identity.service.OAuthGateway;
+import com.teamplespace.platform.error.ApiException;
+import com.teamplespace.platform.error.ErrorCode;
 
 import jakarta.servlet.http.Cookie;
 import tools.jackson.databind.JsonNode;
@@ -141,6 +146,33 @@ class AuthIntegrationTests {
 		assertCode(other.send(post("/v1/auth/sessions"),Map.of("challengeId",id,"code",codes.get(browser.email))),422,"INVALID_CODE");
 		jdbc.sql("UPDATE auth_challenges SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=UUID_TO_BIN(?)").param(id).update();
 		assertCode(browser.send(post("/v1/auth/sessions"),Map.of("challengeId",id,"code",codes.get(browser.email))),410,"CHALLENGE_EXPIRED");
+	}
+
+	// 메일은 코드를 저장한 트랜잭션이 끝난 뒤에 보낸다
+	@Test void mailIsSentAfterTheChallengeIsCommitted() throws Exception {
+		var browser=new Browser();AtomicBoolean inTransaction=new AtomicBoolean(true);
+		doAnswer(invocation->{inTransaction.set(TransactionSynchronizationManager.isActualTransactionActive());codes.put(invocation.getArgument(0),invocation.getArgument(1));return null;})
+			.when(mail).send(eq(browser.email),anyString());
+		String id=browser.challenge("login");
+		assertThat(inTransaction.get()).isFalse();
+		assertThat(jdbc.sql("SELECT state FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(id).query(String.class).single()).isEqualTo("pending");
+	}
+
+	// 보내지 못한 코드는 지워 쓸 수 없게 하고 바로 다시 요청할 수 있다
+	@Test void failedMailRemovesTheCodeAndAllowsRetry() throws Exception {
+		var browser=new Browser();
+		doAnswer(invocation->{throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE,60);}).when(mail).send(eq(browser.email),anyString());
+		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),503,"PROVIDER_UNAVAILABLE");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=?").param(browser.email).query(Integer.class).single()).isZero();
+		setupMail();
+		browser.login();
+	}
+
+	// 용도를 빼면 입력 오류다
+	@Test void challengeWithoutPurposeIsAValidationError() throws Exception {
+		var browser=new Browser();
+		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email)),422,"VALIDATION_FAILED");
+		assertThat(codes).doesNotContainKey(browser.email);
 	}
 
 	@Test void challengeCooldownIsEnforced() throws Exception {
