@@ -192,8 +192,10 @@ public class BillingWebhookService {
 						       billing_key_hash = NULL, card_issuer_code = NULL, card_last4 = NULL
 						WHERE billing_key_hash = ?
 						""").param(event.billingKeyHash()).update();
-				// 발급 응답을 저장하기 전에 삭제가 먼저 올 수 있어 없으면 한동안 다시 찾는다
-				if (cleared > 0) {
+				// 발급 응답을 저장하기 전에 삭제가 먼저 올 수 있어 없으면 한동안 다시 찾는다. 결제 수단 변경으로 지운 이전 빌링키는 끝난 것이다
+				boolean replaced = cleared == 0 && jdbc.sql("SELECT 1 FROM billing_key_deletions WHERE billing_key_hash = ? LIMIT 1")
+					.param(event.billingKeyHash()).query(Integer.class).optional().isPresent();
+				if (cleared > 0 || replaced) {
 					finish(event, "processed", null);
 				}
 				else if (event.attempts() < MAX_ATTEMPTS) {
