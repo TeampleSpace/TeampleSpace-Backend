@@ -38,6 +38,8 @@ class MaterialVerificationHttpTests extends HttpIntegrationSupport {
 	private static final AtomicInteger calls = new AtomicInteger();
 	private static final AtomicInteger secretHits = new AtomicInteger();
 	private static final AtomicReference<JsonNode> providerInput = new AtomicReference<>();
+	// 켜면 발췌에 문장이 그대로 있을 때만 뒷받침된다고 답한다
+	private static final java.util.concurrent.atomic.AtomicBoolean byExcerpt = new java.util.concurrent.atomic.AtomicBoolean();
 	private static final HttpServer provider = startProvider();
 
 	@Autowired
@@ -63,6 +65,48 @@ class MaterialVerificationHttpTests extends HttpIntegrationSupport {
 		calls.set(0);
 		secretHits.set(0);
 		providerInput.set(null);
+		byExcerpt.set(false);
+	}
+
+	@Test
+	void longSourcesUseRelevantPassagesAndResultTellsWhatWasLeftOut() throws Exception {
+		Browser owner = signup("긴 출처 소유자");
+		String project = createProject(owner, "긴 출처 대조");
+		// 앞부분은 메뉴와 머리말이고 근거는 맨 뒤에 있다
+		String front = "메뉴 홈 소식 로그인 ".repeat(400);
+		doReturn(new LinkFetcher.Page("https://example.com/long", "긴 기사", front + "\n\n근거 문장은 맨 뒤에 있다"))
+			.when(fetcher).fetch("https://example.com/long");
+		doReturn(new LinkFetcher.Page("https://example.com/other", "다른 긴 기사", front + "\n\n관련 없는 마무리"))
+			.when(fetcher).fetch("https://example.com/other");
+		doReturn(new LinkFetcher.Page("https://example.com/short", "짧은 글", "짧은 글의 본문"))
+			.when(fetcher).fetch("https://example.com/short");
+		byExcerpt.set(true);
+		StringBuilder markdown = new StringBuilder("- 근거 문장은 맨 뒤에 있다[1]\n- 긴 글 어디에도 없는 문장이다[2]\n");
+		for (int i = 1; i <= 23; i++) {
+			markdown.append("- 짧은 글에 없는 사실 ").append(i).append("이다[3]\n");
+		}
+		markdown.append("\n## 출처\n\n1. [긴 기사](<https://example.com/long>)\n2. [다른 긴 기사](<https://example.com/other>)\n")
+			.append("3. [짧은 글](<https://example.com/short>)\n");
+		JsonNode material = researchMemo(owner, project, markdown.toString());
+		String id = material.path("id").asString();
+		JsonNode queued = owner.request("POST", "/materials/" + id + "/verification-jobs",
+				Map.of("expectedRevisionId", material.path("currentRevision").path("id").asString()), 202,
+				UUID.randomUUID().toString());
+		jobs.run(claim(queued));
+
+		JsonNode excerpt = providerInput.get().path("sources").get(0).path("excerpt");
+		assertThat(excerpt.asString()).contains("근거 문장은 맨 뒤에 있다").hasSizeLessThan(front.length());
+		JsonNode result = owner.get("/jobs/" + queued.path("id").asString()).path("resultRef");
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialVerificationResult",
+				json.writeValueAsString(result))).isEmpty();
+		JsonNode claims = result.path("claims");
+		// 뒷부분의 근거를 찾아 판정하고, 일부만 본 긴 출처에서 근거를 못 찾으면 없다고 단정하지 않는다
+		assertThat(claims.get(0).path("verdict").asString()).isEqualTo("supported");
+		assertThat(claims.get(1).path("verdict").asString()).isEqualTo("inconclusive");
+		assertThat(claims.get(2).path("verdict").asString()).isEqualTo("unsupported");
+		// 20개를 넘는 인용은 대조하지 않았음을 알린다
+		assertThat(claims).hasSize(20);
+		assertThat(result.path("totalClaims").asInt()).isEqualTo(25);
 	}
 
 	@AfterAll
@@ -288,8 +332,11 @@ class MaterialVerificationHttpTests extends HttpIntegrationSupport {
 			var output = PROVIDER_JSON.createObjectNode();
 			var verdicts = output.putArray("verdicts");
 			for (JsonNode claim : input.path("claims")) {
+				String excerpt = input.path("sources").get(claim.path("source").asInt()).path("excerpt").asString();
+				boolean supported = byExcerpt.get() ? excerpt.contains(claim.path("text").asString().replaceAll("[.]$", ""))
+						: claim.path("source").asInt() == 0;
 				verdicts.addObject().put("index", claim.path("index").asInt())
-					.put("verdict", claim.path("source").asInt() == 0 ? "supported" : "unsupported")
+					.put("verdict", supported ? "supported" : "unsupported")
 					.put("note", "발췌와 비교한 근거");
 			}
 			var response = PROVIDER_JSON.createObjectNode().put("status", "completed");
