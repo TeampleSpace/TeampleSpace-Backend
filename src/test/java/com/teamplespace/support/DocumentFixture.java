@@ -35,7 +35,7 @@ public class DocumentFixture {
 		for (String table : List.of("change_requests", "design_settings", "outline_sources", "outline_items", "outlines",
 				"material_comments", "material_notes", "material_chunks", "material_revisions", "materials", "uploads",
 				"file_objects", "job_attempts", "jobs", "project_invitations", "idempotency_records", "change_targets", "document_changes", "project_events",
-				"slide_elements", "slides", "presentations", "project_memberships", "projects")) {
+				"slide_elements", "slide_scripts", "slides", "presentations", "project_memberships", "projects")) {
 			jdbc.sql("DELETE FROM " + table).update();
 		}
 		for (Actor user : List.of(userA, userB)) {
