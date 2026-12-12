@@ -492,6 +492,21 @@
               "url": { "type": "string", "pattern": "^https?://", "maxLength": 2000 }
             }
           }
+        },
+        "images": {
+          "description": "검색한 페이지에서 찾아 서버가 링크 자료와 같은 차단 규칙으로 가져와 실제 이미지임을 확인한 https 주소. 없으면 빈 배열이다. 대화 화면은 원래 주소에서 바로 보여 주고 저장할 때는 서버가 프로젝트 이미지로 복사한다. 이 항목이 생기기 전의 결과에는 없다",
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url", "alt", "sourceUrl"],
+            "properties": {
+              "url": { "type": "string", "pattern": "^https://", "maxLength": 2000 },
+              "alt": { "type": "string", "minLength": 1, "maxLength": 200 },
+              "sourceUrl": { "description": "이미지가 실린 웹페이지", "type": "string", "pattern": "^https?://", "maxLength": 2000 }
+            }
+          }
         }
       }
     },
@@ -513,7 +528,7 @@
       "additionalProperties": false,
       "required": ["kind", "fileName", "mimeType", "sizeBytes", "checksumSha256"],
       "properties": {
-        "kind": { "description": "기능 지원 정보의 uploadTypes에 있는 값", "enum": ["material_pdf", "material_file"] },
+        "kind": { "description": "기능 지원 정보의 uploadTypes에 있는 값. image는 메모에 넣을 이미지다", "enum": ["material_pdf", "material_file", "image"] },
         "fileName": { "type": "string", "minLength": 1, "maxLength": 255 },
         "mimeType": { "type": "string", "minLength": 1, "maxLength": 127 },
         "sizeBytes": { "type": "integer", "minimum": 1 },
@@ -530,6 +545,25 @@
         "uploadMethod": { "const": "PUT" },
         "uploadHeaders": { "description": "전송 요청에 이 헤더만 싣는다", "type": "object", "additionalProperties": { "type": "string" } },
         "expiresAt": { "$ref": "api.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "ProjectImageRequest": {
+      "description": "kind가 image인 업로드를 전송한 뒤 프로젝트 이미지로 등록한다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uploadId"],
+      "properties": {
+        "uploadId": { "$ref": "api.schema.json#/$defs/Uuid" }
+      }
+    },
+    "ProjectImage": {
+      "description": "메모 본문에는 ![설명](url) 형식으로 넣는다. url은 그 프로젝트의 활성 팀원만 받을 수 있다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fileObjectId", "url"],
+      "properties": {
+        "fileObjectId": { "$ref": "api.schema.json#/$defs/Uuid" },
+        "url": { "type": "string", "pattern": "^/v1/projects/[0-9a-f-]{36}/images/[0-9a-f-]{36}$" }
       }
     },
     "FileMaterialRequest": {

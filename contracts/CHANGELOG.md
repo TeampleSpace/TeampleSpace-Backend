@@ -5,6 +5,12 @@
 
 지금의 기준 커밋은 `f7bf33c`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-12 메모 이미지와 조사 웹 이미지
+
+- 업로드 준비의 kind에 `image`가 추가된다. PNG, JPEG, GIF, WebP를 10MB까지 받고 `uploadTypes`에 image 항목이 생긴다
+- `POST /v1/projects/{projectId}/images`로 이미지를 등록하고 `GET /v1/projects/{projectId}/images/{fileObjectId}`로 받는다. 메모 본문에는 `![설명](url)`로 넣는다
+- 조사 결과 `MaterialResearchResult`에 `images`가 추가된다. 새 자료로 저장하면 이미지를 프로젝트 이미지로 복사해 출처 목록 앞에 넣는다
+
 ## 2026-12-12 AI 자료 조사 대화로 답변 저장
 
 기준 커밋은 `f7bf33c`다.
