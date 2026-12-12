@@ -1616,6 +1616,36 @@ class BillingHttpTests extends HttpIntegrationSupport {
 				"BILLING_REFUND_NOT_ALLOWED");
 	}
 
+	@Test
+	void refundsRecheckTheBasePaymentUnderALock() throws Exception {
+		Browser user = signup("환불 중 기준 결제 취소 웹훅");
+		String[] keys = upgraded(user);
+		String id = subscriptionId(user);
+		// 환불 판단 뒤 기록을 만들기 전에 기준 결제의 취소 웹훅이 반영되는 경우다
+		CompletableFuture<JsonNode> refund = new CompletableFuture<>();
+		transactions.executeWithoutResult(status -> {
+			jdbc.sql("UPDATE billing_transactions SET state = 'canceled' WHERE payment_key = ? AND kind = 'charge'").param(keys[0])
+				.update();
+			CompletableFuture.runAsync(() -> {
+				try {
+					refund.complete(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()));
+				}
+				catch (Throwable ex) {
+					refund.completeExceptionally(ex);
+				}
+			});
+			try {
+				Thread.sleep(1000);
+			}
+			catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+			}
+		});
+		assertCode(refund.get(15, TimeUnit.SECONDS), "BILLING_REFUND_NOT_ALLOWED");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'refund'")
+			.param(id).query(Long.class).single()).isZero();
+	}
+
 	// 구독한 뒤 상위 요금제로 바꾸고 기준 결제와 차액 결제의 결제 키를 돌려준다
 	private String[] upgraded(Browser user) throws Exception {
 		confirmed(user);
