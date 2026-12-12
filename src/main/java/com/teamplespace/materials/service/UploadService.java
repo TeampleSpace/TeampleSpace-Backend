@@ -240,8 +240,8 @@ public class UploadService {
 
 	// 자료 원본인데 그 자료가 모두 지워진 파일 f. 메모 이미지처럼 자료에 이어지지 않은 파일은 해당하지 않는다
 	public static final String DELETED_SOURCE = """
-			(EXISTS (SELECT 1 FROM materials m WHERE m.source_file_id = f.id)
-			 AND NOT EXISTS (SELECT 1 FROM materials m WHERE m.source_file_id = f.id AND m.deleted_at IS NULL))""";
+			(EXISTS (SELECT 1 FROM materials m WHERE m.project_id = f.project_id AND m.source_file_id = f.id)
+			 AND NOT EXISTS (SELECT 1 FROM materials m WHERE m.project_id = f.project_id AND m.source_file_id = f.id AND m.deleted_at IS NULL))""";
 
 	// 슬라이드에 놓을 수 있는 이미지 파일 f. 요소 추가와 이미지 목록이 같은 기준을 쓴다
 	public static final String PLACEABLE_IMAGE = "f.state = 'ready' AND f.mime_type IN ('image/png', 'image/jpeg', 'image/webp') AND NOT "
