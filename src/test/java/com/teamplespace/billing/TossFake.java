@@ -58,6 +58,9 @@ public final class TossFake {
 
 	private final Queue<Step> cancelSteps = new ConcurrentLinkedQueue<>();
 
+	// 결제마다 취소를 거절할 상태와 코드
+	private final Map<String, Step> cancelRefusals = new ConcurrentHashMap<>();
+
 	private final AtomicInteger canceled = new AtomicInteger();
 
 	// 빌링키마다 고객. 승인 때 맞는지 본다
@@ -145,6 +148,11 @@ public final class TossFake {
 	// 취소는 바로 하고 응답만 늦춘다. drop이면 늦춘 뒤 응답 없이 끊는다
 	public void delayNextCancel(Duration delay, boolean drop) {
 		cancelSteps.add(new Step(delay.toMillis(), drop, false, 0, null));
+	}
+
+	// 이 결제의 취소는 늘 거절한다
+	public void refuseCancel(String paymentKey, int status, String code) {
+		cancelRefusals.put(paymentKey, new Step(0, false, false, status, code));
 	}
 
 	// 실제로 취소한 결제 수. 멱등 재요청은 세지 않는다
@@ -352,6 +360,10 @@ public final class TossFake {
 		String reason = body.path("cancelReason").isString() ? body.path("cancelReason").asString() : "";
 		if (reason.isBlank() || reason.length() > 200) {
 			return failure(400, "INVALID_REQUEST");
+		}
+		Step refusal = cancelRefusals.get(paymentKey);
+		if (refusal != null) {
+			return failure(refusal.status(), refusal.code());
 		}
 		for (Map.Entry<String, String> entry : payments.entrySet()) {
 			ObjectNode payment = (ObjectNode) JSON.readTree(entry.getValue());

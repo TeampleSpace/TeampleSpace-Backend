@@ -1538,6 +1538,40 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void refundsKeepTheirStateAfterTheBasePaymentIsCanceled() throws Exception {
+		Browser user = signup("기준 결제 먼저 취소");
+		confirmed(user);
+		onlyRenew(user);
+		String id = subscriptionId(user);
+		long due = user.get("/billing/upgrade-quote?planKey=pro").path("amountDueMinor").asLong();
+		JsonNode upgrading = user.post("/billing/checkouts", upgrade("pro", due), 202);
+		String checkout = upgrading.path("checkout").path("id").asString();
+		awaitStatus(user, checkout, "succeeded");
+		// 차액 결제의 취소만 거절되어 기준 결제만 취소된다
+		String difference = jdbc.sql("SELECT payment_key FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)")
+			.param(checkout).query(String.class).single();
+		toss.refuseCancel(difference, 403, "NOT_CANCELABLE_PAYMENT");
+		user.post("/me/subscription/refund", null, 202);
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ? AND kind = 'refund'", difference, "failed");
+		assertThat(jdbc.sql("SELECT CONCAT(kind, ' ', state) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND payment_key <> ? ORDER BY kind")
+			.params(id, difference).query(String.class).list()).containsExactly("charge canceled", "refund done");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("pro");
+		assertThat(subscription.path("refund").path("status").asString()).isEqualTo("failed");
+		assertCode(user.request("POST", "/me/subscription/refund", null, 409, UUID.randomUUID().toString()),
+				"BILLING_REFUND_NOT_ALLOWED");
+
+		// 차액 취소가 아직 처리 중이면 처리 중으로 보이고 다시 보내도 202다
+		jdbc.sql("UPDATE billing_transactions SET state = 'pending', next_attempt_at = UTC_TIMESTAMP(6) + INTERVAL 1 DAY WHERE payment_key = ? AND kind = 'refund'")
+			.param(difference).update();
+		assertThat(user.get("/me/subscription").path("refund").path("status").asString()).isEqualTo("processing");
+		assertThat(user.request("POST", "/me/subscription/refund", null, 202, UUID.randomUUID().toString())
+			.path("subscription").path("refund").path("status").asString()).isEqualTo("processing");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE subscription_id = UUID_TO_BIN(?) AND kind = 'refund'")
+			.param(id).query(Long.class).single()).isEqualTo(2);
+	}
+
+	@Test
 	void declinedRefundsKeepTheSubscription() throws Exception {
 		Browser user = signup("환불 실패");
 		confirmed(user);
