@@ -158,11 +158,11 @@ class AuthIntegrationTests {
 		assertThat(jdbc.sql("SELECT state FROM auth_challenges WHERE id=UUID_TO_BIN(?)").param(id).query(String.class).single()).isEqualTo("pending");
 	}
 
-	// 보내지 못한 코드는 지워 쓸 수 없게 하고 바로 다시 요청할 수 있다
+	// 보내지 못한 코드는 지워 쓸 수 없게 하고 요청 제한에도 세지 않아 바로 다시 요청할 수 있다
 	@Test void failedMailRemovesTheCodeAndAllowsRetry() throws Exception {
 		var browser=new Browser();
 		doAnswer(invocation->{throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE,60);}).when(mail).send(eq(browser.email),anyString());
-		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),503,"PROVIDER_UNAVAILABLE");
+		for(int i=0;i<6;i++)assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email,"purpose","login")),503,"PROVIDER_UNAVAILABLE");
 		assertThat(jdbc.sql("SELECT COUNT(*) FROM auth_challenges WHERE email_normalized=?").param(browser.email).query(Integer.class).single()).isZero();
 		setupMail();
 		browser.login();
