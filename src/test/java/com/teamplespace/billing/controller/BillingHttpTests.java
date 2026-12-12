@@ -1513,6 +1513,65 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
+	void cancelingWhileTheNewCardIsChargedWaitsForTheResult() throws Exception {
+		// 승인되면 결제한 기간은 쓰고 기간 끝에 끝난다
+		Browser user = signup("카드 결제 중 해지");
+		String id = retrying(user);
+		int approved = toss.approved();
+		JsonNode started = user.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		toss.delayNextApprove(Duration.ofSeconds(2), false);
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 202);
+		awaitValue("SELECT step FROM checkout_sessions WHERE id = UUID_TO_BIN(?)", checkout, "approve");
+		user.request("POST", "/me/subscription/cancel", null, 200, UUID.randomUUID().toString());
+		assertThat(jdbc.sql("SELECT CONCAT(status, ' ', cancel_at_period_end) FROM subscriptions WHERE id = UUID_TO_BIN(?)").param(id)
+			.query(String.class).single()).isEqualTo("past_due 1");
+		JsonNode done = awaitStatus(user, checkout, "succeeded");
+		assertThat(toss.approved()).isEqualTo(approved + 1);
+		assertThat(done.path("subscription").path("status").asString()).isEqualTo("active");
+		assertThat(done.path("subscription").path("cancelAtPeriodEnd").asBoolean()).isTrue();
+		assertThat(jdbc.sql("SELECT CONCAT(subscription_id = UUID_TO_BIN(?), ' ', state) FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)")
+			.params(id, checkout).query(String.class).single()).isEqualTo("1 done");
+
+		// 거절되면 재시도를 기다리지 않고 바로 끝난다
+		Browser declined = signup("카드 결제 거절 중 해지");
+		String other = retrying(declined);
+		JsonNode again = declined.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String second = again.path("checkout").path("id").asString();
+		toss.delayNextApprove(Duration.ofSeconds(2), false);
+		declined.request("POST", "/billing/checkouts/" + second + "/confirm", register(again, "decline"), 202);
+		awaitValue("SELECT step FROM checkout_sessions WHERE id = UUID_TO_BIN(?)", second, "approve");
+		declined.request("POST", "/me/subscription/cancel", null, 200, UUID.randomUUID().toString());
+		awaitStatus(declined, second, "succeeded");
+		awaitValue("SELECT ended_reason FROM subscriptions WHERE id = UUID_TO_BIN(?)", other, "canceled");
+		assertThat(declined.get("/me/subscription").path("status").asString()).isEqualTo("free");
+	}
+
+	@Test
+	void cardChangesDoNotChargeAnEndedPeriod() throws Exception {
+		Browser user = signup("기간이 지난 카드 결제");
+		String id = retrying(user);
+		int approved = toss.approved();
+		JsonNode started = user.post("/billing/checkouts", Map.of("kind", "card_change"), 201);
+		String checkout = started.path("checkout").path("id").asString();
+		// 첫 승인이 결과 불명으로 끝나 다시 시도하기 전에 서버가 멈춰 기간이 지난 경우다
+		toss.failNextApprove(500, "FAILED_INTERNAL_SYSTEM_PROCESSING");
+		user.request("POST", "/billing/checkouts/" + checkout + "/confirm", register(started, "success"), 202);
+		awaitValue("SELECT step FROM checkout_sessions WHERE id = UUID_TO_BIN(?) AND attempts >= 1", checkout, "approve");
+		jdbc.sql("""
+				UPDATE subscriptions SET current_period_start = UTC_TIMESTAMP(6) - INTERVAL 1 MONTH,
+				       current_period_end = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND
+				WHERE id = UUID_TO_BIN(?)
+				""").param(id).update();
+		JsonNode done = awaitStatus(user, checkout, "succeeded");
+		assertThat(done.path("checkout").path("amountMinor").asLong()).isZero();
+		assertThat(done.path("checkout").path("failure").isNull()).isTrue();
+		assertThat(toss.approved()).isEqualTo(approved);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)").param(checkout)
+			.query(Long.class).single()).isZero();
+	}
+
+	@Test
 	void cardChangesAreRefusedWhileRefunding() throws Exception {
 		Browser user = signup("환불 중 카드 변경");
 		confirmed(user);
