@@ -10,6 +10,8 @@ public enum ErrorCode {
 	CHALLENGE_EXPIRED(410, false, "인증 코드가 만료됐어요."),
 	RATE_LIMITED(429, true, "잠시 후 다시 시도해 주세요."),
 	USAGE_LIMIT_EXCEEDED(403, false, "이번 기간에 쓸 수 있는 양을 모두 썼어요."),
+	BILLING_CHECKOUT_IN_PROGRESS(409, true, "진행 중인 결제가 끝난 뒤 다시 시도해 주세요."),
+	BILLING_CHECKOUT_EXPIRED(409, false, "결제 시간이 지났어요. 처음부터 다시 시도해 주세요."),
 	REQUIRED_CONSENT(422, false, "필수 약관에 동의해 주세요."),
 	LEGAL_DOCUMENTS_UNAVAILABLE(503, false, "가입 약관을 준비하고 있어요."),
 	ONBOARDING_REQUIRED(403, false, "가입 정보를 먼저 입력해 주세요."),
