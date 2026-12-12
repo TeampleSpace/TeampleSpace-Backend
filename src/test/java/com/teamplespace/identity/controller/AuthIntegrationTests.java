@@ -231,6 +231,16 @@ class AuthIntegrationTests {
 		new Browser(publicAddress());
 	}
 
+	// 구간 중간에 한도를 넘기면 구간이 끝날 때까지 남은 시간을 알려 준다
+	@Test void rateLimitRetryAfterIsTheRemainingWindow() throws Exception {
+		String address=publicAddress();
+		for(int i=0;i<12;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);
+		jdbc.sql("UPDATE auth_rate_limits SET window_started_at=window_started_at-INTERVAL 1800 SECOND WHERE bucket_hash=?").param(secrets.hash("anon-ip:"+address)).update();
+		var refused=mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse();
+		assertCode(refused,429,"RATE_LIMITED");
+		assertThat(Integer.parseInt(refused.getHeader("Retry-After"))).isBetween(1790,1800);
+	}
+
 	@Test void socialLoginStartSharesTheAnonymousSessionLimit() throws Exception {
 		String address=publicAddress();
 		for(int i=0;i<12;i++)assertThat(mvc.perform(get("/v1/auth/bootstrap").with(r->{r.setRemoteAddr(address);return r;})).andReturn().getResponse().getStatus()).isEqualTo(200);

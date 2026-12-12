@@ -5,6 +5,7 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -243,7 +244,11 @@ public class AuthService {
 		if (start.plusSeconds(seconds).isBefore(Instant.now())) {
 			jdbc.sql("UPDATE auth_rate_limits SET requests=1,window_started_at=UTC_TIMESTAMP(6) WHERE bucket_hash=?").param(hash).update();
 		} else {
-			if (((Number) state.get("requests")).intValue() >= max) throw new ApiException(ErrorCode.RATE_LIMITED, seconds);
+			if (((Number) state.get("requests")).intValue() >= max) {
+				// 구간이 끝날 때까지 남은 초를 올림해 알려 준다
+				long left = Duration.between(Instant.now(), start.plusSeconds(seconds)).toMillis();
+				throw new ApiException(ErrorCode.RATE_LIMITED, (int) Math.max(1, (left + 999) / 1000));
+			}
 			jdbc.sql("UPDATE auth_rate_limits SET requests=requests+1 WHERE bucket_hash=?").param(hash).update();
 		}
 	}

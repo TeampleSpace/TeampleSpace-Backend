@@ -17,6 +17,21 @@
 - 오류 코드 `BILLING_SUBSCRIPTION_NOT_ACTIVE`(409, 구독이 없거나 결제가 밀린 구독), `BILLING_PAYMENT_METHOD_REQUIRED`(409, 저장한 카드가 없음)를 더했다
 - 예제 `subscription-cancel-scheduled.json`, `subscription-downgrade-scheduled.json`, `upgrade-quote.json`, `checkout-upgrade.json`을 추가했다
 
+## 2026-12-12 요청 제한의 다시 시도 시간
+
+- 시간당 요청 제한을 넘은 429 `RATE_LIMITED`의 `Retry-After`는 이제 제한 구간이 끝날 때까지 남은 초다. 1보다 작으면 1이다. 전에는 남은 시간과 관계없이 구간 길이 3600을 돌려줬다
+- 인증 코드 요청, 익명 세션 발급, 소셜 로그인 시작, 자료 조사와 출처 대조, AI 수정 제안, 발표 대본, 결제 시작의 시간당 제한에 같이 적용된다
+- 응답 형식과 오류 코드는 바뀌지 않는다
+
+## 2026-12-12 프로젝트 이미지 목록
+
+기준 커밋은 `d4e868c`다.
+
+- `GET /v1/projects/{projectId}/images`를 더했다. 슬라이드에 이미지를 놓을 때 고를 목록으로, 이미지 요소 추가가 받는 파일과 같은 기준인 이 프로젝트의 PNG, JPEG, WebP 중 지운 자료의 원본이 아닌 것만 최근 것부터 나온다. 메모 이미지, 조사 저장 때 복사한 이미지, 이미지 파일 자료의 원본이 모두 나오고 GIF는 나오지 않는다
+- 응답은 `stage-2.schema.json`의 `ProjectImageList`다. 항목은 `fileObjectId`, `url`, `fileName`, `mimeType`, `sizeBytes`, `createdAt`, `materialId`이고 `fileName`은 올린 파일이 아니면 null, `materialId`는 이미지 파일 자료의 원본이 아니면 null이다
+- 활성 팀원만 조회하고 팀원이 아니면 `NOT_FOUND`다. limit은 기본 30, 최대 100이고 cursor는 앞 페이지 마지막 `fileObjectId`다. 틀린 cursor는 `INVALID_CURSOR`다
+- 예제 `project-image-list.json`을 더했다. 오류 코드는 바뀌지 않는다
+
 ## 2026-12-12 정기 결제와 실패 재시도
 
 기준 커밋은 `8666123`다.
