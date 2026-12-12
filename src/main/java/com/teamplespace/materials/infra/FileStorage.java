@@ -6,14 +6,18 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -99,6 +103,36 @@ public class FileStorage {
 		catch (IOException ex) {
 			throw new UncheckedIOException(ex);
 		}
+	}
+
+	// folder 아래에서 수정 시각이 before보다 이른 일반 파일을 max개까지 지운다. 링크는 따라가지도 지우지도 않는다
+	public int deleteOlderThan(String folder, Instant before, int max) {
+		Path base = path(folder);
+		if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) {
+			return 0;
+		}
+		int deleted = 0;
+		try (Stream<Path> files = Files.walk(base)) {
+			for (Path file : (Iterable<Path>) files::iterator) {
+				if (deleted >= max) {
+					break;
+				}
+				try {
+					var attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+					if (attributes.isRegularFile() && attributes.lastModifiedTime().toInstant().isBefore(before)
+							&& Files.deleteIfExists(file)) {
+						deleted++;
+					}
+				}
+				catch (NoSuchFileException ex) {
+					// 다른 요청이 먼저 지운 파일
+				}
+			}
+		}
+		catch (IOException ex) {
+			throw new UncheckedIOException(ex);
+		}
+		return deleted;
 	}
 
 	public long size(String key) {
