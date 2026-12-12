@@ -135,19 +135,26 @@ public class RenewalService {
 			return true;
 		}
 		int index = due.index();
-		if (due.status().equals("active")) {
-			// 다음 기간은 처음 시작한 시각에서 센다. 서버가 오래 멈췄으면 지난 기간은 건너뛰고 지금이 든 기간을 결제한다
+		int retries = due.retries();
+		String status = due.status();
+		// 다음 기간은 처음 시작한 시각에서 센다. 서버가 오래 멈췄으면 재시도 중이던 기간도 지난 기간은 건너뛰고
+		// 지금이 든 기간을 처음부터 결제한다
+		if (status.equals("active") || !start(due.anchor(), index + 1).isAfter(now)) {
 			index++;
 			while (!start(due.anchor(), index + 1).isAfter(now)) {
 				index++;
 			}
+			retries = 0;
+			status = "active";
 		}
 		jdbc.sql("""
-				UPDATE subscriptions SET period_index = :index, current_period_start = :start, current_period_end = :end,
-				       next_charge_at = NULL
+				UPDATE subscriptions SET status = :status, period_index = :index, retry_count = :retries,
+				       current_period_start = :start, current_period_end = :end, next_charge_at = NULL
 				WHERE id = UUID_TO_BIN(:id)
 				""")
+			.param("status", status)
 			.param("index", index)
+			.param("retries", retries)
 			.param("start", utc(start(due.anchor(), index)))
 			.param("end", utc(start(due.anchor(), index + 1)))
 			.param("id", due.id().toString())
@@ -161,7 +168,7 @@ public class RenewalService {
 			.param("id", UUID.randomUUID().toString())
 			.param("user", due.user().toString())
 			.param("subscription", due.id().toString())
-			.param("orderId", "r" + due.id().toString().replace("-", "") + "-" + index + "-" + (due.retries() + 1))
+			.param("orderId", "r" + due.id().toString().replace("-", "") + "-" + index + "-" + (retries + 1))
 			.param("amount", due.amountMinor())
 			.param("now", utc(now))
 			.update();

@@ -10,9 +10,10 @@ ALTER TABLE subscriptions
     ADD KEY subscriptions_charge_idx (status, next_charge_at),
     ADD CONSTRAINT subscriptions_ended_reason_check CHECK (ended_reason IN ('payment_failed', 'canceled', 'refunded'));
 
+-- 해지를 예약한 구독도 기간 끝에 작업기가 끝내도록 다음 결제 시각을 둔다
 UPDATE subscriptions
 SET billing_anchor = current_period_start,
-    next_charge_at = IF(status IN ('active', 'past_due') AND cancel_at_period_end = FALSE, current_period_end, NULL);
+    next_charge_at = IF(status IN ('active', 'past_due'), current_period_end, NULL);
 
 ALTER TABLE subscriptions MODIFY billing_anchor DATETIME(6) NOT NULL;
 
