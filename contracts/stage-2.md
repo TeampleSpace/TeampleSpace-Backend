@@ -170,7 +170,7 @@
 - PNG, JPEG, GIF, WebP를 한 장에 10MB까지 받는다. SVG는 받지 않는다. 형식과 한도는 `uploadTypes`의 kind image 항목으로 알린다
 - 이미지 등록은 활성 팀원만 할 수 있고 `Idempotency-Key`가 필수다. 실제 크기, 체크섬과 파일 내용의 형식을 검사해 다르면 `UPLOAD_REJECTED`다. 자료 파일로 준비한 업로드로 이미지를 등록하거나 그 반대면 `VALIDATION_FAILED`다
 - 메모 본문에는 `![설명](/v1/projects/{projectId}/images/{fileObjectId})`로 넣는다
-- 이미지 받기는 그 프로젝트의 활성 팀원만 할 수 있다. 팀원이 아니거나 다른 프로젝트의 주소면 `NOT_FOUND`다. 확인한 형식의 `Content-Type`과 `X-Content-Type-Options: nosniff`로 응답하고 캐시는 매번 다시 확인한다
+- 이미지 받기는 그 프로젝트의 활성 팀원만 할 수 있다. 메모 이미지, 조사 저장 때 복사한 이미지, 이미지 파일 자료의 원본을 받는다. 팀원이 아니거나 다른 프로젝트의 주소면 `NOT_FOUND`다. 지운 자료의 원본이면 `MATERIAL_DELETED`다. 확인한 형식의 `Content-Type`과 `X-Content-Type-Options: nosniff`로 응답하고 캐시는 매번 다시 확인한다
 
 ## 팀 메모
 

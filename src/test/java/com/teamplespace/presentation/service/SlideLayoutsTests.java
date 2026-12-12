@@ -65,6 +65,54 @@ class SlideLayoutsTests {
 		assertThat(problems).as(problems.size() + "건").isEmpty();
 	}
 
+	// 발표 생성이 놓는 근거 이미지는 모든 배치에서 캔버스를 덮는 배경 말고는 어떤 요소와도 겹치지 않는다
+	@Test
+	void evidenceImagesTakeOnlyFreeSpace() {
+		List<String> problems = new ArrayList<>();
+		Map<String, int[]> placed = new LinkedHashMap<>();
+		for (var theme : themes().entrySet()) {
+			for (var deck : Map.of("sample", sample(), "longest", longest(), "few", few(), "chart", sample(true),
+					"charts", charts(), "diagrams", diagrams()).entrySet()) {
+				List<Slide> slides = SlideLayouts.build(json, deck.getValue(), theme.getValue(), sources(deck.getValue()));
+				for (Slide slide : slides) {
+					for (int[] ratio : List.of(new int[] { 4, 3 }, new int[] { 1, 1 }, new int[] { 3, 4 }, new int[] { 16, 9 })) {
+						int[] spot = PresentationGeneration.spot(slide.elements(), ratio[0] * 100, ratio[1] * 100);
+						int[] count = placed.computeIfAbsent(slide.layout(), key -> new int[2]);
+						count[1]++;
+						if (spot == null) {
+							continue;
+						}
+						count[0]++;
+						String name = theme.getKey() + " " + deck.getKey() + " " + slide.layout() + " " + ratio[0] + ":" + ratio[1];
+						if (spot[0] < 0 || spot[1] < 0 || spot[0] + spot[2] > SlideLayouts.WIDTH
+								|| spot[1] + spot[3] > SlideLayouts.HEIGHT) {
+							problems.add(name + " 캔버스 밖");
+						}
+						if (Math.abs(spot[2] * ratio[1] - spot[3] * ratio[0]) > Math.max(ratio[0], ratio[1])) {
+							problems.add(name + " 비율");
+						}
+						for (Element e : slide.elements()) {
+							boolean background = e.x() <= 0 && e.y() <= 0 && e.width() >= SlideLayouts.WIDTH
+									&& e.height() >= SlideLayouts.HEIGHT;
+							if (!background && spot[0] < e.x() + e.width() && e.x() < spot[0] + spot[2]
+									&& spot[1] < e.y() + e.height() && e.y() < spot[1] + spot[3]) {
+								problems.add(name + " " + e.type() + " 겹침");
+							}
+						}
+					}
+				}
+			}
+		}
+		System.out.println("근거 이미지가 놓인 비율 " + placed.entrySet().stream()
+			.map(entry -> entry.getKey() + " " + entry.getValue()[0] + "/" + entry.getValue()[1]).toList());
+		assertThat(problems).as(problems.size() + "건").isEmpty();
+		// 빈 슬라이드는 오른쪽 아래에 가장 크게, 빈 자리가 없으면 놓지 않는다
+		assertThat(PresentationGeneration.spot(List.of(), 40, 30)).containsExactly(832, 372, 400, 300);
+		Element full = new Element("text", 1, 1, SlideLayouts.WIDTH - 2, SlideLayouts.HEIGHT - 2, json.createObjectNode(),
+				json.createObjectNode());
+		assertThat(PresentationGeneration.spot(List.of(full), 40, 30)).isNull();
+	}
+
 	@Test
 	void sampleDeckUsesEachFamilyLayout() {
 		for (var theme : themes().entrySet()) {

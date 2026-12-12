@@ -193,7 +193,7 @@
       }
     },
     "ImageContent": {
-      "description": "이미지는 확정된 파일 식별자로만 참조한다. 임의 외부 URL은 넣지 않는다",
+      "description": "이미지는 이 프로젝트에 올린 파일 식별자로만 참조한다. 임의 외부 URL은 넣지 않는다. 응답에는 url과 materialId가 늘 담긴다",
       "type": "object",
       "additionalProperties": false,
       "required": ["fileObjectId", "alt"],
@@ -201,9 +201,14 @@
         "fileObjectId": { "$ref": "#/$defs/Uuid" },
         "alt": { "type": "string" },
         "crop": { "$ref": "#/$defs/Crop" },
-        "assetUrl": {
-          "description": "읽기 응답에만 붙는 임시 주소. 저장 요청에 넣지 않고 서버도 저장하지 않는다",
-          "type": "string"
+        "url": {
+          "description": "프로젝트 이미지 받기 주소. 서버가 정하며 요청에 넣어도 저장한 값을 쓴다",
+          "type": "string",
+          "pattern": "^/v1/projects/[0-9a-f-]{36}/images/[0-9a-f-]{36}$"
+        },
+        "materialId": {
+          "description": "발표 생성이 근거 자료에서 놓은 이미지의 자료. 직접 넣은 이미지는 null. 서버가 정한다",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/Uuid" }]
         }
       }
     },
