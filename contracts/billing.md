@@ -78,7 +78,7 @@
 결제한 뒤 7일 안이고 그 뒤로 AI 작업을 쓰지 않았으면 전액 환불하고 무료로 돌아간다. 부분 환불은 없다.
 
 - 내 구독 조회의 `refund`가 판단이다. 구독 중이 아니면 null이고 `{ eligible, reason, deadline, status }`다. 기준 결제는 구독 시작이나 정기 결제의 가장 최근 승인이고 `deadline`은 그 7일 뒤다. 상위 변경 차액은 기준이 아니고 기준 뒤에 낸 차액은 같이 환불한다
-- `eligible`이 false인 이유 `reason`은 기한이 지났으면 `period_passed`, 기준 결제 뒤에 사용량 한도에서 차감되는 AI 작업을 요청했으면 `used`다. 실패하거나 취소된 작업은 세지 않는다. 처리 중이거나 앞 환불이 실패했으면 null이다
+- `eligible`이 false인 이유 `reason`은 기한이 지났으면 `period_passed`, 기준 결제 뒤에 사용량 한도에서 차감되는 AI 작업을 요청했으면 `used`, 환불 요청 없이 토스에서 기준 결제가 취소되었으면 `canceled`다. 실패하거나 취소된 작업은 세지 않는다. 처리 중이거나 앞 환불이 실패했으면 null이다
 - `status`는 환불을 처리하는 중이면 `processing`, 토스에서 취소를 거절해 실패했으면 `failed`이고 그 밖에는 null이다. 실패한 환불은 다시 요청할 수 없어 문의로 처리한다
 - 환불 `POST /v1/me/subscription/refund`는 본문 없이 `Idempotency-Key`와 함께 보낸다. 202 `{ subscription }`이 바로 오고 `refund.status`가 `processing`이다. 내 구독 조회를 2초 간격으로 불러 `status`가 `free`이고 `lastEnded.reason`이 `refunded`면 끝난 것이다
 - 처리 중에 다시 보내도 새로 환불하지 않고 같은 형식으로 답한다. 연달아 누르거나 토스 취소 웹훅이 함께 와도 결제마다 취소는 한 번이다
