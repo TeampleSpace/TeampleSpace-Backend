@@ -1,10 +1,15 @@
 package com.teamplespace.materials.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -24,6 +29,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.teamplespace.contracts.ContractSchemas;
+import com.teamplespace.materials.infra.FileStorage;
 import com.teamplespace.materials.infra.LinkFetcher;
 import com.teamplespace.processing.service.JobQueue;
 import com.teamplespace.support.HttpIntegrationSupport;
@@ -47,6 +53,9 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 
 	@MockitoSpyBean
 	private LinkFetcher fetcher;
+
+	@MockitoSpyBean
+	private FileStorage storage;
 
 	@Autowired
 	private JobQueue jobs;
@@ -108,6 +117,33 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		assertThat(image.statusCode()).isEqualTo(200);
 		assertThat(image.body()).isEqualTo(png);
 		assertThat(outsider.raw("GET", copied.group(1), null, Map.of()).statusCode()).isEqualTo(404);
+	}
+
+	@Test
+	void imageCopyFailureDropsOnlyThatImageAndKeepsTheMemo() throws Exception {
+		Browser owner = signup("복사 실패 소유자");
+		String project = createProject(owner, "복사 실패");
+		var out = new java.io.ByteArrayOutputStream();
+		javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(5, 3, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", out);
+		doReturn(new LinkFetcher.Image(out.toByteArray(), "image/png")).when(fetcher).fetchImage("https://images.example/chart.png");
+		withImages.set(true);
+
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode queued = owner.request("POST", path, Map.of("topic", "대학생 AI 활용"), 202, UUID.randomUUID().toString());
+		jobs.run(claim(queued));
+		assertThat(owner.get(jobPath(queued)).path("resultRef").path("images")).hasSize(1);
+		doThrow(new UncheckedIOException(new IOException("disk full"))).when(storage).promote(anyString(), startsWith("images/"));
+		try {
+			JsonNode saved = owner.post(path + "/" + queued.path("id").asString() + "/apply", Map.of("title", "이미지 없는 자료"), 200);
+			String markdown = owner.get("/materials/" + saved.path("material").path("id").asString() + "/source")
+				.path("markdown").asString();
+			assertThat(markdown).doesNotContain("![", "이미지 출처").contains("## 출처");
+			assertThat(jdbc.sql("SELECT COUNT(*) FROM file_objects WHERE project_id = UUID_TO_BIN(?) AND purpose = 'research_image'")
+				.param(project).query(Integer.class).single()).isZero();
+		}
+		finally {
+			doCallRealMethod().when(storage).promote(anyString(), anyString());
+		}
 	}
 
 	private static String secretImage() {
