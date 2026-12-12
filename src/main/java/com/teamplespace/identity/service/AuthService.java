@@ -14,7 +14,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.ResponseCookie;
@@ -35,6 +39,10 @@ import jakarta.servlet.http.HttpServletResponse;
 public class AuthService {
 
 	public static final String COOKIE = "teamplespace_session";
+	private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+
+	private static final AtomicBoolean PROXY_SEEN = new AtomicBoolean();
+
 	private static final Pattern IPV4 = Pattern.compile("((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])");
 	public record Session(UUID id, UUID userId, String token, Instant expiresAt) { }
 	private final JdbcClient jdbc;
@@ -89,12 +97,7 @@ public class AuthService {
 	public Map<String, Object> bootstrap(HttpServletRequest request, HttpServletResponse response) {
 		if (!settings.configured()) throw new ApiException(ErrorCode.PROVIDER_UNAVAILABLE, 60);
 		Session session = session(request);
-		if (session == null) {
-			// 쿠키를 버려도 같은 주소에서는 익명 세션을 계속 받지 못한다
-			String client = clientKey(request, settings.proxySecret());
-			if (client != null) rateLimit("anon-ip:" + client, 120, 3600);
-			session = createSession(null, response);
-		}
+		if (session == null) session = createAnonymousSession(request, response);
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("status", session.userId() == null ? "anonymous" : "authenticated");
 		result.put("csrfToken", secrets.csrf(session.token()));
@@ -107,7 +110,14 @@ public class AuthService {
 		return result;
 	}
 
-	public Session createSession(UUID userId, HttpServletResponse response) {
+	// 익명 세션은 모두 여기서 만든다. 쿠키를 버려도 같은 주소에서는 계속 받지 못한다
+	public Session createAnonymousSession(HttpServletRequest request, HttpServletResponse response) {
+		String client = clientKey(request, settings.proxySecret());
+		if (client != null) rateLimit("anon-ip:" + client, 120, 3600);
+		return createSession(null, response);
+	}
+
+	private Session createSession(UUID userId, HttpServletResponse response) {
 		UUID id = UUID.randomUUID();
 		String token = secrets.token();
 		Instant expires = Instant.now().plusSeconds(userId == null ? 3600 : 604800);
@@ -163,6 +173,8 @@ public class AuthService {
 			String given = request.getHeader("x-origin-secret");
 			if (given != null && MessageDigest.isEqual(given.getBytes(StandardCharsets.UTF_8), proxySecret.getBytes(StandardCharsets.UTF_8))) {
 				InetAddress visitor = ipLiteral(request.getHeader("x-real-ip"));
+				// 운영에서 Vercel 헤더가 도착하는지 한 번만 남긴다. 값은 남기지 않는다
+				if (PROXY_SEEN.compareAndSet(false, true)) log.info("프록시 비밀이 맞는 요청을 처음 받았습니다. 방문자 주소 헤더 {}", visitor == null ? "없음" : "있음");
 				if (visitor != null) return addressKey(visitor);
 			}
 			// 비밀 없이 들어온 요청은 원격 주소 하나로 묶는다
