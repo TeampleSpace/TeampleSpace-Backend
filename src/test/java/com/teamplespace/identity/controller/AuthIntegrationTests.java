@@ -34,6 +34,7 @@ import com.teamplespace.identity.service.AuthSecrets;
 import com.teamplespace.identity.service.AuthService;
 import com.teamplespace.identity.service.ChallengeMail;
 import com.teamplespace.identity.service.OAuthGateway;
+import com.teamplespace.platform.cleanup.ExpiredDataCleanup;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
 
@@ -64,6 +65,7 @@ class AuthIntegrationTests {
 	@Autowired JdbcClient jdbc;
 	@Autowired AuthService auth;
 	@Autowired AuthSecrets secrets;
+	@Autowired ExpiredDataCleanup cleanup;
 	@LocalServerPort int port;
 	@MockitoBean ChallengeMail mail;
 	@MockitoBean OAuthGateway oauth;
@@ -202,6 +204,14 @@ class AuthIntegrationTests {
 	}
 
 	// 용도를 빼면 입력 오류다
+	// 정리가 돌아도 만료된 지 하루가 안 된 코드는 남아 만료로 알린다
+	@Test void recentlyExpiredChallengeSurvivesCleanup() throws Exception {
+		var browser=new Browser();String id=browser.challenge("login");
+		jdbc.sql("UPDATE auth_challenges SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR WHERE id=UUID_TO_BIN(?)").param(id).update();
+		cleanup.run();
+		assertCode(browser.send(post("/v1/auth/sessions"),Map.of("challengeId",id,"code",codes.get(browser.email))),410,"CHALLENGE_EXPIRED");
+	}
+
 	@Test void challengeWithoutPurposeIsAValidationError() throws Exception {
 		var browser=new Browser();
 		assertCode(browser.send(post("/v1/auth/challenges"),Map.of("email",browser.email)),422,"VALIDATION_FAILED");

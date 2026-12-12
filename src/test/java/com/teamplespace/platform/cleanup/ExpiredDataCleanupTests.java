@@ -40,6 +40,10 @@ class ExpiredDataCleanupTests {
 		String oldSession = session(-2 * DAY);
 		String oldChallenge = challenge(oldSession, -2 * DAY);
 		String oldTransaction = transaction(oldSession, -2 * DAY);
+		// 만료된 지 하루가 안 된 코드와 외부 로그인 기록은 만료 오류로 알리도록 남기고 그 세션도 남는다
+		String recentSession = session(-2 * HOUR);
+		String recentChallenge = challenge(recentSession, -HOUR);
+		String recentTransaction = transaction(recentSession, -HOUR);
 		String liveSession = session(DAY);
 		String liveChallenge = challenge(liveSession, 300);
 		// 막 만료된 세션에 아직 유효한 코드가 남아 있으면 코드가 만료될 때까지 둔다
@@ -67,6 +71,9 @@ class ExpiredDataCleanupTests {
 		assertThat(count("auth_sessions", "id", oldSession)).isZero();
 		assertThat(count("auth_challenges", "id", oldChallenge)).isZero();
 		assertThat(count("auth_transactions", "id", oldTransaction)).isZero();
+		assertThat(count("auth_sessions", "id", recentSession)).isOne();
+		assertThat(count("auth_challenges", "id", recentChallenge)).isOne();
+		assertThat(count("auth_transactions", "id", recentTransaction)).isOne();
 		assertThat(count("auth_sessions", "id", liveSession)).isOne();
 		assertThat(count("auth_challenges", "id", liveChallenge)).isOne();
 		assertThat(count("auth_sessions", "id", endingSession)).isOne();
