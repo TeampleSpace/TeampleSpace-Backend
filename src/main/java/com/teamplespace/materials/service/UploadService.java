@@ -237,18 +237,29 @@ public class UploadService {
 		return "/v1/projects/" + projectId + "/images/" + fileId;
 	}
 
-	// 프로젝트 이미지는 그 프로젝트의 활성 팀원만 받는다
+	// 자료 원본인데 그 자료가 모두 지워진 파일 f. 메모 이미지처럼 자료에 이어지지 않은 파일은 해당하지 않는다
+	public static final String DELETED_SOURCE = """
+			(EXISTS (SELECT 1 FROM materials m WHERE m.source_file_id = f.id)
+			 AND NOT EXISTS (SELECT 1 FROM materials m WHERE m.source_file_id = f.id AND m.deleted_at IS NULL))""";
+
+	// 프로젝트 이미지는 그 프로젝트의 활성 팀원만 받는다. 슬라이드에 놓은 이미지 자료의 원본도 같은 주소로 받고 지운 자료의 원본은 막는다
 	@Transactional(readOnly = true)
 	public StoredFile image(UUID actor, UUID projectId, UUID fileId) {
 		access.requireMember(projectId, actor);
-		return jdbc.sql("""
-				SELECT bucket_key, mime_type FROM file_objects
-				WHERE id = UUID_TO_BIN(?) AND project_id = UUID_TO_BIN(?) AND purpose IN ('image', 'research_image')
-				  AND state = 'ready'
-				""").params(fileId.toString(), projectId.toString())
-			.query((rs, n) -> new StoredFile(storage.path(rs.getString("bucket_key")), rs.getString("mime_type"), null))
-			.optional()
+		Map<String, Object> row = jdbc.sql("""
+				SELECT f.bucket_key, f.mime_type, %s AS deleted FROM file_objects f
+				WHERE f.id = UUID_TO_BIN(?) AND f.project_id = UUID_TO_BIN(?) AND f.state = 'ready'
+				  AND f.mime_type IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
+				""".formatted(DELETED_SOURCE)).params(fileId.toString(), projectId.toString())
+			.query()
+			.listOfRows()
+			.stream()
+			.findFirst()
 			.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+		if (((Number) row.get("deleted")).intValue() != 0) {
+			throw new ApiException(ErrorCode.MATERIAL_DELETED);
+		}
+		return new StoredFile(storage.path((String) row.get("bucket_key")), (String) row.get("mime_type"), null);
 	}
 
 	// 내 업로드이고 용도가 맞으며 전송을 마쳤는지 확인한다
