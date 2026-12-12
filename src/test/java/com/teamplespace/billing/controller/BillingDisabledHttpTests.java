@@ -51,4 +51,24 @@ class BillingDisabledHttpTests extends HttpIntegrationSupport {
 					"mimeType", "application/pdf", "sizeBytes", 20971520, "checksumSha256", "0".repeat(64)), 201);
 		}
 	}
+
+	// 결제가 꺼져 암호화 키가 없는 서버에서도 저장한 카드가 있는 사용자의 탈퇴가 끝나고 카드 정보를 비운다
+	@Test
+	void disabledBillingStillDeletesAccountsWithASavedCard() throws Exception {
+		Browser user = signup("꺼진 서버 탈퇴");
+		jdbc.sql("""
+				INSERT INTO billing_customers (id, user_id, provider, customer_key, billing_key_ciphertext, billing_key_iv,
+				                               billing_key_version, billing_key_hash, card_issuer_code, card_last4)
+				VALUES (UUID_TO_BIN(UUID()), UUID_TO_BIN(?), 'toss', UUID(), RANDOM_BYTES(48), RANDOM_BYTES(12), 1, RANDOM_BYTES(32),
+				        '61', '1234')
+				""").param(user.userId).update();
+		user.request("DELETE", "/me", Map.of("reauthProof", reauthProof(user), "confirmationText", "탈퇴"), 202);
+		assertThat(jdbc.sql("""
+				SELECT COUNT(*) FROM billing_customers
+				WHERE user_id = UUID_TO_BIN(?) AND billing_key_ciphertext IS NULL AND billing_key_hash IS NULL
+				  AND card_issuer_code IS NULL AND card_last4 IS NULL
+				""").param(user.userId).query(Long.class).single()).isOne();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_key_deletions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isZero();
+	}
 }
