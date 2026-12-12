@@ -5,6 +5,12 @@
 
 지금의 기준 커밋은 `f7bf33c`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-12 요금제 사용량 한도 적용
+
+- 구독이 켜져 있으면 작업 등록, 프로젝트 생성, 업로드 준비에서 한도를 확인한다. 넘으면 아무것도 만들지 않고 `USAGE_LIMIT_EXCEEDED`(403)다
+- `ErrorResponse`의 error에 `metric`, `limit`, `used`, `resetsAt`, `planKey`가 추가됐다. 이 오류에서만 오고 프로젝트 수와 용량의 `resetsAt`은 null이다. 예제는 `error-usage-limit-exceeded.json`이다
+- 같은 멱등키로 다시 보낸 요청은 다시 세지 않는다. 구독이 꺼져 있으면 지금처럼 한도를 적용하지 않는다
+
 ## 2026-12-12 요금제와 내 구독 조회
 
 - `GET /v1/billing/plans`와 `GET /v1/me/subscription`을 추가했다. 형식은 `billing.schema.json`의 `BillingPlans`, `Subscription`이고 설명은 `billing.md`에 있다
