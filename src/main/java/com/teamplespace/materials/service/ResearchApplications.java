@@ -169,7 +169,11 @@ public class ResearchApplications {
 			throw new ApiException(ErrorCode.MATERIAL_STATE_CONFLICT);
 		}
 		if (job.result().has("appliedMaterialId")) {
-			return Map.of("material", materials.get(actor, UUID.fromString(job.result().get("appliedMaterialId").asString())));
+			UUID applied = UUID.fromString(job.result().get("appliedMaterialId").asString());
+			// 저장한 자료가 지워졌으면 제목을 받아 새로 저장한다
+			if (targetOf(job.snapshot()) != null || body == null || !body.has("title") || !materials.find(applied, false).deleted()) {
+				return Map.of("material", materials.get(actor, applied));
+			}
 		}
 		if (targetOf(job.snapshot()) != null) {
 			throw new ApiException(ErrorCode.MATERIAL_STATE_CONFLICT);
@@ -226,6 +230,27 @@ public class ResearchApplications {
 				return;
 			}
 			materials.saveNote(actor, id, new MaterialService.NoteRequest(version, value));
+		}
+		result.put("appliedMaterialId", id.toString());
+	}
+
+	// 대화에서 저장을 요청한 답변을 완료 트랜잭션에서 메모 자료로 만든다
+	// 그대로 저장하면 앞선 작업을 잠가 추가 버튼과 같은 자료를 쓴다
+	void save(JobQueue.Job job, UUID previousJobId, String title, ObjectNode result, boolean asIs) {
+		if (asIs) {
+			JsonNode previous = json.readTree(jdbc.sql("SELECT CAST(result_ref AS CHAR) FROM jobs WHERE id = UUID_TO_BIN(?) FOR UPDATE")
+				.param(previousJobId.toString()).query(String.class).single());
+			// 지워진 자료는 다시 만든다
+			if (previous.has("appliedMaterialId")
+					&& !materials.find(UUID.fromString(previous.get("appliedMaterialId").asString()), false).deleted()) {
+				result.set("appliedMaterialId", previous.get("appliedMaterialId"));
+				return;
+			}
+		}
+		UUID id = materials.insertMemo(job.requesterId(), job.projectId(), title, markdown(result), "research");
+		if (asIs) {
+			jdbc.sql("UPDATE jobs SET result_ref = JSON_SET(result_ref, '$.appliedMaterialId', ?) WHERE id = UUID_TO_BIN(?)")
+				.params(id.toString(), previousJobId.toString()).update();
 		}
 		result.put("appliedMaterialId", id.toString());
 	}

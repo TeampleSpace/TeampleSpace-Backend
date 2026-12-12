@@ -663,5 +663,10 @@
     "example": "material-research-result.json",
     "schema": "stage-2.schema.json#/$defs/MaterialResearchResult",
     "valid": true
+  },
+  {
+    "example": "material-research-save-result.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialResearchResult",
+    "valid": true
   }
 ]

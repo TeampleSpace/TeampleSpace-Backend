@@ -34,6 +34,9 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 	private static final AtomicInteger calls = new AtomicInteger();
 	private static final AtomicBoolean searched = new AtomicBoolean();
 	private static final AtomicReference<JsonNode> providerRequest = new AtomicReference<>();
+	private static final AtomicInteger intentCalls = new AtomicInteger();
+	private static final AtomicReference<JsonNode> intentRequest = new AtomicReference<>();
+	private static final AtomicReference<String> intentReply = new AtomicReference<>();
 	private static final HttpServer provider = startProvider();
 
 	@Autowired
@@ -53,6 +56,9 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		calls.set(0);
 		searched.set(true);
 		providerRequest.set(null);
+		intentCalls.set(0);
+		intentRequest.set(null);
+		intentReply.set(intent("research", "", ""));
 	}
 
 	@AfterAll
@@ -322,6 +328,163 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		assertThat(providerRequest.get().path("max_output_tokens").asInt()).isEqualTo(12000);
 	}
 
+	@Test
+	void savingFromTheConversationStoresThePreviousAnswerOnce() throws Exception {
+		Browser owner = signup("대화 저장 소유자");
+		Browser member = signup("대화 저장 팀원");
+		String project = createProject(owner, "대화 저장");
+		join(owner, member, project);
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode first = member.post(path, Map.of("topic", "연결 리스트"), 202);
+		jobs.run(claim(first));
+		JsonNode answer = member.get(jobPath(first)).path("resultRef");
+		calls.set(0);
+
+		intentReply.set(intent("save", "", ""));
+		JsonNode saved = followUp(member, path, first, "이 답변 저장해줘");
+		// 저장 요청은 웹 검색 없이 분류만 한다
+		assertThat(calls.get()).isZero();
+		assertThat(intentCalls.get()).isEqualTo(1);
+		assertThat(intentRequest.get().has("tools")).isFalse();
+		assertThat(intentRequest.get().path("text").path("format").path("name").asString()).isEqualTo("material_research_intent");
+		assertThat(saved.path("status").asString()).isEqualTo("succeeded");
+		JsonNode result = saved.path("resultRef");
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchResult",
+				json.writeValueAsString(result))).isEmpty();
+		assertThat(result.path("action").asString()).isEqualTo("save");
+		assertThat(result.path("markdown")).isEqualTo(answer.path("markdown"));
+		assertThat(result.path("sources")).isEqualTo(answer.path("sources"));
+		String materialId = saved.path("research").path("appliedMaterialId").asString();
+		assertThat(member.get(jobPath(first)).path("research").path("appliedMaterialId").asString()).isEqualTo(materialId);
+		JsonNode items = owner.get("/projects/" + project + "/materials").path("items");
+		assertThat(items).hasSize(1);
+		assertThat(items.get(0).path("id").asString()).isEqualTo(materialId);
+		// 제목을 말하지 않으면 가장 최근에 조사한 질문을 쓴다
+		assertThat(items.get(0).path("title").asString()).isEqualTo("연결 리스트");
+		assertThat(owner.get("/materials/" + materialId + "/source").path("markdown").asString()).contains("과제 조사에 많이 쓴다");
+
+		// 이미 저장한 답변은 새로 만들지 않는다
+		JsonNode again = followUp(member, path, first, "한 번 더 저장해줘");
+		assertThat(again.path("resultRef").path("action").asString()).isEqualTo("save");
+		assertThat(again.path("research").path("appliedMaterialId").asString()).isEqualTo(materialId);
+		assertThat(member.post(path + "/" + saved.path("id").asString() + "/apply", Map.of(), 200)
+				.path("material").path("id").asString()).isEqualTo(materialId);
+		assertThat(owner.get("/projects/" + project + "/materials").path("items")).hasSize(1);
+		assertThat(calls.get()).isZero();
+
+		// 저장한 자료를 지우면 같은 답변을 추가 버튼과 대화로 다시 저장할 수 있다
+		delete(member, materialId);
+		String apply = path + "/" + first.path("id").asString() + "/apply";
+		member.post(apply, Map.of(), 410);
+		String reapplied = member.post(apply, Map.of("title", "다시 저장"), 200).path("material").path("id").asString();
+		assertThat(reapplied).isNotEqualTo(materialId);
+		assertThat(member.get(jobPath(first)).path("research").path("appliedMaterialId").asString()).isEqualTo(reapplied);
+		delete(member, reapplied);
+		JsonNode resaved = followUp(member, path, first, "다시 저장해줘");
+		String resavedId = resaved.path("research").path("appliedMaterialId").asString();
+		assertThat(resavedId).isNotIn(materialId, reapplied);
+		assertThat(member.get(jobPath(first)).path("research").path("appliedMaterialId").asString()).isEqualTo(resavedId);
+		assertThat(owner.get("/projects/" + project + "/materials").path("items")).hasSize(1);
+	}
+
+	private static void delete(Browser member, String materialId) throws Exception {
+		long version = member.get("/materials/" + materialId).path("version").asLong();
+		member.request("DELETE", "/materials/" + materialId, Map.of("expectedVersion", version), 200);
+	}
+
+	@Test
+	void rewritingKeepsThePreviousSourcesAndSavesOnlyWhenAsked() throws Exception {
+		Browser owner = signup("형태 변경 소유자");
+		Browser member = signup("형태 변경 팀원");
+		String project = createProject(owner, "형태 변경");
+		join(owner, member, project);
+		String path = "/projects/" + project + "/research-jobs";
+		String materials = "/projects/" + project + "/materials";
+		JsonNode first = member.post(path, Map.of("topic", "연결 리스트"), 202);
+		jobs.run(claim(first));
+		JsonNode answer = member.get(jobPath(first)).path("resultRef");
+		calls.set(0);
+
+		// 앞선 출처는 두 개라 3번 인용은 지운다
+		intentReply.set(intent("save", "표로 정리", "| 항목 | 내용 |\n| --- | --- |\n| 활용 | 과제 조사 [1] |\n| 근거 | 없는 출처 [3] |"));
+		JsonNode table = followUp(member, path, first, "표로 바꿔서 표로 정리라는 제목으로 저장해줘");
+		JsonNode result = table.path("resultRef");
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchResult",
+				json.writeValueAsString(result))).isEmpty();
+		assertThat(result.path("action").asString()).isEqualTo("save");
+		assertThat(result.path("markdown").asString()).contains("| 활용 | 과제 조사 [1] |").doesNotContain("[3]");
+		assertThat(result.path("sources")).isEqualTo(answer.path("sources"));
+		String tableId = table.path("research").path("appliedMaterialId").asString();
+		assertThat(owner.get(materials).path("items").get(0).path("title").asString()).isEqualTo("표로 정리");
+		assertThat(owner.get("/materials/" + tableId + "/source").path("markdown").asString())
+			.contains("| 활용 | 과제 조사 [1] |").contains("https://example.com/survey").doesNotContain("[3]");
+		// 다시 쓴 본문을 저장했으므로 앞선 답변은 저장한 것으로 보지 않는다
+		assertThat(member.get(jobPath(first)).path("research").has("appliedMaterialId")).isFalse();
+
+		intentReply.set(intent("rewrite", "", "## 요약\n- 가이드가 있다 [2]"));
+		JsonNode summary = followUp(member, path, first, "짧게 요약해줘");
+		assertThat(summary.path("resultRef").path("action").asString()).isEqualTo("rewrite");
+		assertThat(summary.path("resultRef").path("markdown").asString()).isEqualTo("## 요약\n- 가이드가 있다 [2]");
+		assertThat(summary.path("resultRef").path("sources")).isEqualTo(answer.path("sources"));
+		assertThat(summary.path("research").has("appliedMaterialId")).isFalse();
+		assertThat(owner.get(materials).path("items")).hasSize(1);
+		JsonNode applied = member.post(path + "/" + summary.path("id").asString() + "/apply", Map.of("title", "요약"), 200)
+			.path("material");
+		assertThat(owner.get("/materials/" + applied.path("id").asString() + "/source").path("markdown").asString())
+			.contains("## 요약");
+		assertThat(owner.get(materials).path("items")).hasSize(2);
+
+		// 다시 쓴 본문이 비면 실패하고 자료를 만들지 않는다
+		intentReply.set(intent("rewrite", "", " "));
+		JsonNode empty = followUp(member, path, first, "더 짧게 바꿔줘");
+		assertThat(empty.path("status").asString()).isEqualTo("failed");
+		assertThat(empty.path("error").path("code").asString()).isEqualTo("JOB_RESEARCH_INVALID_RESULT");
+		assertThat(owner.get(materials).path("items")).hasSize(2);
+		assertThat(calls.get()).isZero();
+	}
+
+	@Test
+	void researchIntentSearchesAndUnreadableIntentFails() throws Exception {
+		Browser owner = signup("분류 실패 소유자");
+		Browser member = signup("분류 실패 팀원");
+		String project = createProject(owner, "분류 실패");
+		join(owner, member, project);
+		String path = "/projects/" + project + "/research-jobs";
+		JsonNode first = member.post(path, Map.of("topic", "연결 리스트"), 202);
+		jobs.run(claim(first));
+		calls.set(0);
+
+		JsonNode researched = followUp(member, path, first, "삽입 비용은 얼마야");
+		assertThat(intentCalls.get()).isEqualTo(1);
+		assertThat(calls.get()).isEqualTo(1);
+		assertThat(researched.path("resultRef").path("action").asString()).isEqualTo("research");
+		assertThat(json.readTree(providerRequest.get().path("input").asString()).path("previous")).hasSize(1);
+
+		// 분류 결과를 읽지 못하거나 분류 요청이 실패하면 웹 검색 없이 끝난다
+		intentReply.set("저장할게요");
+		JsonNode broken = followUp(member, path, first, "이거 저장해줘");
+		assertThat(broken.path("status").asString()).isEqualTo("failed");
+		assertThat(broken.path("error").path("code").asString()).isEqualTo("JOB_RESEARCH_INVALID_RESULT");
+		intentReply.set(null);
+		JsonNode unavailable = followUp(member, path, first, "이거 저장해줘");
+		assertThat(unavailable.path("status").asString()).isEqualTo("failed");
+		assertThat(unavailable.path("error").path("code").asString()).isEqualTo("JOB_RESEARCH_PROVIDER_UNAVAILABLE");
+		assertThat(intentCalls.get()).isEqualTo(3);
+		assertThat(calls.get()).isEqualTo(1);
+		assertThat(owner.get("/projects/" + project + "/materials").path("items")).isEmpty();
+	}
+
+	// 이어 묻는 조사를 등록하고 실행한 뒤 작업을 다시 읽는다
+	private JsonNode followUp(Browser member, String path, JsonNode previous, String topic) throws Exception {
+		JsonNode job = member.post(path, Map.of("topic", topic, "followUpJobId", previous.path("id").asString()), 202);
+		jobs.run(claim(job));
+		return member.get(jobPath(job));
+	}
+
+	private static String intent(String action, String title, String markdown) {
+		return PROVIDER_JSON.createObjectNode().put("action", action).put("title", title).put("markdown", markdown).toString();
+	}
+
 	private JobQueue.Claim claim(JsonNode job) {
 		jdbc.sql("UPDATE jobs SET priority = 1 WHERE id = UUID_TO_BIN(?)")
 			.param(job.path("id").asString()).update();
@@ -349,8 +512,23 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 	// 검색 도구가 연 주소와 인용 주소만 출처로 남는지 보려고 확인하지 않은 주소를 섞어 돌려준다
 	private static void reply(HttpExchange http) throws IOException {
 		try (http) {
+			JsonNode request = PROVIDER_JSON.readTree(http.getRequestBody());
+			// 도구가 없는 요청은 이어 묻는 말의 의도 분류다
+			if (!request.has("tools")) {
+				intentCalls.incrementAndGet();
+				intentRequest.set(request);
+				if (intentReply.get() == null) {
+					http.sendResponseHeaders(400, -1);
+					return;
+				}
+				var response = PROVIDER_JSON.createObjectNode().put("status", "completed");
+				response.putArray("output").addObject().put("type", "message").putArray("content").addObject()
+					.put("type", "output_text").put("text", intentReply.get());
+				send(http, response);
+				return;
+			}
 			calls.incrementAndGet();
-			providerRequest.set(PROVIDER_JSON.readTree(http.getRequestBody()));
+			providerRequest.set(request);
 			if (remainingFailures.getAndUpdate(value -> Math.max(value - 1, 0)) > 0) {
 				http.sendResponseHeaders(503, -1);
 				return;
@@ -382,10 +560,14 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 			if (searched.get()) {
 				content.putArray("annotations").addObject().put("type", "url_citation").put("url", "https://example.org/guide");
 			}
-			byte[] encoded = PROVIDER_JSON.writeValueAsString(response).getBytes(StandardCharsets.UTF_8);
-			http.getResponseHeaders().add("Content-Type", "application/json");
-			http.sendResponseHeaders(200, encoded.length);
-			http.getResponseBody().write(encoded);
+			send(http, response);
 		}
+	}
+
+	private static void send(HttpExchange http, JsonNode response) throws IOException {
+		byte[] encoded = PROVIDER_JSON.writeValueAsString(response).getBytes(StandardCharsets.UTF_8);
+		http.getResponseHeaders().add("Content-Type", "application/json");
+		http.sendResponseHeaders(200, encoded.length);
+		http.getResponseBody().write(encoded);
 	}
 }
