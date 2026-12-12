@@ -1538,6 +1538,16 @@ class BillingHttpTests extends HttpIntegrationSupport {
 			.path("checkout").path("status").asString()).isEqualTo("succeeded");
 		assertThat(toss.approved()).isEqualTo(approved + 1);
 		assertThat(done.path("checkout").path("amountMinor").asLong()).isEqualTo(3500);
+		// 결제 내역에는 새 카드로 한 밀린 결제가 승인된 결제로 나온다
+		JsonNode history = user.get("/billing/transactions");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/BillingTransactionList", history.toString())).isEmpty();
+		JsonNode paid = history.path("items").get(0);
+		assertThat(paid.path("kind").asString()).isEqualTo("payment");
+		assertThat(paid.path("status").asString()).isEqualTo("done");
+		assertThat(paid.path("amountMinor").asLong()).isEqualTo(3500);
+		assertThat(paid.path("description").asString()).isEqualTo("TeampleSpace basic 요금제 1개월");
+		assertThat(paid.path("receiptUrl").asString()).startsWith("https://");
+		assertThat(paid.path("testMode").asBoolean()).isTrue();
 		assertThat(done.path("checkout").path("failure").isNull()).isTrue();
 		JsonNode subscription = done.path("subscription");
 		assertThat(subscription.path("status").asString()).isEqualTo("active");
@@ -1569,6 +1579,16 @@ class BillingHttpTests extends HttpIntegrationSupport {
 			.param(id).query(String.class).single()).isEqualTo(before);
 		assertThat(jdbc.sql("SELECT CONCAT(state, ' ', failure_code, ' ', subscription_id = UUID_TO_BIN(?)) FROM billing_transactions WHERE checkout_session_id = UUID_TO_BIN(?)")
 			.params(id, checkout).query(String.class).single()).isEqualTo("failed BILLING_CARD_DECLINED 1");
+		// 결제 내역에는 거절된 밀린 결제가 실패한 결제로 나온다
+		JsonNode history = user.get("/billing/transactions");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/BillingTransactionList", history.toString())).isEmpty();
+		JsonNode failed = history.path("items").get(0);
+		assertThat(failed.path("kind").asString()).isEqualTo("payment");
+		assertThat(failed.path("status").asString()).isEqualTo("failed");
+		assertThat(failed.path("amountMinor").asLong()).isEqualTo(3500);
+		assertThat(failed.path("description").asString()).isEqualTo("TeampleSpace basic 요금제 1개월");
+		assertThat(failed.path("receiptUrl").isNull()).isTrue();
+		assertThat(failed.path("testMode").asBoolean()).isTrue();
 	}
 
 	// 첫 결제는 되고 정기 결제가 거절되는 카드로 구독해 재시도 중으로 만든다
