@@ -2,12 +2,14 @@ package com.teamplespace.billing.infra;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.function.Function;
 
 import org.springframework.stereotype.Component;
 
@@ -20,7 +22,7 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class TossClient {
 
-	public sealed interface Result permits Issued, Failure {
+	public sealed interface Result permits Issued, Paid, Failure {
 	}
 
 	public record Issued(String billingKey, String issuerCode, String cardNumber) implements Result {
@@ -29,6 +31,10 @@ public class TossClient {
 		public String toString() {
 			return "Issued[hidden]";
 		}
+	}
+
+	// 결제 객체에서 쓰는 값만 둔다. status가 DONE이면 승인된 결제다
+	public record Paid(String paymentKey, String orderId, String status, long totalAmount, String approvedAt) implements Result {
 	}
 
 	// unknown이면 토스에서 처리됐는지 알 수 없어 같은 멱등 키로 다시 부른다
@@ -52,10 +58,50 @@ public class TossClient {
 	// 카드 등록 창에서 받은 인증 키로 빌링키를 발급한다
 	public Result issueBillingKey(String authKey, String customerKey, String idempotencyKey) {
 		String body = json.createObjectNode().put("authKey", authKey).put("customerKey", customerKey).toString();
+		return send(request("/v1/billing/authorizations/issue", idempotencyKey).POST(HttpRequest.BodyPublishers.ofString(body)),
+				node -> {
+					String billingKey = text(node.path("billingKey"));
+					if (billingKey == null || billingKey.isBlank()) {
+						return new Failure(200, "INVALID_RESPONSE", false);
+					}
+					return new Issued(billingKey, text(node.path("card").path("issuerCode")), text(node.path("card").path("number")));
+				});
+	}
+
+	// 빌링키로 자동결제를 승인한다. 빌링키가 주소에 들어가므로 주소를 남기지 않는다
+	public Result approve(String billingKey, String customerKey, String orderId, long amount, String orderName,
+			String idempotencyKey) {
+		String body = json.createObjectNode().put("customerKey", customerKey).put("orderId", orderId).put("amount", amount)
+			.put("orderName", orderName).toString();
+		return send(request("/v1/billing/" + URLEncoder.encode(billingKey, StandardCharsets.UTF_8), idempotencyKey)
+			.POST(HttpRequest.BodyPublishers.ofString(body)), this::paid);
+	}
+
+	// 승인 결과를 모를 때 주문 번호로 결제를 찾는다. 없으면 404 NOT_FOUND_PAYMENT다
+	public Result paymentByOrderId(String orderId) {
+		return send(request("/v1/payments/orders/" + URLEncoder.encode(orderId, StandardCharsets.UTF_8), null).GET(), this::paid);
+	}
+
+	// 웹훅을 받은 결제의 현재 상태를 다시 확인한다
+	public Result payment(String paymentKey) {
+		return send(request("/v1/payments/" + URLEncoder.encode(paymentKey, StandardCharsets.UTF_8), null).GET(), this::paid);
+	}
+
+	private Result paid(JsonNode node) {
+		String paymentKey = text(node.path("paymentKey"));
+		String status = text(node.path("status"));
+		if (paymentKey == null || status == null || !node.path("totalAmount").isNumber()) {
+			// 승인됐는지 알 수 없으니 주문 번호 조회로 확인한다
+			return new Failure(200, "INVALID_RESPONSE", true);
+		}
+		return new Paid(paymentKey, text(node.path("orderId")), status, node.path("totalAmount").asLong(),
+				text(node.path("approvedAt")));
+	}
+
+	private Result send(HttpRequest.Builder request, Function<JsonNode, Result> ok) {
 		HttpResponse<String> response;
 		try {
-			response = http.send(request("/v1/billing/authorizations/issue", idempotencyKey)
-				.POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+			response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
 		}
 		catch (IOException ex) {
 			return new Failure(0, null, true);
@@ -65,25 +111,21 @@ public class TossClient {
 			return new Failure(0, null, true);
 		}
 		JsonNode node = read(response.body());
-		if (response.statusCode() == 200) {
-			String billingKey = text(node.path("billingKey"));
-			if (billingKey == null || billingKey.isBlank()) {
-				return new Failure(200, "INVALID_RESPONSE", false);
-			}
-			return new Issued(billingKey, text(node.path("card").path("issuerCode")), text(node.path("card").path("number")));
-		}
 		int status = response.statusCode();
+		if (status == 200) {
+			return ok.apply(node);
+		}
 		return new Failure(status, text(node.path("code")), status >= 500 || status == 409 || status == 429);
 	}
 
 	private HttpRequest.Builder request(String path, String idempotencyKey) {
 		BillingProperties.Toss toss = properties.toss();
 		String credentials = Base64.getEncoder().encodeToString((toss.secretKey() + ":").getBytes(StandardCharsets.UTF_8));
-		return HttpRequest.newBuilder(URI.create(toss.apiBase().replaceAll("/+$", "") + path))
+		HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(toss.apiBase().replaceAll("/+$", "") + path))
 			.timeout(toss.timeout() == null ? Duration.ofSeconds(65) : toss.timeout())
 			.header("Authorization", "Basic " + credentials)
-			.header("Content-Type", "application/json")
-			.header("Idempotency-Key", idempotencyKey);
+			.header("Content-Type", "application/json");
+		return idempotencyKey == null ? builder : builder.header("Idempotency-Key", idempotencyKey);
 	}
 
 	private JsonNode read(String body) {

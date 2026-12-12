@@ -47,8 +47,9 @@ public class MaterialVerification implements JobHandler {
 	private static final Pattern HEADING = Pattern.compile("^#{1,6}\\s*출처\\s*$");
 	private static final Pattern SOURCE = Pattern.compile("^\\s*(\\d+)[.)]\\s+.*?(?:<(https?://[^\\s<>]+)>|(https?://[^\\s<>()]+))");
 	// [n]은 그 구간의 출처 목록, 조사 수정이 만드는 [n](<URL>)은 그 주소를 출처로 쓴다
-	private static final Pattern CITATION = Pattern.compile("\\[(\\d+)\\](?:\\(<(https?://[^\\s<>]+)>\\)|(?!\\())");
-	private static final Pattern SENTENCE_END = Pattern.compile("(?<=[.!?。])\\s+(?!\\[\\d+\\])");
+	// 편집기가 이스케이프해 저장한 \[1\]도 같은 인용으로 읽는다
+	private static final Pattern CITATION = Pattern.compile("\\\\?\\[(\\d+)\\\\?\\](?:\\(<(https?://[^\\s<>]+)>\\)|(?!\\())");
+	private static final Pattern SENTENCE_END = Pattern.compile("(?<=[.!?。])\\s+(?!\\\\?\\[\\d+\\\\?\\])");
 	private static final Pattern MARKER = Pattern.compile("^\\s*(?:[-*+>]|\\d+[.)]|#{1,6})\\s+");
 
 	record Input(UUID materialId, UUID revisionId, String model, String promptVersion) {

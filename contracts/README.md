@@ -177,7 +177,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 삭제는 표시만 남긴다. 지운 슬라이드와 요소는 스냅샷에 나오지 않고 `tombstone`의 `version`은 지울 때 올린 버전이다. 지운 슬라이드에 있던 요소와 지운 요소의 수정은 `VERSION_CONFLICT`다
 - 마지막 남은 슬라이드는 지울 수 없고 `VALIDATION_FAILED`다
 - 요소 추가는 내용과 스타일을 요소 종류에 맞게 검증한다. 글상자 글은 2000자, 글꼴 이름은 100자, 글자 크기는 400, 이미지 설명은 255자까지다. 넘으면 추가와 수정 모두 `VALIDATION_FAILED`다. 슬라이드 하나에 요소는 200개까지이고 넘는 추가는 `VALIDATION_FAILED`와 `fieldErrors`의 `element`, `LIMIT_EXCEEDED`다. 이미지는 그 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓을 수 있고 GIF와 다른 프로젝트 파일은 `VALIDATION_FAILED`다. 올리기와 받기는 메모 이미지와 같은 주소를 쓴다
-- 발표 생성은 슬라이드의 근거 자료 중 첫 이미지 파일 자료를 비율을 지켜 그 슬라이드의 빈 자리에 놓고 `materialId`를 담는다. 캔버스를 덮는 배경 말고는 글상자, 도형과 겹치지 않으며 자리가 없거나 놓지 못하면 이미지 없이 만들고 생성은 실패하지 않는다
+- 발표 생성은 슬라이드의 근거 자료 중 첫 이미지 파일 자료를 그 슬라이드에 놓고 `materialId`를 담는다. 이 슬라이드는 글과 도형의 가로 폭을 줄여 오른쪽에 4:3 칸(x 896, y 240, 320x240)을 비우고 이미지는 칸 가운데에 비율을 지켜 놓인다. 글이 길어 줄인 폭에 들어가지 않으면 원래 폭으로 만들고 빈 자리를 찾는다. 캔버스를 덮는 배경 말고는 글상자, 도형과 겹치지 않으며 자리가 없거나 놓지 못하면 이미지 없이 만들고 생성은 실패하지 않는다
 - 지워지는 요소의 열린 편집 묶음은 닫는다
 
 ## 이벤트
@@ -235,10 +235,10 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 메모 조각 압축 | `POST /v1/materials/{materialId}/memo-updates/compaction` | `MemoCompactRequest` | 구현. 204로 응답한다. 덩어리는 8MB까지다 | 4단계 |
 | 메모 커서 상태 | `POST /v1/materials/{materialId}/memo-awareness` | `MemoAwarenessRequest` | 구현. 204로 응답하고 같은 프로젝트 구독에 `memo.awareness`를 보낸다. 저장하지 않고 16KB까지 받는다 | 4단계 |
 | 동기화 스냅샷 | `GET /v1/projects/{projectId}/sync-snapshot` | `SyncSnapshot` | `scope=editor`만 구현. 그 밖의 값은 `VALIDATION_FAILED`다. 요소가 자료를 참조하기 전이라 `materials`는 비어 있다 | 4단계 |
-| 요금제 조회 | `GET /v1/billing/plans` | `BillingPlans` | 구현. 설정에서 구독이 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.billing`이 false다. 결제는 아직 열지 않았다, [구독 계약](billing.md) | 구독 1단계 |
-| 내 구독 조회 | `GET /v1/me/subscription` | `Subscription` | 구현. 모든 사용자가 free이고 한국 시간 달력 월의 사용량과 한도를 돌려준다 | 구독 1단계 |
-| 결제 시작 | `POST /v1/billing/checkouts` | `CheckoutStart` | 구현. 구독 시작만 받고 카드 등록과 빌링키 저장까지 한다. 승인 전이라 `checkoutEnabled`는 false다 | 구독 2단계 |
-| 카드 등록 확인 | `POST /v1/billing/checkouts/{checkoutId}/confirm` | `CheckoutStatus` | 구현. 202로 바로 돌아오고 빌링키는 서버가 따로 발급한다 | 구독 2단계 |
+| 요금제 조회 | `GET /v1/billing/plans` | `BillingPlans` | 구현. 설정에서 구독이 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.billing`이 false다, [구독 계약](billing.md) | 구독 1단계 |
+| 내 구독 조회 | `GET /v1/me/subscription` | `Subscription` | 구현. 구독이 없으면 free와 한국 시간 달력 월, 구독 중이면 그 요금제와 구독 기간의 사용량과 한도를 돌려준다 | 구독 2단계 |
+| 결제 시작 | `POST /v1/billing/checkouts` | `CheckoutStart` | 구현. 구독 시작만 받고 카드 등록, 빌링키 저장, 첫 결제 승인 뒤 구독을 시작한다 | 구독 2단계 |
+| 카드 등록 확인 | `POST /v1/billing/checkouts/{checkoutId}/confirm` | `CheckoutStatus` | 구현. 202로 바로 돌아오고 빌링키 발급과 결제 승인은 서버가 따로 한다 | 구독 2단계 |
 | 결제 상태 조회 | `GET /v1/billing/checkouts/{checkoutId}` | `CheckoutStatus` | 구현 | 구독 2단계 |
 | 기능 지원 정보 | `GET /v1/capabilities` | `Capabilities` | 제공자와 약관 설정을 반영한 HTTP 응답 구현 | 1단계 |
 | 세션 초기 정보 | `GET /v1/auth/bootstrap` | `AuthBootstrap` | 쿠키 기반 익명 및 인증 세션과 CSRF 토큰 발급 구현 | 1단계 |

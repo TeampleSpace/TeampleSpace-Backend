@@ -8,7 +8,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,8 +54,9 @@ public class CheckoutService {
 			Instant expiresAt, String failureCode) {
 	}
 
-	private record Claim(UUID id, UUID customerId, String customerKey, byte[] authKey, byte[] authIv, int attempts,
-			byte[] token) {
+	private record Claim(UUID id, UUID user, UUID customerId, String customerKey, String step, byte[] authKey,
+			byte[] authIv, int attempts, byte[] token, String orderId, long amountMinor, String orderName, byte[] billingKey,
+			byte[] billingIv) {
 	}
 
 	private static final Logger log = LoggerFactory.getLogger(CheckoutService.class);
@@ -65,6 +68,11 @@ public class CheckoutService {
 	private static final Duration LEASE = Duration.ofMinutes(3);
 
 	private static final int MAX_ATTEMPTS = 6;
+
+	// 결과를 모르는 승인은 실패로 끝내지 않고 이 간격까지 늘려 가며 확인한다
+	private static final Duration MAX_RETRY_DELAY = Duration.ofMinutes(15);
+
+	private static final ZoneId PERIOD_ZONE = ZoneId.of("Asia/Seoul");
 
 	// 새 결제는 사용자마다 시간당 이만큼만 연다. 실패와 재시작을 되풀이해 토스를 끝없이 부르지 못하게 한다
 	public static final int HOURLY_STARTS = 10;
@@ -81,7 +89,8 @@ public class CheckoutService {
 	private static final Map<String, String> MESSAGES = Map.of(
 			"BILLING_CARD_DECLINED", "카드사에서 카드를 받지 않았어요. 다른 카드로 다시 시도해 주세요.",
 			"BILLING_CARD_REGISTRATION_FAILED", "카드 등록을 확인하지 못했어요. 처음부터 다시 시도해 주세요.",
-			"BILLING_PROVIDER_UNAVAILABLE", "결제 서비스를 사용할 수 없어요. 잠시 후 다시 시도해 주세요.");
+			"BILLING_PROVIDER_UNAVAILABLE", "결제 서비스를 사용할 수 없어요. 잠시 후 다시 시도해 주세요.",
+			"BILLING_PAYMENT_FAILED", "결제가 승인되지 않았어요. 처음부터 다시 시도해 주세요.");
 
 	private final JdbcClient jdbc;
 
@@ -153,6 +162,13 @@ public class CheckoutService {
 		}
 
 		Instant now = clock.instant();
+		// 갱신 없이 기간이 끝난 구독은 끝난 것으로 바꿔 다시 구독할 수 있게 한다. 한도도 이미 free로 센다
+		jdbc.sql("UPDATE subscriptions SET status = 'expired' WHERE live_user_id = UUID_TO_BIN(?) AND current_period_end <= ?")
+			.params(actor.toString(), utc(now)).update();
+		if (jdbc.sql("SELECT 1 FROM subscriptions WHERE live_user_id = UUID_TO_BIN(?)").param(actor.toString())
+			.query(Integer.class).optional().isPresent()) {
+			throw new ApiException(ErrorCode.BILLING_SUBSCRIPTION_EXISTS);
+		}
 		UUID customer = customer(actor);
 		Optional<Row> open = rows("WHERE c.open_user_id = UUID_TO_BIN(?) FOR UPDATE", actor.toString()).stream().findFirst();
 		Row checkout = null;
@@ -226,7 +242,7 @@ public class CheckoutService {
 			throw new ApiException(ErrorCode.BILLING_CHECKOUT_EXPIRED);
 		}
 		if (!row.status().equals("pending")) {
-			return status(row, 200);
+			return status(actor, row, 200);
 		}
 		BillingCipher.Sealed sealed = cipher().seal(authKey, aad(checkoutId));
 		jdbc.sql("""
@@ -239,13 +255,13 @@ public class CheckoutService {
 			.param("now", utc(now))
 			.param("id", checkoutId.toString())
 			.update();
-		return status(row(actor, checkoutId), 202);
+		return status(actor, row(actor, checkoutId), 202);
 	}
 
 	@Transactional(readOnly = true)
 	public Reply get(UUID actor, UUID checkoutId) {
 		billing.requireEnabled();
-		return status(row(actor, checkoutId), 200);
+		return status(actor, row(actor, checkoutId), 200);
 	}
 
 	// 한 번에 하나씩 처리한다. 외부 호출 중에는 행 잠금 대신 임대를 쥔다
@@ -258,7 +274,12 @@ public class CheckoutService {
 			try {
 				Optional<Claim> claim;
 				while ((claim = transaction.execute(status -> claim())).isPresent()) {
-					issue(claim.get());
+					if (claim.get().step().equals("issue")) {
+						issue(claim.get());
+					}
+					else {
+						approve(claim.get());
+					}
 				}
 			}
 			finally {
@@ -275,15 +296,19 @@ public class CheckoutService {
 	private Optional<Claim> claim() {
 		LocalDateTime now = utc(clock.instant());
 		Optional<Claim> found = jdbc.sql("""
-				SELECT BIN_TO_UUID(c.id), BIN_TO_UUID(c.customer_id), b.customer_key, c.auth_key_ciphertext, c.auth_key_iv, c.attempts
+				SELECT BIN_TO_UUID(c.id), BIN_TO_UUID(c.user_id), BIN_TO_UUID(c.customer_id), b.customer_key, c.step,
+				       c.auth_key_ciphertext, c.auth_key_iv, c.attempts, c.order_id, c.amount_minor, c.order_name,
+				       b.billing_key_ciphertext, b.billing_key_iv
 				FROM checkout_sessions c JOIN billing_customers b ON b.id = c.customer_id
-				WHERE c.status = 'processing' AND c.step = 'issue' AND c.next_attempt_at <= :now
+				WHERE c.status = 'processing' AND c.next_attempt_at <= :now
 				  AND (c.lease_expires_at IS NULL OR c.lease_expires_at < :now)
 				ORDER BY c.next_attempt_at LIMIT 1 FOR UPDATE OF c SKIP LOCKED
 				""")
 			.param("now", now)
-			.query((rs, n) -> new Claim(UUID.fromString(rs.getString(1)), UUID.fromString(rs.getString(2)), rs.getString(3),
-					rs.getBytes(4), rs.getBytes(5), rs.getInt(6) + 1, uuidBytes()))
+			.query((rs, n) -> new Claim(UUID.fromString(rs.getString(1)), UUID.fromString(rs.getString(2)),
+					UUID.fromString(rs.getString(3)), rs.getString(4), rs.getString(5), rs.getBytes(6), rs.getBytes(7),
+					rs.getInt(8) + 1, uuidBytes(), rs.getString(9), rs.getLong(10), rs.getString(11), rs.getBytes(12),
+					rs.getBytes(13)))
 			.optional();
 		found.ifPresent(claim -> jdbc.sql("""
 				UPDATE checkout_sessions SET lease_token = :token, lease_expires_at = :until, attempts = attempts + 1
@@ -343,9 +368,9 @@ public class CheckoutService {
 				.param("last4", number == null || number.length() < 4 ? null : number.substring(number.length() - 4))
 				.param("id", claim.customerId().toString())
 				.update();
-			// 승인 단계는 다음 변경에서 이어 받는다
+			// 승인 단계는 시도 횟수를 새로 센다
 			jdbc.sql("""
-					UPDATE checkout_sessions SET step = 'approve', auth_key_ciphertext = NULL, auth_key_iv = NULL,
+					UPDATE checkout_sessions SET step = 'approve', auth_key_ciphertext = NULL, auth_key_iv = NULL, attempts = 0,
 					       lease_token = NULL, lease_expires_at = NULL, next_attempt_at = :now
 					WHERE id = UUID_TO_BIN(:id)
 					""").param("now", utc(now)).param("id", claim.id().toString()).update();
@@ -376,6 +401,145 @@ public class CheckoutService {
 			.param("id", claim.id().toString())
 			.update();
 		log.warn("빌링키를 발급하지 못했습니다 checkout={} status={} code={}", claim.id(), failure.status(), failure.code());
+	}
+
+	// 같은 결제는 고정한 주문 번호와 같은 멱등 키로 불러 두 번 승인되지 않는다
+	// 앞 시도의 결과를 모르면 주문 번호로 먼저 찾고 없을 때만 다시 승인을 부른다
+	private void approve(Claim claim) {
+		String billingKey = null;
+		try {
+			billingKey = claim.billingKey() == null ? null
+					: cipher().open(claim.billingKey(), claim.billingIv(), aad(claim.customerId()));
+		}
+		catch (RuntimeException ex) {
+			log.error("빌링키를 복호화하지 못했습니다 checkout={}", claim.id());
+		}
+		// 빌링키가 그사이 지워져도 앞 승인의 결과는 주문 번호로 먼저 찾는다
+		TossClient.Result result = claim.attempts() > 1 ? toss.paymentByOrderId(claim.orderId()) : null;
+		if (result instanceof TossClient.Failure failure && failure.status() != 404) {
+			// 없는지 알 수 없으니 승인을 다시 부르지 않고 기다린다
+			result = new TossClient.Failure(failure.status(), failure.code(), true);
+		}
+		else if (result instanceof TossClient.Failure && claim.attempts() >= MAX_ATTEMPTS) {
+			// 마지막 승인 요청이 끝나고 한참 지나도 주문이 없으면 승인되지 않은 것으로 끝낸다. 다시 부르지 않는다
+			// 기본 간격이면 마지막 승인 뒤 160초로 승인 제한 시간 65초보다 길다
+			result = new TossClient.Failure(0, "NOT_FOUND_PAYMENT", false);
+		}
+		else if (!(result instanceof TossClient.Paid paid && paid.status().equals("DONE"))) {
+			if (billingKey != null) {
+				result = toss.approve(billingKey, claim.customerKey(), claim.orderId(), claim.amountMinor(), claim.orderName(),
+						"approve-" + claim.id());
+			}
+			else if (result instanceof TossClient.Failure) {
+				// 앞 승인이 아직 조회되지 않을 수 있어 다시 부를 수 없어도 끝까지 확인한다
+				result = new TossClient.Failure(404, "NOT_FOUND_PAYMENT", true);
+			}
+			else {
+				result = new TossClient.Failure(0, "BILLING_KEY_UNREADABLE", false);
+			}
+		}
+		TossClient.Result outcome = result;
+		transaction.executeWithoutResult(status -> finishApprove(claim, outcome));
+	}
+
+	private void finishApprove(Claim claim, TossClient.Result result) {
+		// 결제 시작과 같은 순서로 사용자 다음 결제를 잠근다
+		jdbc.sql("SELECT 1 FROM users WHERE id = UUID_TO_BIN(?) FOR UPDATE").param(claim.user().toString())
+			.query(Integer.class).optional();
+		boolean held = jdbc.sql("""
+				SELECT 1 FROM checkout_sessions
+				WHERE id = UUID_TO_BIN(?) AND status = 'processing' AND step = 'approve' AND lease_token = ? FOR UPDATE
+				""").params(claim.id().toString(), claim.token()).query(Integer.class).optional().isPresent();
+		if (!held) {
+			return;
+		}
+		Instant now = clock.instant();
+		if (result instanceof TossClient.Paid paid && paid.status().equals("DONE")) {
+			if (paid.totalAmount() != claim.amountMinor()) {
+				log.error("승인 금액이 결제 금액과 다릅니다 checkout={}", claim.id());
+			}
+			// 기간은 승인을 확인한 시각부터 한국 시간으로 한 달이다. 다음 달에 같은 날이 없으면 그 달 말일에 끝난다
+			ZonedDateTime start = now.atZone(PERIOD_ZONE);
+			UUID subscription = UUID.randomUUID();
+			jdbc.sql("""
+					INSERT INTO subscriptions (id, user_id, customer_id, checkout_session_id, plan_key, plan_version, amount_minor,
+					                           currency, terms_version, status, current_period_start, current_period_end)
+					SELECT UUID_TO_BIN(:subscription), user_id, customer_id, id, plan_key, plan_version, amount_minor, currency,
+					       terms_version, 'active', :start, :end
+					FROM checkout_sessions WHERE id = UUID_TO_BIN(:id)
+					""")
+				.param("subscription", subscription.toString())
+				.param("start", utc(start.toInstant()))
+				.param("end", utc(start.plusMonths(1).toInstant()))
+				.param("id", claim.id().toString())
+				.update();
+			record(claim, subscription, "done", paid.paymentKey(), paid.totalAmount(), null, null, now);
+			jdbc.sql("""
+					UPDATE checkout_sessions SET status = 'succeeded', lease_token = NULL, lease_expires_at = NULL
+					WHERE id = UUID_TO_BIN(?)
+					""").param(claim.id().toString()).update();
+			log.info("구독을 시작했습니다 checkout={}", claim.id());
+			return;
+		}
+		TossClient.Failure failure = result instanceof TossClient.Failure found ? found
+				: new TossClient.Failure(200, ((TossClient.Paid) result).status(), false);
+		// 주문 번호가 이미 쓰였다는 응답은 앞 승인이 있었다는 뜻이라 조회로 확인한다
+		if (failure.unknown() || "DUPLICATED_ORDER_ID".equals(failure.code())) {
+			Duration delay = retryDelay.multipliedBy(1L << Math.min(claim.attempts() - 1, 10));
+			delay = delay.compareTo(MAX_RETRY_DELAY) > 0 ? MAX_RETRY_DELAY : delay;
+			jdbc.sql("""
+					UPDATE checkout_sessions SET lease_token = NULL, lease_expires_at = NULL, next_attempt_at = :next
+					WHERE id = UUID_TO_BIN(:id)
+					""").param("next", utc(now.plus(delay))).param("id", claim.id().toString()).update();
+			if (claim.attempts() >= MAX_ATTEMPTS) {
+				log.error("결제 승인 결과를 계속 확인하지 못했습니다 checkout={} status={} code={}", claim.id(), failure.status(),
+						failure.code());
+			}
+			else {
+				log.warn("결제 승인 결과를 알 수 없어 다시 확인합니다 checkout={} status={} code={}", claim.id(), failure.status(),
+						failure.code());
+			}
+			return;
+		}
+		String code = failure.status() == 0 || failure.status() == 401 || failure.status() >= 500 || failure.code() == null
+				|| PROVIDER.contains(failure.code()) || failure.code().equals("BILLING_KEY_UNREADABLE") ? "BILLING_PROVIDER_UNAVAILABLE"
+				: DECLINED.contains(failure.code()) ? "BILLING_CARD_DECLINED" : "BILLING_PAYMENT_FAILED";
+		record(claim, null, "failed", null, claim.amountMinor(), code, failure.code(), now);
+		jdbc.sql("""
+				UPDATE checkout_sessions SET status = 'failed', failure_code = :code, provider_failure_code = :provider,
+				       lease_token = NULL, lease_expires_at = NULL
+				WHERE id = UUID_TO_BIN(:id)
+				""")
+			.param("code", code)
+			.param("provider", clip(failure.code(), 64))
+			.param("id", claim.id().toString())
+			.update();
+		log.warn("결제가 승인되지 않았습니다 checkout={} status={} code={}", claim.id(), failure.status(), failure.code());
+	}
+
+	// 결제 기록은 주문마다 하나이고 지우지 않는다
+	private void record(Claim claim, UUID subscription, String state, String paymentKey, long amount, String code,
+			String providerCode, Instant now) {
+		jdbc.sql("""
+				INSERT INTO billing_transactions (id, user_id, subscription_id, checkout_session_id, provider, order_id, payment_key,
+				                                  kind, state, amount_minor, currency, approved_at, failure_code,
+				                                  provider_failure_code, occurred_at)
+				VALUES (UUID_TO_BIN(:id), UUID_TO_BIN(:user), UUID_TO_BIN(:subscription), UUID_TO_BIN(:checkout), 'toss', :orderId,
+				        :paymentKey, 'charge', :state, :amount, 'KRW', :approvedAt, :code, :provider, :now)
+				""")
+			.param("id", UUID.randomUUID().toString())
+			.param("user", claim.user().toString())
+			.param("subscription", subscription == null ? null : subscription.toString())
+			.param("checkout", claim.id().toString())
+			.param("orderId", claim.orderId())
+			.param("paymentKey", clip(paymentKey, 200))
+			.param("state", state)
+			.param("amount", amount)
+			.param("approvedAt", state.equals("done") ? utc(now) : null)
+			.param("code", code)
+			.param("provider", clip(providerCode, 64))
+			.param("now", utc(now))
+			.update();
 	}
 
 	// 사용자마다 토스 고객 하나. customerKey는 사용자 id와 무관한 무작위 값이다
@@ -411,11 +575,10 @@ public class CheckoutService {
 			.list();
 	}
 
-	private Reply status(Row row, int status) {
+	private Reply status(UUID actor, Row row, int status) {
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("checkout", view(row));
-		// 구독은 승인을 여는 변경에서 채운다
-		result.put("subscription", null);
+		result.put("subscription", row.status().equals("succeeded") ? billing.subscription(actor) : null);
 		return new Reply(status, json.valueToTree(result));
 	}
 
@@ -452,7 +615,7 @@ public class CheckoutService {
 		return token;
 	}
 
-	private static byte[] sha256(String value) {
+	static byte[] sha256(String value) {
 		try {
 			return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
 		}
@@ -470,7 +633,7 @@ public class CheckoutService {
 		return value == null || value.length() <= max ? value : value.substring(0, max);
 	}
 
-	private static LocalDateTime utc(Instant instant) {
+	static LocalDateTime utc(Instant instant) {
 		return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
 	}
 }

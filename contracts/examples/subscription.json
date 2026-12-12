@@ -6,6 +6,8 @@
     "end": "2026-12-31T15:00:00Z"
   },
   "cancelAtPeriodEnd": false,
+  "nextChargeAt": null,
+  "paymentMethod": null,
   "testMode": true,
   "usage": {
     "presentationGeneration": { "used": 0, "limit": 1 },

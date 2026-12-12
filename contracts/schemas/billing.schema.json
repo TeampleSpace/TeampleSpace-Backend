@@ -93,7 +93,7 @@
       }
     },
     "CheckoutStatus": {
-      "description": "GET /v1/billing/checkouts/{checkoutId}와 확인 요청의 응답. subscription은 승인을 여는 변경부터 채운다",
+      "description": "GET /v1/billing/checkouts/{checkoutId}와 확인 요청의 응답. subscription은 succeeded일 때만 채운다",
       "type": "object",
       "additionalProperties": false,
       "required": ["checkout", "subscription"],
@@ -106,10 +106,10 @@
       "description": "GET /v1/me/subscription 응답. 사용량은 currentPeriod 안에서 센다",
       "type": "object",
       "additionalProperties": false,
-      "required": ["planKey", "status", "currentPeriod", "cancelAtPeriodEnd", "testMode", "usage"],
+      "required": ["planKey", "status", "currentPeriod", "cancelAtPeriodEnd", "nextChargeAt", "paymentMethod", "testMode", "usage"],
       "properties": {
         "planKey": { "type": "string", "minLength": 1 },
-        "status": { "type": "string", "minLength": 1, "description": "결제를 열기 전에는 free뿐이다" },
+        "status": { "type": "string", "minLength": 1, "description": "구독이 없으면 free, 구독 중이면 active다. 클라이언트는 모르는 값을 구독 중으로 본다" },
         "currentPeriod": {
           "type": "object",
           "additionalProperties": false,
@@ -120,6 +120,25 @@
           }
         },
         "cancelAtPeriodEnd": { "type": "boolean" },
+        "nextChargeAt": {
+          "description": "다음 정기 결제 시각. free이거나 해지 예정이면 null이다",
+          "oneOf": [{ "type": "null" }, { "$ref": "document.schema.json#/$defs/Timestamp" }]
+        },
+        "paymentMethod": {
+          "description": "구독에 쓰는 카드. free이거나 토스에서 카드의 빌링키가 지워졌으면 null이다. 카드 번호는 끝 네 자리만 담고 카드사가 가린 자리는 *로 온다",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cardCompany", "last4"],
+              "properties": {
+                "cardCompany": { "type": "string", "minLength": 1 },
+                "last4": { "type": "string", "maxLength": 4 }
+              }
+            }
+          ]
+        },
         "testMode": { "type": "boolean" },
         "usage": {
           "description": "한도 이름을 키로 하는 사용량. 클라이언트는 모르는 이름을 무시한다",

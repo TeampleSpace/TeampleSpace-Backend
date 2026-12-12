@@ -54,7 +54,7 @@ class StackTraceTests {
 					List.of("10", "20", "30"), List.of("10", "20"), List.of("10"));
 			Theme theme = Theme.of("Pretendard", "Pretendard", SlideLayouts.custom("data", "#005EC8"));
 			var deck = new Deck("정수 스택", "연산과 상태", "data", List.of(SLIDE), SLIDE);
-			var slide = SlideLayouts.buildSlides(json, deck, theme, List.of(new SlideSource("출처: 정수 스택 실습 관찰 기록", states))).get(1);
+			var slide = SlideLayouts.buildSlides(json, deck, theme, List.of(new SlideSource("출처: 정수 스택 실습 관찰 기록", states, false))).get(1);
 			assertThat(slide.layout()).isEqualTo("stack");
 			List<Element> cells = slide.elements().stream().filter(e -> e.content().path("text").asString("").matches("10|20|30")).toList();
 			assertThat(cells).extracting(e -> e.content().get("text").asString()).containsExactly("10", "20", "30", "10", "20", "10");
@@ -66,6 +66,11 @@ class StackTraceTests {
 			assertThat(cells.get(2).y() - firstHeading.y() - firstHeading.height()).isBetween(20, 50);
 			assertThat(slide.elements()).filteredOn(e -> "TOP".equals(e.content().path("text").asString(""))).hasSize(3);
 			assertThat(slide.elements()).anyMatch(e -> e.content().path("text").asString("").startsWith("출처:"));
+			// 근거 이미지가 있으면 줄인 폭에 스택 그림을 그리고 오른쪽 칸을 비운다
+			var narrow = SlideLayouts.buildSlides(json, deck, theme,
+					List.of(new SlideSource("출처: 정수 스택 실습 관찰 기록", states, true))).get(1);
+			assertThat(narrow.layout()).isEqualTo("stack");
+			assertThat(PresentationGeneration.slot(narrow.elements(), 4, 3)).containsExactly(896, 240, 320, 240);
 		}
 	}
 
@@ -84,7 +89,7 @@ class StackTraceTests {
 					List.of("10", "20", "30"), List.of("10", "20"), List.of("10"), List.of("10"));
 			var deck = new Deck("스택", "", "data", List.of(section), section);
 			var theme = Theme.of("Pretendard", "Pretendard", SlideLayouts.custom("data", "#005EC8"));
-			var slide = SlideLayouts.buildSlides(json, deck, theme, List.of(new SlideSource("출처: 자료", steps))).get(1);
+			var slide = SlideLayouts.buildSlides(json, deck, theme, List.of(new SlideSource("출처: 자료", steps, false))).get(1);
 			assertThat(slide.layout()).isEqualTo("stack");
 			var text = slide.elements().stream().filter(e -> e.type().equals("text"))
 					.map(e -> e.content().get("text").asString().replaceAll("\\s+", " ")).toList();

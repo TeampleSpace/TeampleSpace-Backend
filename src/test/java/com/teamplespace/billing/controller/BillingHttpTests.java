@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -32,6 +34,9 @@ import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.AfterAll;
@@ -47,6 +52,7 @@ import org.springframework.scheduling.TaskScheduler;
 import com.teamplespace.billing.TossFake;
 import com.teamplespace.billing.service.BillingProperties;
 import com.teamplespace.billing.service.BillingService;
+import com.teamplespace.billing.service.BillingWebhookService;
 import com.teamplespace.contracts.ContractSchemas;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
@@ -60,6 +66,8 @@ import tools.jackson.databind.JsonNode;
 class BillingHttpTests extends HttpIntegrationSupport {
 
 	private static final String SECRET_KEY = "test_sk_billing_http_secret";
+
+	private static final String SECURITY_KEY = "billing_http_webhook_security_key";
 
 	private static final String ENCRYPTION_KEY = Base64.getEncoder()
 		.encodeToString("billing-http-encryption-key-32by".getBytes(StandardCharsets.UTF_8));
@@ -80,6 +88,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		properties.add("teamplespace.billing.enabled", () -> true);
 		properties.add("teamplespace.billing.toss.client-key", () -> "test_ck_billing_http_secret");
 		properties.add("teamplespace.billing.toss.secret-key", () -> SECRET_KEY);
+		properties.add("teamplespace.billing.toss.security-key", () -> SECURITY_KEY);
 		properties.add("teamplespace.billing.encryption-key", () -> ENCRYPTION_KEY);
 		properties.add("teamplespace.billing.toss.api-base", toss::base);
 		properties.add("teamplespace.billing.toss.fake-auth-url", () -> toss.base() + "/auth");
@@ -103,7 +112,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		JsonNode plans = user.get("/billing/plans");
 		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/BillingPlans", plans.toString())).isEmpty();
 		assertThat(plans.path("testMode").asBoolean()).isTrue();
-		assertThat(plans.path("checkoutEnabled").asBoolean()).isFalse();
+		assertThat(plans.path("checkoutEnabled").asBoolean()).isTrue();
 		assertThat(plans.path("plans").get(0).path("planKey").asString()).isEqualTo("free");
 		assertThat(plans.path("plans").get(1).path("planKey").asString()).isEqualTo("basic");
 		assertThat(plans.path("plans").get(1).path("amountMinor").asLong()).isEqualTo(3500);
@@ -205,7 +214,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 	}
 
 	@Test
-	void checkoutIssuesTheBillingKeyOnceAndHidesTheKeys(CapturedOutput output) throws Exception {
+	void checkoutChargesOnceStartsTheSubscriptionAndHidesTheKeys(CapturedOutput output) throws Exception {
 		Browser user = signup("카드 등록");
 		Browser other = signup("남의 결제");
 		JsonNode plans = user.get("/billing/plans");
@@ -231,6 +240,8 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(back.get("customerKey")).isEqualTo(customerKey);
 		String confirm = "/billing/checkouts/" + id + "/confirm";
 		other.request("POST", confirm, back, 404);
+		// 처리 중에 다시 보내는 경우를 보려고 발급을 늦춘다
+		toss.delayNext(Duration.ofMillis(1500));
 		JsonNode confirmed = user.request("POST", confirm, back, 202);
 		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStatus", confirmed.toString())).isEmpty();
 		assertThat(confirmed.path("checkout").path("status").asString()).isEqualTo("processing");
@@ -240,7 +251,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 			.path("checkout").path("status").asString()).isEqualTo("processing");
 		assertCode(user.post("/billing/checkouts", subscribe("pro"), 409), "BILLING_CHECKOUT_IN_PROGRESS");
 
-		awaitStep(id, "approve");
+		JsonNode status = awaitStatus(user, id, "succeeded");
 		assertThat(toss.issued(customerKey)).isEqualTo(1);
 		String billingKey = toss.billingKey(customerKey);
 		var stored = jdbc.sql("""
@@ -254,15 +265,37 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(stored[3]).isEqualTo("123*");
 		assertThat(stored[4]).as("인증 키는 빌링키를 저장하면 지운다").isNull();
 
-		JsonNode status = user.get("/billing/checkouts/" + id);
-		assertThat(status.path("checkout").path("status").asString()).isEqualTo("processing");
-		assertThat(status.path("subscription").isNull()).isTrue();
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/CheckoutStatus", status.toString())).isEmpty();
+		JsonNode subscription = status.path("subscription");
+		assertThat(subscription.path("planKey").asString()).isEqualTo("basic");
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(subscription.path("paymentMethod").path("cardCompany").asString()).isEqualTo("현대");
+		assertThat(subscription.path("paymentMethod").path("last4").asString()).isEqualTo("123*");
+		assertThat(subscription.path("nextChargeAt").asString()).isEqualTo(subscription.path("currentPeriod").path("end").asString());
+		JsonNode mine = user.get("/me/subscription");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/Subscription", mine.toString())).isEmpty();
+		assertThat(mine).isEqualTo(subscription);
+		assertUsage(mine.path("usage"), "ownedProjects", 0, 3);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE id = UUID_TO_BIN(?)").param(id)
+			.query(String.class).single();
+		assertThat(toss.approved(orderId)).isTrue();
+		assertThat(jdbc.sql("""
+				SELECT CONCAT(state, ' ', amount_minor, ' ', payment_key IS NOT NULL) FROM billing_transactions
+				WHERE user_id = UUID_TO_BIN(?)
+				""").param(user.userId).query(String.class).list()).containsExactly("done 3500 1");
+		// 끝난 결제를 다시 확인해도 승인은 한 번이고 구독 중에는 새 결제를 열지 않는다
+		assertThat(user.request("POST", confirm, back, 200).path("checkout").path("status").asString()).isEqualTo("succeeded");
+		assertCode(user.post("/billing/checkouts", subscribe("pro"), 409), "BILLING_SUBSCRIPTION_EXISTS");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isEqualTo(1);
 		other.request("GET", "/billing/checkouts/" + id, null, 404);
+		assertThat(other.get("/me/subscription").path("planKey").asString()).isEqualTo("free");
 		// 키와 빌링키, 인증 키는 응답과 로그에 나오지 않는다
-		for (JsonNode body : List.of(started, confirmed, status, plans)) {
+		for (JsonNode body : List.of(started, confirmed, status, plans, mine)) {
 			assertThat(body.toString()).doesNotContain(SECRET_KEY, billingKey, authKey, ENCRYPTION_KEY);
 		}
-		assertThat(output.getAll()).doesNotContain(SECRET_KEY, billingKey, authKey, ENCRYPTION_KEY).contains("빌링키를 저장했습니다");
+		assertThat(output.getAll()).doesNotContain(SECRET_KEY, billingKey, authKey, ENCRYPTION_KEY)
+			.contains("빌링키를 저장했습니다", "구독을 시작했습니다");
 	}
 
 	@Test
@@ -364,7 +397,7 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		CompletableFuture<Void> ran = new CompletableFuture<>();
 		scheduler.schedule(() -> ran.complete(null), Instant.now());
 		ran.get(1, TimeUnit.SECONDS);
-		awaitStep(slowId, "approve");
+		awaitStatus(slow, slowId, "succeeded");
 	}
 
 	@Test
@@ -378,8 +411,76 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		toss.delayNext(Duration.ofSeconds(3));
 		customer = confirmed(slow);
 		assertThat(toss.issued(customer)).isEqualTo(1);
-		assertThat(jdbc.sql("SELECT attempts FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(slow.userId)
-			.query(Integer.class).single()).isGreaterThan(1);
+	}
+
+	@Test
+	void lostApproveResponsesAreFoundByOrderAndChargedOnce() throws Exception {
+		int before = toss.approved();
+		Browser user = signup("승인 응답 유실");
+		toss.dropNextApprove();
+		confirmed(user);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		assertThat(toss.approved(orderId)).isTrue();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(user.userId).query(Long.class).single()).isEqualTo(1);
+		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("active");
+
+		// 200이지만 해석할 수 없는 승인 응답도 실패로 끝내지 않고 주문 조회로 확인한다
+		Browser garbled = signup("승인 응답 오류");
+		toss.garbleNextApprove();
+		confirmed(garbled);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(garbled.userId).query(Long.class).single()).isEqualTo(1);
+		assertThat(toss.approved()).isEqualTo(before + 2);
+	}
+
+	@Test
+	void declinedOrUnansweredPaymentsStartNoSubscription() throws Exception {
+		Browser user = signup("결제 거절");
+		assertFailure(user, "decline", "BILLING_CARD_DECLINED");
+		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("free");
+		assertThat(jdbc.sql("SELECT state FROM billing_transactions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).list()).containsExactly("failed");
+
+		// 주문이 없다고 확인한 뒤에도 오류만 오면 몇 번 뒤 실패로 끝내고 다시 시작할 수 있다
+		toss.failNextApprove(500, "FAILED_INTERNAL_SYSTEM_PROCESSING");
+		assertFailure(user, "success", "BILLING_PROVIDER_UNAVAILABLE");
+		assertThat(toss.approved(jdbc.sql("""
+				SELECT order_id FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?) ORDER BY created_at DESC LIMIT 1
+				""").param(user.userId).query(String.class).single())).isFalse();
+		assertThat(jdbc.sql("""
+				SELECT provider_failure_code FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?) ORDER BY created_at DESC LIMIT 1
+				""").param(user.userId).query(String.class).single()).isEqualTo("NOT_FOUND_PAYMENT");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(Long.class).single()).isZero();
+		user.post("/billing/checkouts", subscribe("basic"), 201);
+	}
+
+	@Test
+	void subscribedPlanLimitsApplyFromTheStart() throws Exception {
+		Browser user = signup("구독 한도");
+		user.post("/projects", Map.of("name", "첫 프로젝트"), 201);
+		assertError(user.post("/projects", Map.of("name", "둘째 프로젝트"), 403).path("error"), "ownedProjects", 1, 1, "free");
+		confirmed(user);
+		user.post("/projects", Map.of("name", "둘째 프로젝트"), 201);
+		user.post("/projects", Map.of("name", "셋째 프로젝트"), 201);
+		assertError(user.post("/projects", Map.of("name", "넷째 프로젝트"), 403).path("error"), "ownedProjects", 3, 3, "basic");
+
+		// 카드사 코드가 없으면 카드로 보여 준다
+		jdbc.sql("UPDATE billing_customers SET card_issuer_code = NULL WHERE user_id = UUID_TO_BIN(?)").param(user.userId).update();
+		assertThat(user.get("/me/subscription").path("paymentMethod").path("cardCompany").asString()).isEqualTo("카드");
+
+		// 갱신 없이 기간이 끝난 구독은 free로 세고 다시 구독할 수 있다
+		jdbc.sql("""
+				UPDATE subscriptions SET current_period_start = UTC_TIMESTAMP(6) - INTERVAL 40 DAY,
+				       current_period_end = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND
+				WHERE user_id = UUID_TO_BIN(?)
+				""").param(user.userId).update();
+		assertThat(user.get("/me/subscription").path("status").asString()).isEqualTo("free");
+		user.post("/billing/checkouts", subscribe("pro"), 201);
+		assertThat(jdbc.sql("SELECT status FROM subscriptions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single()).isEqualTo("expired");
 	}
 
 	@Test
@@ -538,12 +639,201 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		assertThat(failed.path("checkout").path("failure").path("retryable").asBoolean()).isTrue();
 	}
 
-	// 결제를 시작하고 카드 등록을 확인한 뒤 빌링키가 저장될 때까지 기다린다
+	// 결제를 시작하고 카드 등록을 확인한 뒤 구독이 시작될 때까지 기다린다
+	@Test
+	void webhooksNeedARecentTossSignature() throws Exception {
+		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\"fake_bk_none\"}}";
+		String now = now(Duration.ZERO);
+		assertThat(webhook(body, now, null).statusCode()).isEqualTo(401);
+		assertThat(webhook(body, now, "v1:" + Base64.getEncoder().encodeToString(new byte[32])).statusCode()).isEqualTo(401);
+		assertThat(webhook(body.replace("none", "other"), now, sign(body, now)).statusCode()).isEqualTo(401);
+		String old = now(Duration.ofMinutes(-6));
+		assertThat(webhook(body, old, sign(body, old)).statusCode()).isEqualTo(401);
+		assertThat(webhook(body, null, sign(body, now)).statusCode()).isEqualTo(401);
+		// 서명이 여러 개면 하나만 맞으면 된다
+		assertThat(webhook(body, now, "v1:" + Base64.getEncoder().encodeToString(new byte[32]) + "," + sign(body, now))
+			.statusCode()).isEqualTo(200);
+		assertThat(webhook("{", now, sign("{", now)).statusCode()).isEqualTo(400);
+		String large = " ".repeat(BillingWebhookService.MAX_BODY + 1);
+		assertThat(webhook(large, now, sign(large, now)).statusCode()).isEqualTo(413);
+		// 보안 키가 없으면 받지 않는다
+		var keyless = new BillingWebhookService(jdbc, json, Clock.systemUTC(), billing, null, null, Duration.ZERO, "");
+		assertThatThrownBy(() -> keyless.receive(sign(body, now), now, body.getBytes(StandardCharsets.UTF_8)))
+			.isInstanceOfSatisfying(ApiException.class, ex -> assertThat(ex.code()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE));
+	}
+
+	@Test
+	void deletedBillingKeysRemoveThePaymentMethodOnce() throws Exception {
+		Browser user = signup("빌링키 삭제");
+		String customerKey = confirmed(user);
+		assertThat(user.get("/me/subscription").path("paymentMethod").isNull()).isFalse();
+		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\""
+				+ toss.billingKey(customerKey) + "\"}}";
+		assertThat(signed(body).statusCode()).isEqualTo(200);
+		assertThat(signed(body).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + body), "processed");
+		JsonNode subscription = user.get("/me/subscription");
+		assertThat(ContractSchemas.validate("billing.schema.json#/$defs/Subscription", subscription.toString())).isEmpty();
+		assertThat(subscription.path("status").asString()).isEqualTo("active");
+		assertThat(subscription.path("paymentMethod").isNull()).isTrue();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_webhook_inbox WHERE event_key = ?").param(sha256("body:" + body))
+			.query(Long.class).single()).isEqualTo(1);
+	}
+
+	@Test
+	void deletionsBeforeTheKeyIsStoredAreAppliedLater() throws Exception {
+		Browser user = signup("발급 전 삭제");
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		String customerKey = started.path("toss").path("customerKey").asString();
+		// 토스는 발급을 마쳤지만 응답이 늦어 아직 저장하지 않은 사이에 삭제 웹훅이 온다
+		toss.delayNext(Duration.ofSeconds(3));
+		user.request("POST", "/billing/checkouts/" + started.path("checkout").path("id").asString() + "/confirm",
+				register(started, "success"), 202);
+		long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+		while (toss.billingKey(customerKey) == null && System.nanoTime() < until) {
+			Thread.sleep(50);
+		}
+		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\""
+				+ toss.billingKey(customerKey) + "\"}}";
+		assertThat(signed(body).statusCode()).isEqualTo(200);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_customers WHERE customer_key = ? AND billing_key_hash IS NOT NULL")
+			.param(customerKey).query(Long.class).single()).isZero();
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + body), "processed");
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_customers WHERE customer_key = ? AND billing_key_hash IS NOT NULL")
+			.param(customerKey).query(Long.class).single()).isZero();
+		assertThat(user.get("/me/subscription").path("paymentMethod").isNull()).isTrue();
+	}
+
+	@Test
+	void paymentWebhooksFollowTheCurrentTossState() throws Exception {
+		Browser user = signup("결제 상태 변경");
+		confirmed(user);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)").param(user.userId)
+			.query(String.class).single();
+		String paymentKey = toss.changeStatus(orderId, "PARTIAL_CANCELED");
+		String partial = paymentEvent(paymentKey, "PARTIAL_CANCELED");
+		assertThat(signed(partial).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + partial), "processed");
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ?", paymentKey, "partial_canceled");
+
+		// 늦게 온 앞 상태 웹훅도 토스의 지금 상태로 맞추고 뒤로 돌아가지 않는다
+		toss.changeStatus(orderId, "CANCELED");
+		String done = paymentEvent(paymentKey, "DONE");
+		assertThat(signed(done).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + done), "processed");
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ?", paymentKey, "canceled");
+		assertThat(signed(partial).statusCode()).isEqualTo(200);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_webhook_inbox WHERE payment_key = ?").param(paymentKey)
+			.query(Long.class).single()).isEqualTo(2);
+
+		// 결제 기록이 없으면 토스를 부르지 않고 한동안 다시 찾는다
+		String unknown = paymentEvent("fake_pk_unknown_" + UUID.randomUUID(), "DONE");
+		assertThat(signed(unknown).statusCode()).isEqualTo(200);
+		awaitValue("SELECT error_code FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + unknown),
+				"TRANSACTION_NOT_FOUND");
+		assertThat(jdbc.sql("SELECT state FROM billing_webhook_inbox WHERE event_key = ?").param(sha256("body:" + unknown))
+			.query(String.class).single()).isEqualTo("received");
+	}
+
+	@Test
+	void webhooksBeforeTheApprovalIsStoredAreAppliedLater() throws Exception {
+		// 승인 응답이 늦는 사이 토스에서 결제가 취소되고 그 웹훅이 먼저 온다
+		Browser canceled = signup("저장 전 취소");
+		toss.delayNextApprove(Duration.ofMillis(1500), false);
+		String orderId = confirmAsync(canceled);
+		String paymentKey = toss.changeStatus(orderId, "CANCELED");
+		String event = paymentEvent(paymentKey, "CANCELED");
+		assertThat(signed(event).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + event), "processed");
+		awaitValue("SELECT state FROM billing_transactions WHERE payment_key = ?", paymentKey, "canceled");
+
+		// 승인 응답을 잃고 결과를 확인하는 사이 빌링키가 지워져도 주문 조회로 결제를 찾아 구독을 시작한다
+		Browser deleted = signup("확인 중 삭제");
+		toss.delayNextApprove(Duration.ofMillis(1500), true);
+		confirmAsync(deleted);
+		String customerKey = jdbc.sql("SELECT customer_key FROM billing_customers WHERE user_id = UUID_TO_BIN(?)")
+			.param(deleted.userId).query(String.class).single();
+		String body = "{\"eventType\":\"BILLING_DELETED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"billingKey\":\""
+				+ toss.billingKey(customerKey) + "\"}}";
+		assertThat(signed(body).statusCode()).isEqualTo(200);
+		awaitValue("SELECT state FROM billing_webhook_inbox WHERE event_key = ?", sha256("body:" + body), "processed");
+		String checkout = jdbc.sql("SELECT BIN_TO_UUID(id) FROM checkout_sessions WHERE user_id = UUID_TO_BIN(?)")
+			.param(deleted.userId).query(String.class).single();
+		JsonNode status = awaitStatus(deleted, checkout, "succeeded");
+		assertThat(status.path("subscription").path("status").asString()).isEqualTo("active");
+		assertThat(status.path("subscription").path("paymentMethod").isNull()).isTrue();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE user_id = UUID_TO_BIN(?) AND state = 'done'")
+			.param(deleted.userId).query(Long.class).single()).isEqualTo(1);
+	}
+
+	// 확인을 보내고 토스가 승인을 처리할 때까지만 기다린다. 승인 응답은 아직 저장되지 않았다
+	private String confirmAsync(Browser user) throws Exception {
+		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
+		user.request("POST", "/billing/checkouts/" + started.path("checkout").path("id").asString() + "/confirm",
+				register(started, "success"), 202);
+		String orderId = jdbc.sql("SELECT order_id FROM checkout_sessions WHERE id = UUID_TO_BIN(?)")
+			.param(started.path("checkout").path("id").asString()).query(String.class).single();
+		long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+		while (!toss.approved(orderId) && System.nanoTime() < until) {
+			Thread.sleep(20);
+		}
+		assertThat(toss.approved(orderId)).isTrue();
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM billing_transactions WHERE order_id = ?").param(orderId).query(Long.class)
+			.single()).isZero();
+		return orderId;
+	}
+
+	private static String paymentEvent(String paymentKey, String status) {
+		return "{\"eventType\":\"PAYMENT_STATUS_CHANGED\",\"createdAt\":\"2026-12-12T00:00:00.000000\",\"data\":{\"paymentKey\":\""
+				+ paymentKey + "\",\"status\":\"" + status + "\",\"totalAmount\":3500}}";
+	}
+
+	private HttpResponse<byte[]> signed(String body) throws Exception {
+		String now = now(Duration.ZERO);
+		return webhook(body, now, sign(body, now));
+	}
+
+	private HttpResponse<byte[]> webhook(String body, String time, String signature) throws Exception {
+		Map<String, String> headers = new HashMap<>();
+		headers.put("Content-Type", "application/json");
+		if (time != null) {
+			headers.put("tosspayments-webhook-transmission-time", time);
+		}
+		if (signature != null) {
+			headers.put("tosspayments-webhook-signature", signature);
+		}
+		return new Browser().raw("POST", "/v1/billing/webhooks/toss", body.getBytes(StandardCharsets.UTF_8), headers);
+	}
+
+	private static String now(Duration shift) {
+		return OffsetDateTime.now(ZoneOffset.ofHours(9)).plus(shift).withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+	}
+
+	private static String sign(String body, String time) throws Exception {
+		Mac mac = Mac.getInstance("HmacSHA256");
+		mac.init(new SecretKeySpec(SECURITY_KEY.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+		return "v1:" + Base64.getEncoder().encodeToString(mac.doFinal((body + ":" + time).getBytes(StandardCharsets.UTF_8)));
+	}
+
+	private static byte[] sha256(String value) throws Exception {
+		return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+	}
+
+	private void awaitValue(String sql, Object param, String expected) throws Exception {
+		long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+		String value = jdbc.sql(sql).param(param).query(String.class).optional().orElse(null);
+		while (!expected.equals(value) && System.nanoTime() < until) {
+			Thread.sleep(100);
+			value = jdbc.sql(sql).param(param).query(String.class).optional().orElse(null);
+		}
+		assertThat(value).isEqualTo(expected);
+	}
+
 	private String confirmed(Browser user) throws Exception {
 		JsonNode started = user.post("/billing/checkouts", subscribe("basic"), 201);
 		String id = started.path("checkout").path("id").asString();
 		user.request("POST", "/billing/checkouts/" + id + "/confirm", register(started, "success"), 202);
-		awaitStep(id, "approve");
+		awaitStatus(user, id, "succeeded");
 		return started.path("toss").path("customerKey").asString();
 	}
 
@@ -556,20 +846,6 @@ class BillingHttpTests extends HttpIntegrationSupport {
 		}
 		assertThat(current.path("checkout").path("status").asString()).isEqualTo(status);
 		return current;
-	}
-
-	private void awaitStep(String id, String step) throws Exception {
-		long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-		String current = null;
-		while (System.nanoTime() < until) {
-			current = jdbc.sql("SELECT CONCAT(status, ' ', COALESCE(step, '')) FROM checkout_sessions WHERE id = UUID_TO_BIN(?)")
-				.param(id).query(String.class).single();
-			if (current.equals("processing " + step) || current.startsWith("failed")) {
-				break;
-			}
-			Thread.sleep(100);
-		}
-		assertThat(current).isEqualTo("processing " + step);
 	}
 
 	private static TossFake startToss() {
@@ -592,12 +868,16 @@ class BillingHttpTests extends HttpIntegrationSupport {
 
 	// 프로젝트 수와 용량은 다시 채워지지 않아 resetsAt이 null이다
 	private static void assertError(JsonNode error, String metric, long limit, long used) {
+		assertError(error, metric, limit, used, "free");
+	}
+
+	private static void assertError(JsonNode error, String metric, long limit, long used, String planKey) {
 		assertThat(error.path("code").asString()).isEqualTo("USAGE_LIMIT_EXCEEDED");
 		assertThat(error.path("metric").asString()).isEqualTo(metric);
 		assertThat(error.path("limit").asLong()).isEqualTo(limit);
 		assertThat(error.path("used").asLong()).isEqualTo(used);
 		assertThat(error.path("resetsAt").isNull()).isTrue();
-		assertThat(error.path("planKey").asString()).isEqualTo("free");
+		assertThat(error.path("planKey").asString()).isEqualTo(planKey);
 	}
 
 	private long jobCount(UUID requester, String type) {

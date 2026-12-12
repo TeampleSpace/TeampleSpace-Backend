@@ -111,6 +111,67 @@ class SlideLayoutsTests {
 		Element full = new Element("text", 1, 1, SlideLayouts.WIDTH - 2, SlideLayouts.HEIGHT - 2, json.createObjectNode(),
 				json.createObjectNode());
 		assertThat(PresentationGeneration.spot(List.of(full), 40, 30)).isNull();
+		assertThat(PresentationGeneration.slot(List.of(full), 40, 30)).isNull();
+		assertThat(PresentationGeneration.slot(List.of(), 30, 40)).containsExactly(966, 240, 180, 240);
+	}
+
+	// 근거 이미지가 있는 슬라이드는 글 영역을 줄여 오른쪽 칸을 비우고 이미지는 그 칸에 다른 요소와 겹치지 않게 놓인다
+	// 줄인 배치도 글상자 확인을 모두 통과하고 보통 길이의 글은 모든 배치가 칸을 얻는다
+	// 가장 긴 글처럼 줄인 폭에 들어가지 않으면 원래 폭으로 만든다. 칸과 다른 빈 자리에 놓인 수를 배치별로 출력한다
+	@Test
+	void evidenceImagesGetTheRightSlot() throws Exception {
+		Path folder = Path.of("build", "slide-layouts");
+		Files.createDirectories(folder);
+		List<String> problems = new ArrayList<>();
+		Map<String, int[]> placed = new java.util.TreeMap<>();
+		for (var theme : themes().entrySet()) {
+			for (var deck : Map.of("sample", sample(), "longest", longest(), "few", few(), "unspaced", unspaced(90),
+					"unspaced-mid", unspaced(50), "chart", sample(true), "charts", charts(), "diagrams", diagrams()).entrySet()) {
+				List<String> lines = sources(deck.getValue());
+				List<Slide> slides = SlideLayouts.buildSlides(json, deck.getValue(), theme.getValue(), deck.getValue().items()
+					.stream().map(item -> new SlideLayouts.SlideSource(lines.get(item - 1), List.of(), true)).toList());
+				int first = slides.size() - 1 - deck.getValue().slides().size();
+				for (int index = first; index < slides.size() - 1; index++) {
+					Slide slide = slides.get(index);
+					String name = theme.getKey() + " " + deck.getKey() + " " + index + " " + slide.layout();
+					check(name, slide, problems);
+					footer(name, slides, index, deck.getValue(), problems);
+					int[] spot = PresentationGeneration.slot(slide.elements(), 400, 300);
+					boolean ordinary = List.of("sample", "few", "chart", "diagrams").contains(deck.getKey());
+					if (ordinary && (spot == null || spot[0] != SlideLayouts.IMAGE_RIGHT - SlideLayouts.IMAGE_WIDTH)) {
+						problems.add(name + " 이미지 칸 없음");
+					}
+					int[] count = placed.computeIfAbsent(slide.layout(), key -> new int[3]);
+					count[2]++;
+					if (spot == null) {
+						continue;
+					}
+					count[spot[0] == SlideLayouts.IMAGE_RIGHT - SlideLayouts.IMAGE_WIDTH ? 0 : 1]++;
+					overlaps(name, slide, spot, problems);
+					List<Element> elements = new ArrayList<>(slide.elements());
+					elements.add(new Element("image", spot[0], spot[1], spot[2], spot[3], json.createObjectNode(),
+							json.createObjectNode()));
+					slides.set(index, new Slide(slide.layout(), elements));
+				}
+				Files.writeString(folder.resolve(theme.getKey() + "-" + deck.getKey() + "-image.json"),
+						json.writeValueAsString(slides));
+			}
+		}
+		System.out.println("오른쪽 칸, 다른 빈 자리, 전체 " + placed.entrySet().stream()
+			.map(entry -> entry.getKey() + " " + entry.getValue()[0] + "/" + entry.getValue()[1] + "/" + entry.getValue()[2])
+			.toList());
+		assertThat(problems).as(problems.size() + "건").isEmpty();
+	}
+
+	private static void overlaps(String name, Slide slide, int[] spot, List<String> problems) {
+		for (Element e : slide.elements()) {
+			boolean background = e.x() <= 0 && e.y() <= 0 && e.width() >= SlideLayouts.WIDTH
+					&& e.height() >= SlideLayouts.HEIGHT;
+			if (!background && spot[0] < e.x() + e.width() && e.x() < spot[0] + spot[2] && spot[1] < e.y() + e.height()
+					&& e.y() < spot[1] + spot[3]) {
+				problems.add(name + " " + e.type() + " 겹침");
+			}
+		}
 	}
 
 	@Test
