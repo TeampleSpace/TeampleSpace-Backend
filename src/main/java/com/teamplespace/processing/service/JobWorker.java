@@ -92,8 +92,8 @@ public class JobWorker {
 					task.cancel(true);
 				}
 			}
-			catch (RuntimeException ex) {
-				// 예외가 나가면 예약 실행이 멈추므로 다음 주기에 다시 연장한다
+			catch (Throwable ex) {
+				// Error까지 밖으로 나가면 예약 실행이 멈추므로 기록만 하고 다음 주기에 다시 연장한다
 				log.warn("임대 연장 실패", ex);
 			}
 		});
