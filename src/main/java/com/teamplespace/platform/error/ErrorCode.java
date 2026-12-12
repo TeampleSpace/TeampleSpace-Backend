@@ -15,6 +15,7 @@ public enum ErrorCode {
 	BILLING_SUBSCRIPTION_EXISTS(409, false, "이미 구독 중이에요."),
 	BILLING_SUBSCRIPTION_NOT_ACTIVE(409, false, "지금 구독 상태에서는 할 수 없어요."),
 	BILLING_PAYMENT_METHOD_REQUIRED(409, false, "결제 수단을 다시 등록해 주세요."),
+	BILLING_REFUND_NOT_ALLOWED(409, false, "환불할 수 없는 구독이에요."),
 	REQUIRED_CONSENT(422, false, "필수 약관에 동의해 주세요."),
 	LEGAL_DOCUMENTS_UNAVAILABLE(503, false, "가입 약관을 준비하고 있어요."),
 	ONBOARDING_REQUIRED(403, false, "가입 정보를 먼저 입력해 주세요."),

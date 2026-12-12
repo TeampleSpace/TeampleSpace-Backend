@@ -14,6 +14,18 @@
 - 살아 있는 구독이 있으면 탈퇴 `DELETE /v1/me`가 `BILLING_SUBSCRIPTION_EXISTS`(409), 처리 중인 결제가 있으면 `BILLING_CHECKOUT_IN_PROGRESS`(409)다. 재인증 증명보다 먼저 확인한다. 카드 등록 전인 결제는 탈퇴할 때 닫고 결제 기록은 지우지 않는다
 - 스키마 `BillingTransaction`, `BillingTransactionList`와 예제 `billing-transactions.json`을 추가했다. 두 오류 코드의 설명에 탈퇴를 더했다
 
+## 2026-12-12 구독 환불
+
+기준 커밋은 `56140b3`다.
+
+- 환불 `POST /v1/me/subscription/refund`를 더했다. 본문 없이 `Idempotency-Key`가 필요하고 202 `{ subscription }`으로 답한다. 토스 결제 취소가 확인되면 구독이 끝나 `free`와 `lastEnded.reason` `refunded`다. 설명은 `billing.md`의 환불에 있다
+- 내 구독 조회에 필수 값 `refund`를 더했다. 구독 중이 아니면 null이고 `{ eligible, reason, deadline, status }`다. reason은 period_passed, used, canceled이고 status는 processing, failed다
+- 기준 결제는 구독 시작이나 정기 결제의 가장 최근 승인이고 그 뒤 7일 안에 한도에서 차감되는 AI 작업이 없어야 한다. 기준 뒤에 낸 상위 변경 차액은 같이 환불한다
+- 처리하는 동안은 무료 한도로 판정하고 상위 변경은 `BILLING_SUBSCRIPTION_NOT_ACTIVE`다
+- 기준 결제의 환불이 확인되면 차액 환불이 실패해도 구독이 끝난다. 기준 결제의 환불이 실패하면 구독이 남고 `refund.status`가 failed다
+- 오류 코드 `BILLING_REFUND_NOT_ALLOWED`(409)를 더했다. 기한이 지났거나 AI 작업을 썼거나 토스에서 기준 결제가 이미 취소되었거나 앞 환불이 실패한 경우다
+- 예제 `subscription-refund-processing.json`을 추가했고 구독 예제들에 `refund`를 넣었다
+
 ## 2026-12-12 구독 해지와 요금제 변경
 
 기준 커밋은 `eefdc90`다.

@@ -27,6 +27,7 @@
     { "code": "BILLING_SUBSCRIPTION_EXISTS", "httpStatus": 409, "retryable": false, "basis": "설계", "meaning": "살아 있는 구독이 있어 새 구독 결제를 시작하거나 탈퇴하지 않았다" },
     { "code": "BILLING_SUBSCRIPTION_NOT_ACTIVE", "httpStatus": 409, "retryable": false, "basis": "설계", "meaning": "구독이 없거나 결제가 밀린 구독이라 해지, 되돌리기, 요금제 변경을 하지 않았다. 내 구독 조회를 다시 읽는다" },
     { "code": "BILLING_PAYMENT_METHOD_REQUIRED", "httpStatus": 409, "retryable": false, "basis": "설계", "meaning": "저장한 카드가 없어 결제하지 않았다. 결제 수단을 다시 등록한 뒤 시도한다" },
+    { "code": "BILLING_REFUND_NOT_ALLOWED", "httpStatus": 409, "retryable": false, "basis": "설계", "meaning": "결제 뒤 7일이 지났거나 AI 작업을 썼거나 앞 환불이 실패해 환불하지 않았다. 이유는 내 구독 조회의 refund에 있다" },
     { "code": "INTERNAL_ERROR", "httpStatus": 500, "retryable": false, "basis": "기술 선택", "meaning": "서버가 예상하지 못한 오류로 처리하지 못했다. 내부 정보는 응답에 넣지 않는다" },
     { "code": "SERVICE_UNAVAILABLE", "httpStatus": 503, "retryable": true, "basis": "기술 선택", "meaning": "일시적으로 처리할 수 없다. 다시 시도할 수 있으면 Retry-After를 함께 돌려준다" },
     { "code": "JOB_INPUT_STALE", "httpStatus": null, "retryable": false, "basis": "설계", "meaning": "작업 결과를 게시할 때 입력이 바뀌어 있었다. HTTP 오류가 아니라 작업의 error.code로 전달한다" },

@@ -109,6 +109,13 @@ public class TossClient {
 		return send(request("/v1/payments/orders/" + URLEncoder.encode(orderId, StandardCharsets.UTF_8), null).GET(), this::paid);
 	}
 
+	// 승인된 결제를 전액 취소한다. 같은 멱등 키로 다시 부르면 처음 결과가 온다. 취소되면 status가 CANCELED다
+	public Result cancel(String paymentKey, String reason, String idempotencyKey) {
+		String body = json.createObjectNode().put("cancelReason", reason).toString();
+		return send(request("/v1/payments/" + URLEncoder.encode(paymentKey, StandardCharsets.UTF_8) + "/cancel", idempotencyKey)
+			.POST(HttpRequest.BodyPublishers.ofString(body)), this::paid);
+	}
+
 	// 웹훅을 받은 결제의 현재 상태를 다시 확인한다
 	public Result payment(String paymentKey) {
 		return send(request("/v1/payments/" + URLEncoder.encode(paymentKey, StandardCharsets.UTF_8), null).GET(), this::paid);

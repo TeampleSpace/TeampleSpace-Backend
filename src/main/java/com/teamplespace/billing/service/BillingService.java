@@ -2,6 +2,7 @@ package com.teamplespace.billing.service;
 
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -50,10 +51,16 @@ public class BillingService {
 	public record Period(Instant start, Instant end) {
 	}
 
-	// 지금 적용되는 요금제와 기간. 살아 있는 구독이 없으면 free와 달력 월이다
+	// 지금 적용되는 요금제와 기간. 살아 있는 구독이 없으면 free와 달력 월이다. refunding이면 환불을 처리하는 중이다
 	record Current(String planKey, String status, Period period, boolean cancelAtPeriodEnd, boolean hasCard,
-			String issuerCode, String last4, int retryCount, Instant nextChargeAt, String pendingPlanKey) {
+			String issuerCode, String last4, int retryCount, Instant nextChargeAt, String pendingPlanKey, boolean refunding) {
 	}
+
+	// 환불 판단. paidAt은 기준 결제의 승인 시각이고 reason은 period_passed, used, status는 processing, failed다
+	record Refund(Instant paidAt, boolean eligible, String reason, Instant deadline, String status) {
+	}
+
+	static final Duration REFUND_WINDOW = Duration.ofDays(7);
 
 	// 토스페이먼츠 카드사 두 자리 코드. 모르는 코드는 카드로 보여 준다
 	private static final Map<String, String> CARD_COMPANIES = Map.ofEntries(Map.entry("3K", "기업BC"),
@@ -194,6 +201,16 @@ public class BillingService {
 		// 해지를 예약했으면 하위 변경은 적용되지 않는다
 		result.put("pendingPlan", current.pendingPlanKey() == null || current.cancelAtPeriodEnd() ? null
 				: Map.of("planKey", current.pendingPlanKey(), "effectiveAt", current.period().end()));
+		Refund refund = paid ? refund(user) : null;
+		Map<String, Object> refundView = null;
+		if (refund != null) {
+			refundView = new LinkedHashMap<>();
+			refundView.put("eligible", refund.eligible());
+			refundView.put("reason", refund.reason());
+			refundView.put("deadline", refund.deadline());
+			refundView.put("status", refund.status());
+		}
+		result.put("refund", refundView);
 		result.put("lastEnded", paid ? null : lastEnded(user));
 		result.put("testMode", testMode);
 		result.put("usage", usage);
@@ -205,7 +222,8 @@ public class BillingService {
 		return jdbc.sql("""
 				SELECT s.plan_key, s.status, s.current_period_start, s.current_period_end, s.cancel_at_period_end,
 				       b.billing_key_hash IS NOT NULL, b.card_issuer_code, b.card_last4, s.retry_count, s.next_charge_at,
-				       s.pending_plan_key
+				       s.pending_plan_key,
+				       EXISTS (SELECT 1 FROM billing_transactions r WHERE r.subscription_id = s.id AND r.kind = 'refund' AND r.state = 'pending')
 				FROM subscriptions s JOIN billing_customers b ON b.id = s.customer_id
 				WHERE s.live_user_id = UUID_TO_BIN(?)
 				""")
@@ -214,9 +232,69 @@ public class BillingService {
 					new Period(rs.getObject(3, LocalDateTime.class).toInstant(ZoneOffset.UTC),
 							rs.getObject(4, LocalDateTime.class).toInstant(ZoneOffset.UTC)),
 					rs.getBoolean(5), rs.getBoolean(6), rs.getString(7), rs.getString(8), rs.getInt(9),
-					instant(rs.getObject(10, LocalDateTime.class)), rs.getString(11)))
+					instant(rs.getObject(10, LocalDateTime.class)), rs.getString(11), rs.getBoolean(12)))
 			.optional()
-			.orElseGet(() -> new Current(FREE, FREE, period(), false, false, null, null, 0, null, null));
+			.orElseGet(this::free);
+	}
+
+	private Current free() {
+		return new Current(FREE, FREE, period(), false, false, null, null, 0, null, null, false);
+	}
+
+	// 환불 기준은 살아 있는 구독의 가장 최근 결제다. 상위 변경 차액은 기준이 아니고 기준 뒤의 차액은 같이 환불한다
+	// 환불로 먼저 취소된 기준 결제도 승인됐던 결제라 기준으로 남겨 같은 요청의 처리 상태를 계속 보인다
+	// 기준 결제 뒤 7일 안이고 그 뒤로 한도에서 차감되는 AI 작업이 없어야 환불할 수 있다. 구독이 없으면 null이다
+	Refund refund(UUID user) {
+		record Base(Instant paid, boolean done) {
+		}
+		Base base = jdbc.sql("""
+				SELECT t.approved_at, t.state = 'done' FROM billing_transactions t
+				JOIN subscriptions s ON s.id = t.subscription_id
+				LEFT JOIN checkout_sessions c ON c.id = t.checkout_session_id
+				WHERE s.live_user_id = UUID_TO_BIN(?) AND t.kind = 'charge' AND t.approved_at IS NOT NULL
+				  AND (c.kind IS NULL OR c.kind <> 'upgrade')
+				ORDER BY t.approved_at DESC LIMIT 1
+				""")
+			.param(user.toString())
+			.query((rs, n) -> new Base(rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC), rs.getBoolean(2)))
+			.optional()
+			.orElse(null);
+		if (base == null) {
+			return null;
+		}
+		Instant paid = base.paid();
+		Instant deadline = paid.plus(REFUND_WINDOW);
+		List<String> states = jdbc.sql("""
+				SELECT r.state FROM billing_transactions r
+				JOIN subscriptions s ON s.id = r.subscription_id
+				JOIN billing_transactions t ON t.provider = r.provider AND t.order_id = r.order_id AND t.kind = 'charge'
+				WHERE s.live_user_id = UUID_TO_BIN(:user) AND r.kind = 'refund' AND t.approved_at >= :paid
+				""")
+			.param("user", user.toString())
+			.param("paid", utc(paid))
+			.query(String.class)
+			.list();
+		if (states.contains("pending") || states.contains("failed")) {
+			return new Refund(paid, false, null, deadline, states.contains("pending") ? "processing" : "failed");
+		}
+		// 환불 요청 없이 토스에서 취소된 기준 결제는 환불할 것이 없다
+		if (states.isEmpty() && !base.done()) {
+			return new Refund(paid, false, "canceled", deadline, null);
+		}
+		if (!clock.instant().isBefore(deadline)) {
+			return new Refund(paid, false, "period_passed", deadline, null);
+		}
+		// 실패와 취소는 차감하지 않는 것과 같은 기준이다
+		long used = jdbc.sql("""
+				SELECT COUNT(*) FROM jobs
+				WHERE requester_id = UUID_TO_BIN(:user) AND type IN (:types) AND created_at >= :paid
+				  AND status IN ('queued', 'running', 'succeeded')
+				""")
+			.param("user", user.toString())
+			.param("types", JOB_METRICS.keySet())
+			.param("paid", utc(paid))
+			.query(Long.class).single();
+		return new Refund(paid, used == 0, used == 0 ? null : "used", deadline, null);
 	}
 
 	// 무료로 돌아온 이유와 시각. 가장 최근에 끝난 구독을 본다
@@ -312,6 +390,10 @@ public class BillingService {
 		jdbc.sql("SELECT 1 FROM users WHERE id = UUID_TO_BIN(?) FOR UPDATE").param(user.toString()).query(Integer.class)
 			.optional();
 		Current current = current(user);
+		if (current.refunding()) {
+			// 환불을 처리하는 동안은 무료 한도로 본다. 끝나기 전에 쓴 유료 한도가 환불 뒤에 남지 않는다
+			current = free();
+		}
 		Usage usage = usage(user, metric, current);
 		if (usage.limit() == null || usage.used() + adding <= usage.limit()) {
 			return;

@@ -62,6 +62,12 @@ public class BillingController {
 		return reply(subscriptions.cancel(auth.requireUser(request).userId(), key));
 	}
 
+	@PostMapping("/me/subscription/refund")
+	ResponseEntity<JsonNode> refund(@RequestHeader(name = "Idempotency-Key", required = false) String key,
+			HttpServletRequest request) {
+		return reply(subscriptions.refund(auth.requireUser(request).userId(), key));
+	}
+
 	@PostMapping("/me/subscription/resume")
 	ResponseEntity<JsonNode> resume(@RequestHeader(name = "Idempotency-Key", required = false) String key,
 			HttpServletRequest request) {
