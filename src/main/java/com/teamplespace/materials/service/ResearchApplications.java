@@ -169,7 +169,11 @@ public class ResearchApplications {
 			throw new ApiException(ErrorCode.MATERIAL_STATE_CONFLICT);
 		}
 		if (job.result().has("appliedMaterialId")) {
-			return Map.of("material", materials.get(actor, UUID.fromString(job.result().get("appliedMaterialId").asString())));
+			UUID applied = UUID.fromString(job.result().get("appliedMaterialId").asString());
+			// 저장한 자료가 지워졌으면 제목을 받아 새로 저장한다
+			if (targetOf(job.snapshot()) != null || body == null || !body.has("title") || !materials.find(applied, false).deleted()) {
+				return Map.of("material", materials.get(actor, applied));
+			}
 		}
 		if (targetOf(job.snapshot()) != null) {
 			throw new ApiException(ErrorCode.MATERIAL_STATE_CONFLICT);
@@ -236,7 +240,9 @@ public class ResearchApplications {
 		if (asIs) {
 			JsonNode previous = json.readTree(jdbc.sql("SELECT CAST(result_ref AS CHAR) FROM jobs WHERE id = UUID_TO_BIN(?) FOR UPDATE")
 				.param(previousJobId.toString()).query(String.class).single());
-			if (previous.has("appliedMaterialId")) {
+			// 지워진 자료는 다시 만든다
+			if (previous.has("appliedMaterialId")
+					&& !materials.find(UUID.fromString(previous.get("appliedMaterialId").asString()), false).deleted()) {
 				result.set("appliedMaterialId", previous.get("appliedMaterialId"));
 				return;
 			}
