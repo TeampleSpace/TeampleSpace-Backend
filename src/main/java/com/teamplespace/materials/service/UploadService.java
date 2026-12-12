@@ -203,9 +203,9 @@ public class UploadService {
 	}
 
 	// 메모에 넣을 이미지를 검사해 프로젝트 이미지로 확정한다
+	// 파일 자료 등록과 같이 업로드 행을 먼저 잠그고 검사가 끝난 뒤 프로젝트를 잠근다. 순서가 다르면 같은 업로드로 동시에 요청할 때 교착된다
 	public Map<String, Object> createImage(UUID actor, UUID projectId, ImageRequest input, String keyValue) {
 		Object outcome = transaction.execute(status -> {
-			access.lock(projectId);
 			access.requireMember(projectId, actor);
 			if (input.uploadId() == null) {
 				throw ApiException.field(ErrorCode.VALIDATION_FAILED, "uploadId", "REQUIRED", "업로드를 먼저 준비해 주세요.");
@@ -222,6 +222,7 @@ public class UploadService {
 			if (reason != null) {
 				return rejected(reason);
 			}
+			access.requireMember(projectId, actor);
 			Map<String, Object> result = new LinkedHashMap<>();
 			result.put("fileObjectId", fileId.toString());
 			result.put("url", imageUrl(projectId, fileId));
