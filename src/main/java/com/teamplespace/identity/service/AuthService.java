@@ -113,7 +113,7 @@ public class AuthService {
 	// 익명 세션은 모두 여기서 만든다. 쿠키를 버려도 같은 주소에서는 계속 받지 못한다
 	public Session createAnonymousSession(HttpServletRequest request, HttpServletResponse response) {
 		String client = clientKey(request, settings.proxySecret());
-		if (client != null) rateLimit("anon-ip:" + client, 120, 3600);
+		if (client != null) rateLimit("anon-ip:" + client, settings.anonymousSessionsPerAddress(), 3600);
 		return createSession(null, response);
 	}
 
@@ -144,7 +144,7 @@ public class AuthService {
 		String client = clientKey(request, settings.proxySecret());
 		if (client != null) {
 			// 한 주소에서 다른 사람 주소의 몫을 다 쓰지 못하게 주소별로 나눈다
-			rateLimit("ip:" + client, 30, 3600);
+			rateLimit("ip:" + client, settings.challengesPerAddress(), 3600);
 			rateLimit("email-ip:" + normalized + ":" + client, 5, 3600);
 			rateLimit("email:" + normalized, 15, 3600);
 		}
