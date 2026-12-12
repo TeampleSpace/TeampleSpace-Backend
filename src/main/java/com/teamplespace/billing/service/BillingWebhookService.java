@@ -58,6 +58,7 @@ public class BillingWebhookService {
 
 	private static final Duration MAX_RETRY_DELAY = Duration.ofHours(1);
 
+	// 기본 간격이면 마지막 시도까지 1시간 넘게 걸린다. 빌링키 발급 재시도가 끝나는 시간보다 길다
 	private static final int MAX_ATTEMPTS = 10;
 
 	// 결제 기록은 이 순서로만 바뀐다
@@ -191,7 +192,16 @@ public class BillingWebhookService {
 						       billing_key_hash = NULL, card_issuer_code = NULL, card_last4 = NULL
 						WHERE billing_key_hash = ?
 						""").param(event.billingKeyHash()).update();
-				finish(event, cleared > 0 ? "processed" : "ignored", null);
+				// 발급 응답을 저장하기 전에 삭제가 먼저 올 수 있어 없으면 한동안 다시 찾는다
+				if (cleared > 0) {
+					finish(event, "processed", null);
+				}
+				else if (event.attempts() < MAX_ATTEMPTS) {
+					retry(event, "BILLING_KEY_NOT_FOUND");
+				}
+				else {
+					finish(event, "ignored", "BILLING_KEY_NOT_FOUND");
+				}
 			});
 			return;
 		}
@@ -219,11 +229,7 @@ public class BillingWebhookService {
 				finish(event, "processed", null);
 			}
 			else if (result instanceof TossClient.Failure failure && failure.unknown() && event.attempts() < MAX_ATTEMPTS) {
-				Duration delay = retryDelay.multipliedBy(1L << Math.min(event.attempts() - 1, 10));
-				jdbc.sql("UPDATE billing_webhook_inbox SET next_attempt_at = ?, error_code = ? WHERE id = UUID_TO_BIN(?)")
-					.params(CheckoutService.utc(clock.instant().plus(delay.compareTo(MAX_RETRY_DELAY) > 0 ? MAX_RETRY_DELAY : delay)),
-							code(failure), event.id().toString())
-					.update();
+				retry(event, code(failure));
 			}
 			else {
 				TossClient.Failure failure = (TossClient.Failure) result;
@@ -234,6 +240,14 @@ public class BillingWebhookService {
 				}
 			}
 		});
+	}
+
+	private void retry(Event event, String code) {
+		Duration delay = retryDelay.multipliedBy(1L << Math.min(event.attempts() - 1, 10));
+		jdbc.sql("UPDATE billing_webhook_inbox SET next_attempt_at = ?, error_code = ? WHERE id = UUID_TO_BIN(?)")
+			.params(CheckoutService.utc(clock.instant().plus(delay.compareTo(MAX_RETRY_DELAY) > 0 ? MAX_RETRY_DELAY : delay)), code,
+					event.id().toString())
+			.update();
 	}
 
 	private void finish(Event event, String state, String code) {
