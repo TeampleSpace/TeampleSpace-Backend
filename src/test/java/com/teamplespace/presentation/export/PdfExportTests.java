@@ -383,12 +383,35 @@ class PdfExportTests {
 		try (PDDocument pdf = open(export(presentation(slide(null, element))))) {
 			BufferedImage page = new PDFRenderer(pdf).renderImage(0, 1);
 			// 테두리 안쪽 절반은 채우기 위에 겹친다. 한 겹이면 파랑만 반쯤 비쳐 초록이 흰 바탕의 절반쯤 남는다
-			Color overlap = new Color(page.getRGB(Math.round(110 * 0.75f), Math.round(250 * 0.75f)));
+			Color overlap = new Color(page.getRGB(Math.round(130 * 0.75f), Math.round(250 * 0.75f)));
 			assertThat(overlap.getGreen()).isBetween(110, 145);
 			assertThat(overlap.getBlue()).isGreaterThan(230);
 			Color inside = new Color(page.getRGB(Math.round(300 * 0.75f), Math.round(250 * 0.75f)));
 			assertThat(inside.getRed()).isGreaterThan(230);
 			assertThat(inside.getGreen()).isBetween(110, 145);
+		}
+	}
+
+	// 테두리는 굵기 전체가 요소 상자 안쪽에 보이고 짧은 변의 절반보다 굵어지지 않는다
+	@Test
+	void borderStaysInsideTheElementBox() throws Exception {
+		ObjectNode rect = at(shape("rect"), 100, 100);
+		((ObjectNode) rect.get("geometry")).put("width", 400).put("height", 300).put("rotation", 0);
+		((ObjectNode) rect.get("style")).put("fill", "#FF0000").put("stroke", "#0000FF").put("strokeWidth", 40)
+			.put("strokeDash", "solid").put("cornerRadius", 0).remove(List.of("gradient", "flipX"));
+		ObjectNode thick = rect.deepCopy();
+		((ObjectNode) thick.get("style")).put("strokeWidth", 1000);
+		try (PDDocument pdf = open(export(presentation(slide(null, rect), slide(null, thick))))) {
+			PDFRenderer renderer = new PDFRenderer(pdf);
+			BufferedImage page = renderer.renderImage(0, 1);
+			assertThat(pixel(page, 136, 250).getBlue()).isGreaterThan(200);
+			assertThat(pixel(page, 136, 250).getRed()).isLessThan(60);
+			assertThat(pixel(page, 146, 250).getRed()).isGreaterThan(200);
+			assertThat(pixel(page, 96, 250).getGreen()).isGreaterThan(230);
+			BufferedImage clamped = renderer.renderImage(1, 1);
+			assertThat(pixel(clamped, 300, 250).getBlue()).isGreaterThan(200);
+			assertThat(pixel(clamped, 96, 250).getGreen()).isGreaterThan(230);
+			assertThat(pixel(clamped, 300, 96).getGreen()).isGreaterThan(230);
 		}
 	}
 
@@ -438,10 +461,12 @@ class PdfExportTests {
 		try (PDDocument pdf = open(export(presentation(slide(null, table))))) {
 			BufferedImage page = new PDFRenderer(pdf).renderImage(0, 1);
 			assertThat(pixel(page, 94, 250).getGreen()).isGreaterThan(230);
-			assertThat(pixel(page, 104, 250).getRed()).isGreaterThan(200);
-			assertThat(pixel(page, 104, 250).getGreen()).isLessThan(60);
-			assertThat(pixel(page, 280, 116).getBlue()).isGreaterThan(200);
-			assertThat(pixel(page, 280, 116).getRed()).isLessThan(60);
+			// 바깥 테두리는 굵기 전체가 상자 안쪽에 보인다
+			assertThat(pixel(page, 116, 250).getRed()).isGreaterThan(200);
+			assertThat(pixel(page, 116, 250).getGreen()).isLessThan(60);
+			assertThat(pixel(page, 280, 116).getRed()).isGreaterThan(200);
+			assertThat(pixel(page, 280, 128).getBlue()).isGreaterThan(200);
+			assertThat(pixel(page, 280, 128).getRed()).isLessThan(60);
 			// 넘친 글은 표 아래로 그려지지 않는다
 			int dark = 0;
 			for (int y = 305; y < 360; y++) {

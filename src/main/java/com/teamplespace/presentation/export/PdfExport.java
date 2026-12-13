@@ -323,16 +323,16 @@ final class PdfExport {
 			return;
 		}
 		Color fill = paint(color(style.get("fill")));
-		// 화면의 SVG처럼 상자 밖으로 나간 테두리 절반은 가린다
-		out.addRect(x, y, w, h);
-		out.clip();
+		// 테두리는 굵기 전체가 상자 안쪽에 보이게 외곽선을 굵기 절반만큼 들인다. 짧은 변의 절반보다 굵지 않다
+		float line = stroke == null ? 0 : Math.min(width, Math.min(w, h) / 2);
 		JsonNode gradient = style.get("gradient");
 		if (gradient != null && !gradient.isNull()) {
 			fill = shadow;
 			if (shadow == null) {
 				out.saveGraphicsState();
-				outline(kind, content, style, x, y, w, h);
+				outline(kind, content, style, x, y, w, h, line);
 				out.clip();
+				// 그라디언트 기준은 들이기 전 상자다
 				out.shadingFill(shading(gradient, x, y, w, h));
 				out.restoreGraphicsState();
 			}
@@ -340,14 +340,15 @@ final class PdfExport {
 		if (fill == null && stroke == null) {
 			return;
 		}
-		outline(kind, content, style, x, y, w, h);
+		outline(kind, content, style, x, y, w, h, line);
 		if (fill != null) {
 			out.setNonStrokingColor(fill);
 		}
 		if (stroke != null) {
 			out.setStrokingColor(stroke);
-			out.setLineWidth(width);
-			dash(style, width);
+			out.setLineWidth(line);
+			out.setMiterLimit(4);
+			dash(style, line);
 		}
 		if (fill != null && stroke != null) {
 			out.fillAndStroke();
@@ -360,23 +361,27 @@ final class PdfExport {
 		}
 	}
 
-	private void outline(String kind, JsonNode content, JsonNode style, float x, float y, float w, float h)
+	// 외곽선은 상자를 네 변에서 line의 절반만큼 들인 상자에 맞춘다. cornerRadius는 바깥 가장자리의 반경이다
+	private void outline(String kind, JsonNode content, JsonNode style, float x, float y, float w, float h, float line)
 			throws IOException {
 		float radius = number(style, "cornerRadius", 0);
+		float ix = x + line / 2;
+		float iy = y + line / 2;
+		float iw = w - line;
+		float ih = h - line;
 		switch (kind) {
-			case "ellipse" -> rounded(x, y, w, h, w / 2, h / 2, 0);
-			case "triangle" -> polygon(x, y, w, h, new double[] { 0.5, 0, 1, 1, 0, 1 });
-			case "star" -> polygon(x, y, w, h, around((int) number(content, "points", 5), number(content, "innerRatio", 0.5f)));
-			case "polygon" -> polygon(x, y, w, h, around((int) number(content, "sides", 6), 1));
+			case "ellipse" -> rounded(ix, iy, iw, ih, iw / 2, ih / 2, 0);
+			case "triangle" -> polygon(ix, iy, iw, ih, new double[] { 0.5, 0, 1, 1, 0, 1 });
+			case "star" -> polygon(ix, iy, iw, ih, around((int) number(content, "points", 5), number(content, "innerRatio", 0.5f)));
+			case "polygon" -> polygon(ix, iy, iw, ih, around((int) number(content, "sides", 6), 1));
 			case "bubble" -> {
-				// ponytail: 꼬리 높이와 위치는 화면 규칙이 정해지면 맞춘다
-				float tail = h * 0.2f;
-				float r = Math.min(radius, Math.min(w / 2, (h - tail) / 2));
-				rounded(x, y, w, h, r, r, tail);
+				// 몸통이 위 80%, 꼬리가 아래 20%다. 반경은 너비의 1/6과 몸통 높이의 절반까지다
+				float r = Math.max(0, Math.min(radius, Math.min(w / 6, h * 0.4f)) - line / 2);
+				rounded(ix, iy, iw, ih, r, r, ih * 0.2f);
 			}
 			default -> {
-				float r = Math.min(radius, Math.min(w / 2, h / 2));
-				rounded(x, y, w, h, r, r, 0);
+				float r = Math.max(0, Math.min(radius, Math.min(w, h) / 2) - line / 2);
+				rounded(ix, iy, iw, ih, r, r, 0);
 			}
 		}
 	}
@@ -393,8 +398,9 @@ final class PdfExport {
 		out.lineTo(right, bottom - ry);
 		out.curveTo(right, bottom - ry + cy, right - rx + cx, bottom, right - rx, bottom);
 		if (tail > 0) {
-			float start = x + Math.max(rx, w * 0.15f);
-			out.lineTo(Math.min(right - rx, start + w * 0.2f), bottom);
+			// 꼬리 밑변은 너비의 1/6에서 5/12 사이다. ponytail: 꼬리 끝의 가로 위치는 도형 화면 규칙이 정해지면 맞춘다
+			float start = x + w / 6;
+			out.lineTo(x + w * 5 / 12, bottom);
 			out.lineTo(start, y + h);
 			out.lineTo(start, bottom);
 		}
@@ -625,7 +631,7 @@ final class PdfExport {
 		float[] rows = edges(content.get("rowHeights"), cells.size(), y, h);
 		boolean header = flag(content, "headerRow", false);
 		float size = (float) style.get("fontSize").asDouble();
-		// 표는 상자에서 잘라 내 바깥 테두리는 안쪽 절반만 보인다
+		// 넘친 글은 표 상자에서 잘라 낸다
 		out.addRect(x, y, w, h);
 		out.clip();
 		for (int r = 0; r < cells.size(); r++) {
@@ -662,14 +668,16 @@ final class PdfExport {
 		if (border != null && borderWidth > 0) {
 			out.setStrokingColor(border);
 			out.setLineWidth(borderWidth);
-			for (float edge : columns) {
-				out.moveTo(edge, y);
-				out.lineTo(edge, y + h);
+			for (int i = 1; i < columns.length - 1; i++) {
+				out.moveTo(columns[i], y);
+				out.lineTo(columns[i], y + h);
 			}
-			for (float edge : rows) {
-				out.moveTo(x, edge);
-				out.lineTo(x + w, edge);
+			for (int i = 1; i < rows.length - 1; i++) {
+				out.moveTo(x, rows[i]);
+				out.lineTo(x + w, rows[i]);
 			}
+			// 바깥 네 변은 굵기 전체가 상자 안쪽에 보이게 굵기 절반만큼 들인다
+			out.addRect(x + borderWidth / 2, y + borderWidth / 2, w - borderWidth, h - borderWidth);
 			out.stroke();
 		}
 	}
