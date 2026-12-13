@@ -3011,18 +3011,19 @@ final class SlideLayouts {
 			tx(96, 96, 500, "IDEA NOTE", 16, 16, 1, 800, t.onAccentSoft(), "left", 1.4);
 			int y = 220 + dx(96, 220, 680, title, 64, 36, 3, t.onAccent(), "left", 1.2);
 			tx(96, y + 28, 620, subtitle, 20, 15, 3, 500, t.onAccentSoft(), "left", 1.6);
-			int[][] tiles = { { 832, 48, 400, 300 }, { 832, 372, 188, 300 }, { 1044, 372, 188, 300 } };
+			// 구성 항목 수만큼 타일을 두어 글 없는 타일을 남기지 않는다
+			int[][][] layouts = { { { 832, 48, 400, 624 } }, { { 832, 48, 400, 300 }, { 832, 372, 400, 300 } },
+					{ { 832, 48, 400, 300 }, { 832, 372, 188, 300 }, { 1044, 372, 188, 300 } } };
 			List<Section> sections = deck.topics();
-			for (int i = 0; i < 3; i++) {
+			int[][] tiles = layouts[Math.max(1, Math.min(3, sections.size())) - 1];
+			for (int i = 0; i < tiles.length; i++) {
 				int[] r = tiles[i];
 				rect(r[0], r[1], r[2], r[3], PASTELS[i], 32);
-				tx(r[0] + 24, r[1] + 28, 140, "PART " + two(i + 1), 14, 14, 1, 800, INK, "left", 1.4);
 				if (i < sections.size()) {
-					int w = i == 0 ? 220 : r[2] - 48;
-					tx(r[0] + 24, r[1] + 56, w, sections.get(i).title(), 26, 15, 4, 800, INK, "left", 1.25);
+					tx(r[0] + 24, r[1] + 28, 140, "PART " + two(i + 1), 14, 14, 1, 800, INK, "left", 1.4);
+					tx(r[0] + 24, r[1] + 56, r[2] - 48, sections.get(i).title(), 26, 15, 4, 800, INK, "left", 1.25);
 				}
 			}
-			oval(1100, 210, 110, 110, WHITE);
 		}
 
 		@Override
@@ -3037,7 +3038,6 @@ final class SlideLayouts {
 			String onInk = Theme.readable(t.ink());
 			tx(88, 88, 300, "CONTENTS", 16, 16, 1, 800, Theme.guard(lavender(), 4.5, onInk, t.ink()), "left", 1.4);
 			dx(88, 120, 320, "목차", 64, 64, 1, onInk, "left", 1.2);
-			oval(228, 500, 220, 220, t.accent());
 			int[][] five = { { 472, 48, 760, 200 }, { 472, 272, 368, 192 }, { 864, 272, 368, 192 },
 					{ 472, 488, 368, 184 }, { 864, 488, 368, 184 } };
 			int[][] four = { { 472, 48, 760, 296 }, { 472, 368, 240, 304 }, { 732, 368, 240, 304 },
@@ -3059,13 +3059,12 @@ final class SlideLayouts {
 		boolean statement(Section s, int no) {
 			rect(0, 0, WIDTH, HEIGHT, t.bg());
 			rect(48, 48, 1184, 420, t.accent(), 32);
-			oval(900, 150, 280, 280, t.deep());
-			tx(96, 88, 760, two(no) + "  " + s.title(), 16, 13, 1, 800, t.onAccentSoft(), "left", 1.4);
-			Fit f = fit(s.message(), 760, 56, 30, 4, 800, true);
+			tx(96, 88, 1088, two(no) + "  " + s.title(), 16, 13, 1, 800, t.onAccentSoft(), "left", 1.4);
+			Fit f = fit(s.message(), 1088, 56, 30, 4, 800, true);
 			if (150 + f.height(1.25) > 450) {
 				return false;
 			}
-			put(96, 150, 760, s.message(), f, 800, t.onAccent(), "left", 1.25, true);
+			put(96, 150, 1088, s.message(), f, 800, t.onAccent(), "left", 1.25, true);
 			int n = s.points().size();
 			if (n == 0) {
 				return true;
@@ -3159,8 +3158,7 @@ final class SlideLayouts {
 				int h = dx(x + 40, 296, 460, p.head(), 40, 22, 2, on ? t.onAccent() : INK, "left", 1.25);
 				tx(x + 40, 320 + h, 460, p.body(), 19, 13, 5, 500, on ? t.onAccentSoft() : SOFT, "left", 1.6);
 			}
-			rect(612, 382, 56, 130, PASTELS[1], 28);
-			tx(612, 434, 56, "VS", 18, 18, 1, 800, INK, "center", 1.3);
+			tx(612, 434, 56, "VS", 18, 18, 1, 800, Theme.guard(INK, 4.5, Theme.readable(t.bg()), t.bg()), "center", 1.3);
 			return true;
 		}
 
@@ -3183,10 +3181,8 @@ final class SlideLayouts {
 				boolean on = i == 1;
 				String ink = on ? t.onAccent() : INK;
 				rect(x, 222, w, 450, fills[i], 28);
-				int pw = Math.min(130, w - 48);
-				rect(x + 24, 246, pw, 40, on ? WHITE : INK, 20);
-				String label = fits(p.figure(), pw - 16, 11, "STEP " + (i + 1));
-				tx(x + 32, 256, pw - 16, label, 15, 11, 1, 800, on ? accentOnWhite() : WHITE, "center", 1.3);
+				String label = fits(p.figure(), w - 48, 11, "STEP " + (i + 1));
+				tx(x + 24, 250, w - 48, label, 15, 11, 1, 800, on ? t.onAccentSoft() : SOFT, "left", 1.3);
 				int y = 330;
 				y += tx(x + 24, y, w - 48, p.head(), 28, 16, 2, 800, ink, "left", 1.25);
 				tx(x + 24, y + 10, w - 48, p.body(), 17, 12, 5, 500, on ? t.onAccentSoft() : SOFT, "left", 1.6);
@@ -3210,11 +3206,10 @@ final class SlideLayouts {
 			int y = 118 + dx(88, 118, 340, s.title(), 48, 26, 3, INK, "left", 1.25);
 			if (!s.message().isEmpty()) {
 				Fit m = fit(s.message(), 340, 18, 13, 4, 500, false);
-				if (y + 24 + m.height(1.6) < 440) {
+				if (y + 24 + m.height(1.6) <= 632) {
 					put(88, y + 24, 340, s.message(), m, 500, SOFT, "left", 1.6, false);
 				}
 			}
-			oval(248, 452, 200, 200, t.accent());
 			for (int i = 0; i < n; i++) {
 				Point p = s.points().get(i);
 				Fit head = fit(p.head(), 580, 28, 16, 1, 800, false);
@@ -3222,8 +3217,7 @@ final class SlideLayouts {
 				int content = head.height(1.25) + 6 + body.height(1.5);
 				int top = 48 + i * (h + 24);
 				rect(492, top, 740, h, WHITE, Math.min(28, h / 2));
-				rect(516, top + 12, 72, h - 24, PASTELS[i % 3], 20);
-				tx(516, top + h / 2 - 16, 72, two(i + 1), 24, 18, 1, 800, INK, "center", 1.3);
+				tx(516, top + h / 2 - 16, 72, two(i + 1), 24, 18, 1, 800, accentOnWhite(), "center", 1.3);
 				int cy = top + (h - content) / 2;
 				put(616, cy, 580, p.head(), head, 800, INK, "left", 1.25, false);
 				put(616, cy + head.height(1.25) + 6, 580, p.body(), body, 500, SOFT, "left", 1.5, false);

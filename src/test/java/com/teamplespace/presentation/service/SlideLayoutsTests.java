@@ -50,7 +50,7 @@ class SlideLayoutsTests {
 		Files.createDirectories(folder);
 		List<String> problems = new ArrayList<>();
 		for (var theme : themes().entrySet()) {
-			for (var deck : Map.of("sample", sample(), "longest", longest(), "few", few(), "unspaced", unspaced(90),
+			for (var deck : Map.of("sample", sample(), "longest", longest(), "few", few(), "one", one(), "unspaced", unspaced(90),
 					"unspaced-mid", unspaced(50), "chart", sample(true), "charts", charts(), "diagrams", diagrams()).entrySet()) {
 				List<Slide> slides = SlideLayouts.build(json, deck.getValue(), theme.getValue(), sources(deck.getValue()));
 				for (int index = 0; index < slides.size(); index++) {
@@ -502,6 +502,27 @@ class SlideLayoutsTests {
 		}
 		return new Deck("라".repeat(SlideLayouts.DECK_TITLE_MAX), "마".repeat(SlideLayouts.SUBTITLE_MAX), "focus", sections,
 				new Section("list", "정리", "", "", List.of(new Point(head, body, ""), new Point(head, body, ""))));
+	}
+
+	// 구성 항목이 하나뿐인 발표
+	private static Deck one() {
+		return new Deck("한 항목 발표", "", "focus", List.of(new Section("statement", "하나", "", "", List.of(point("요점", "짧은 설명")))),
+				new Section("list", "정리", "", "", List.of(point("끝", "마무리"), point("다음", "다음 단계"))));
+	}
+
+	// 벤토 표지는 구성 항목 수만큼 타일을 두고 타일마다 순서와 제목이 있다
+	@Test
+	void bentoCoverLeavesNoEmptyTile() {
+		Theme theme = themes().get("bento-pastel");
+		for (Deck deck : List.of(one(), few(), sample())) {
+			List<Element> cover = SlideLayouts.build(json, deck, theme, sources(deck)).get(0).elements();
+			List<Element> tiles = cover.stream().filter(e -> e.type().equals("shape") && e.x() >= 832).toList();
+			assertThat(tiles).as(deck.title()).hasSize(Math.min(3, deck.topics().size()));
+			for (Element tile : tiles) {
+				assertThat(cover.stream().filter(e -> e.type().equals("text") && e.x() > tile.x() && e.y() > tile.y()
+						&& e.x() < tile.x() + tile.width() && e.y() < tile.y() + tile.height()).count()).as(deck.title()).isEqualTo(2);
+			}
+		}
 	}
 
 	// 구성 항목이 두 개라 목차가 없고 핵심 문장과 수치가 비어 있는 발표
