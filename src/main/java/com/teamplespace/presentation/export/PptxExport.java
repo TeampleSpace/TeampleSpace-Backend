@@ -77,6 +77,12 @@ final class PptxExport {
 	// 슬라이드와 요소는 문서의 순서와 쌓임 순서로 이미 정렬돼 있다. 이미지는 읽은 것만, 노트는 슬라이드 ID로 받는다
 	static void write(JsonNode presentation, Map<String, Image> images, Map<String, String> notes, OutputStream out)
 			throws IOException {
+		write(presentation, images, notes, Map.of(), out);
+	}
+
+	// fonts는 글꼴 이름에서 PowerPoint에 적을 이름을 돌려준다. 없는 이름은 그대로 적는다
+	static void write(JsonNode presentation, Map<String, Image> images, Map<String, String> notes,
+			Map<String, String> fonts, OutputStream out) throws IOException {
 		try (XMLSlideShow ppt = new XMLSlideShow()) {
 			JsonNode canvas = presentation.get("canvas");
 			double width = canvas.get("width").asDouble() * PT;
@@ -89,7 +95,7 @@ final class PptxExport {
 				}
 				for (JsonNode element : slide.get("elements")) {
 					switch (element.get("type").asString()) {
-						case "text" -> text(target, element);
+						case "text" -> text(target, element, fonts);
 						case "shape" -> shape(target, element);
 						case "image" -> image(ppt, target, element,
 								images.get(element.get("content").get("fileObjectId").asString()));
@@ -106,7 +112,7 @@ final class PptxExport {
 	}
 
 	// 개행마다 문단을 나누고 서식 구간의 경계에서 글자 묶음을 나눈다. 구간 위치와 Java 문자열 위치는 같은 UTF-16 단위다
-	private static void text(XSLFSlide slide, JsonNode element) {
+	private static void text(XSLFSlide slide, JsonNode element, Map<String, String> fonts) {
 		JsonNode style = element.get("style");
 		XSLFTextShape box = slide.createTextBox();
 		common(box, element);
@@ -158,7 +164,7 @@ final class PptxExport {
 			for (int i = 0; i + 1 < points.size(); i++) {
 				XSLFTextRun run = i == 0 && !paragraph.getTextRuns().isEmpty() ? paragraph.getTextRuns().get(0)
 						: paragraph.addNewTextRun();
-				run(run, lines[index].substring(points.get(i) - start, points.get(i + 1) - start), style,
+				run(run, lines[index].substring(points.get(i) - start, points.get(i + 1) - start), style, fonts,
 						covering(ranges, points.get(i)), size);
 			}
 			start = end + 1;
@@ -175,14 +181,16 @@ final class PptxExport {
 	}
 
 	// 구간의 굵게는 700으로 그리고 글상자 굵기가 700 이상이면 그대로 둔다
-	private static void run(XSLFTextRun run, String text, JsonNode style, JsonNode range, double size) {
+	private static void run(XSLFTextRun run, String text, JsonNode style, Map<String, String> fonts, JsonNode range,
+			double size) {
 		run.setText(text);
 		int weight = style.get("fontWeight").asInt();
 		if (flag(range, "bold")) {
 			weight = Math.max(weight, 700);
 		}
 		String family = style.get("fontFamily").asString();
-		String font = WEIGHT_NAMES.containsKey(weight) ? family + " " + WEIGHT_NAMES.get(weight) : family;
+		String font = fonts.containsKey(family) ? fonts.get(family)
+				: WEIGHT_NAMES.containsKey(weight) ? family + " " + WEIGHT_NAMES.get(weight) : family;
 		run.setFontFamily(font, FontGroup.LATIN);
 		run.setFontFamily(font, FontGroup.EAST_ASIAN);
 		run.setFontSize(size);
