@@ -25,11 +25,17 @@ final class ElementRules {
 	static final int FONT_SIZE_MAX = 400;
 	static final int ALT_MAX = 255;
 	static final int ELEMENTS_PER_SLIDE = 200;
+	static final int RANGES_MAX = 200;
 	// content와 style 각각의 JSON 바이트 수
 	static final int JSON_MAX = 64 * 1024;
 
 	private static final Set<String> TEXT_STYLE = Set.of("fontFamily", "fontSize", "fontWeight", "color", "align",
 			"lineHeight");
+
+	private static final Set<String> TEXT_OPTIONAL = Set.of("italic", "underline", "strike", "list", "verticalAlign",
+			"letterSpacing", "opacity", "shadow", "locked", "groupId", "flipX", "flipY");
+
+	private static final Set<String> RANGE_FORMATS = Set.of("bold", "italic", "underline", "strike", "color");
 
 	private static final Set<String> SHAPE_STYLE = Set.of("fill", "stroke", "strokeWidth");
 
@@ -61,11 +67,23 @@ final class ElementRules {
 		switch (type) {
 			case "text" -> {
 				if (content != null) {
-					fields(content, Set.of("text"), Set.of());
+					fields(content, Set.of("text"), Set.of("ranges"));
 					require(content.get("text").isString() && length(content.get("text")) <= TEXT_MAX);
+					if (content.has("ranges")) {
+						ranges(content.get("ranges"), content.get("text").asString().length());
+					}
 				}
 				if (style != null) {
-					fields(style, TEXT_STYLE, COMMON_STYLE);
+					fields(style, TEXT_STYLE, TEXT_OPTIONAL);
+					for (String flag : List.of("italic", "underline", "strike")) {
+						require(!style.has(flag) || style.get(flag).isBoolean());
+					}
+					require(!style.has("list") || (style.get("list").isString()
+							&& Set.of("none", "bullet", "number").contains(style.get("list").asString())));
+					require(!style.has("verticalAlign") || (style.get("verticalAlign").isString()
+							&& Set.of("top", "middle", "bottom").contains(style.get("verticalAlign").asString())));
+					require(!style.has("letterSpacing")
+							|| between(style.get("letterSpacing"), new BigDecimal("-0.2"), BigDecimal.valueOf(2)));
 					require(style.get("fontFamily").isString() && !style.get("fontFamily").asString().isEmpty()
 							&& length(style.get("fontFamily")) <= FONT_FAMILY_MAX);
 					require(positive(style.get("fontSize")) && positive(style.get("lineHeight"))
@@ -149,6 +167,26 @@ final class ElementRules {
 		stored.put("url", url);
 		stored.set("materialId", materialId);
 		return stored;
+	}
+
+	// 서식 구간의 위치는 UTF-16 코드 단위다. 글 길이 상한은 글자 수로 세므로 단위를 섞지 않는다
+	// start 순으로 겹치지 않아야 하고 맞닿는 것은 된다. 대리 쌍 가운데를 자르는지는 보지 않는다
+	private static void ranges(JsonNode ranges, int units) {
+		require(ranges.isArray() && ranges.size() <= RANGES_MAX);
+		int previousEnd = 0;
+		for (JsonNode range : ranges) {
+			fields(range, Set.of("start", "end"), RANGE_FORMATS);
+			require(range.size() > 2);
+			JsonNode start = range.get("start");
+			JsonNode end = range.get("end");
+			require(start.isIntegralNumber() && start.canConvertToInt() && end.isIntegralNumber() && end.canConvertToInt());
+			require(start.asInt() >= previousEnd && start.asInt() < end.asInt() && end.asInt() <= units);
+			previousEnd = end.asInt();
+			for (String flag : List.of("bold", "italic", "underline", "strike")) {
+				require(!range.has(flag) || range.get(flag).isBoolean());
+			}
+			require(!range.has("color") || color(range.get("color")));
+		}
 	}
 
 	// 공통 항목은 있을 때만 값을 본다. 허용하지 않는 항목은 종류별 검사가 거절한다
