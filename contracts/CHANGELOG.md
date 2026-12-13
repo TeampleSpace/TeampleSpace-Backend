@@ -3,11 +3,11 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `4e88078`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `f44fbd1`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-14 슬라이드 배경
 
-기준 커밋은 `BASE`다.
+기준 커밋은 `f44fbd1`다.
 
 - 슬라이드에 선택 항목 `background`를 더했다. 단색 `{ type: "color", color }`, 그라디언트 `{ type: "gradient", startColor, endColor, angle }`(도형의 `gradient`와 같은 규칙), 이미지 `{ type: "image", fileObjectId, url, fit? }` 가운데 하나다. `fit`은 `cover` 또는 `contain`이고 없으면 `cover`로 본다. 정하지 않은 슬라이드에는 항목이 없어 기존 발표의 응답은 그대로다
 - 슬라이드 수정 `PATCH /v1/slides/{slideId}`를 더했다. `Idempotency-Key`가 필수이고 본문은 `{ generation, clientMutationId, patch: { background } }`다. `background`가 null이면 지운다. `patch`에 `background`가 없거나 다른 키가 있으면 `VALIDATION_FAILED`(422)다
