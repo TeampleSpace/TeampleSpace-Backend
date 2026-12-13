@@ -56,7 +56,7 @@ public class AuthController {
 	Map<String,Object> capabilities() {
 		Map<String,Object> result=new LinkedHashMap<>();
 		result.put("configVersion","stage-2");result.put("policyRevision",settings.legalDocuments().isEmpty()?"unconfigured":settings.value("terms-version"));
-		result.put("uploadTypes",MaterialFileType.capabilities(pdfMaxBytes));result.put("formats",List.of("pptx"));result.put("fonts",List.of());
+		result.put("uploadTypes",MaterialFileType.capabilities(pdfMaxBytes));result.put("formats",List.of("pptx","pdf"));result.put("fonts",List.of());
 		var flags=new LinkedHashMap<String,Object>(Map.of("billing",billing.enabled(),"aiRevision",presentationAi.available(),"restore",false,"accountLinking",false,"regeneration",false,"offlineDrafts",false,"outlineGeneration",outlineAi.available(),"materialSummary",summaryAi.available(),"presentationGeneration",presentationAi.available(),"materialResearch",researchAi.available()));
 		flags.put("materialVerification",verificationAi.available());flags.put("presentationScript",scriptAi.available());result.put("featureFlags",flags);
 		result.put("legalDocuments",settings.legalDocuments());result.put("idempotencyRetentionSeconds",86400);

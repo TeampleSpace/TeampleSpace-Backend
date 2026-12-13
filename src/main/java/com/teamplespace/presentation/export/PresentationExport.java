@@ -43,7 +43,7 @@ public class PresentationExport {
 	}
 
 	private static final Map<String, String> TYPES = Map.of("pptx",
-			"application/vnd.openxmlformats-officedocument.presentationml.presentation");
+			"application/vnd.openxmlformats-officedocument.presentationml.presentation", "pdf", "application/pdf");
 
 	// 풀어야 하는 이미지는 WebP뿐이다. 푸는 도중에는 멈출 수 없어 한 장의 시간을 픽셀 수로 막는다. 4K 화면 크기까지 받는다
 	static final long WEBP_PIXELS_MAX = 4096L * 2048;
@@ -118,6 +118,11 @@ public class PresentationExport {
 			OutputStream out) throws IOException {
 		switch (format) {
 			case "pptx" -> PptxExport.write(presentation, images, out);
+			// PDF도 PPTX에 넣을 바이트를 그대로 받는다. WebP는 이미 바뀌어 있고 상한과 예산도 같이 걸린다
+			case "pdf" -> PdfExport.write(presentation, id -> {
+				PptxExport.Image image = images.get(id.toString());
+				return image == null ? null : image.bytes();
+			}, out);
 			default -> throw new IllegalArgumentException(format);
 		}
 	}
