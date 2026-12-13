@@ -3011,12 +3011,14 @@ final class SlideLayouts {
 			tx(96, 96, 500, "IDEA NOTE", 16, 16, 1, 800, t.onAccentSoft(), "left", 1.4);
 			int y = 220 + dx(96, 220, 680, title, 64, 36, 3, t.onAccent(), "left", 1.2);
 			tx(96, y + 28, 620, subtitle, 20, 15, 3, 500, t.onAccentSoft(), "left", 1.6);
-			int[][] tiles = { { 832, 48, 400, 300 }, { 832, 372, 188, 300 }, { 1044, 372, 188, 300 } };
+			// 구성 항목 수만큼 타일을 두어 글 없는 타일을 남기지 않는다
+			int[][][] layouts = { { { 832, 48, 400, 624 } }, { { 832, 48, 400, 300 }, { 832, 372, 400, 300 } },
+					{ { 832, 48, 400, 300 }, { 832, 372, 188, 300 }, { 1044, 372, 188, 300 } } };
 			List<Section> sections = deck.topics();
-			for (int i = 0; i < 3; i++) {
+			int[][] tiles = layouts[Math.max(1, Math.min(3, sections.size())) - 1];
+			for (int i = 0; i < tiles.length; i++) {
 				int[] r = tiles[i];
 				rect(r[0], r[1], r[2], r[3], PASTELS[i], 32);
-				// 구성 항목이 없는 타일에는 없는 순서를 적지 않는다
 				if (i < sections.size()) {
 					tx(r[0] + 24, r[1] + 28, 140, "PART " + two(i + 1), 14, 14, 1, 800, INK, "left", 1.4);
 					tx(r[0] + 24, r[1] + 56, r[2] - 48, sections.get(i).title(), 26, 15, 4, 800, INK, "left", 1.25);
