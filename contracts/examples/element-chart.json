@@ -1,0 +1,54 @@
+{
+  "id": "0193a000-0000-7000-8000-00000000e015",
+  "slideId": "0193a000-0000-7000-8000-0000000000a2",
+  "type": "chart",
+  "version": 2,
+  "geometry": {
+    "x": 96,
+    "y": 200,
+    "width": 720,
+    "height": 360,
+    "rotation": 0,
+    "z": 10
+  },
+  "content": {
+    "kind": "bar",
+    "title": "주간 설문 응답",
+    "categories": [
+      "1주",
+      "2주",
+      "3주"
+    ],
+    "series": [
+      {
+        "name": "찬성",
+        "values": [
+          42,
+          55.5,
+          61
+        ]
+      },
+      {
+        "name": "반대",
+        "values": [
+          18,
+          12,
+          -3
+        ]
+      }
+    ]
+  },
+  "style": {
+    "fontFamily": "Pretendard",
+    "fontSize": 18,
+    "color": "#141820",
+    "palette": [
+      "#285BDD",
+      "#E8611F",
+      "#2FA36B"
+    ],
+    "showLegend": true,
+    "showValues": false
+  },
+  "sourceRefs": []
+}
