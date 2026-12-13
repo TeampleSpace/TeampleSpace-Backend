@@ -488,6 +488,131 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 			.orElseThrow().get("style")).isEqualTo(common);
 	}
 
+	// 새 도형은 추가와 수정이 저장되고 스냅샷과 이벤트에 그대로 나온다. 종류에 맞지 않는 항목은 받지 않는다
+	@Test
+	void newShapesAreStoredAndMismatchedItemsAreRefused() throws Exception {
+		Browser owner = signup("도형 소유자");
+		Browser member = signup("도형 팀원");
+		String project = createProject(owner, "도형 종류");
+		join(owner, member, project);
+		JsonNode slide = presentation(owner, project).get("slides").get(1);
+		String path = "/slides/" + slide.get("id").asString() + "/elements";
+		String cursor = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("eventCursor").asString();
+		List<String> shapes = List.of("""
+				{"shape":"line"}|{"fill":null,"stroke":"#141820","strokeWidth":4,"strokeDash":"dash","lineStart":"none","lineEnd":"arrow"}""", """
+				{"shape":"triangle"}|{"fill":"#285BDD","stroke":null,"strokeWidth":0,"strokeDash":"solid",
+				 "gradient":{"startColor":"#285BDD","endColor":"#FFFFFF","angle":90}}""", """
+				{"shape":"star","points":12,"innerRatio":0.2}|{"fill":"#FFC857","stroke":"#E8611F","strokeWidth":2,"strokeDash":"dot"}""", """
+				{"shape":"polygon","sides":5}|{"fill":"#2F5D46","stroke":null,"strokeWidth":0}""", """
+				{"shape":"bubble"}|{"fill":"#FFFFFF","stroke":"#141820","strokeWidth":2,"cornerRadius":24}""");
+		List<JsonNode> added = new ArrayList<>();
+		for (String shape : shapes) {
+			String[] parts = shape.split("\\|");
+			JsonNode created = owner.request("POST", path, shapeElement(parts[0], parts[1]), 200, UUID.randomUUID().toString());
+			assertThat(created.get("resource").get("content")).isEqualTo(json.readTree(parts[0]));
+			assertThat(created.get("resource").get("style")).isEqualTo(json.readTree(parts[1]));
+			added.add(created.get("resource"));
+		}
+
+		// 별과 다각형의 항목, 선 끝 모양은 수정으로 바꿀 수 있다
+		JsonNode star = added.get(2);
+		ObjectNode patch = shapePatch(star);
+		((ObjectNode) patch.get("patch")).set("content", json.readTree("{\"shape\":\"star\",\"points\":4,\"innerRatio\":0.8}"));
+		JsonNode starSaved = owner.request("PATCH", path + "/" + star.get("id").asString(), patch, 200, UUID.randomUUID().toString());
+		JsonNode polygon = added.get(3);
+		patch = shapePatch(polygon);
+		((ObjectNode) patch.get("patch")).set("content", json.readTree("{\"shape\":\"polygon\",\"sides\":12}"));
+		owner.request("PATCH", path + "/" + polygon.get("id").asString(), patch, 200, UUID.randomUUID().toString());
+		JsonNode line = added.get(0);
+		ObjectNode lineStyle = ((ObjectNode) line.get("style")).deepCopy().put("lineStart", "arrow");
+		patch = shapePatch(line);
+		((ObjectNode) patch.get("patch")).set("style", lineStyle);
+		JsonNode lineSaved = owner.request("PATCH", path + "/" + line.get("id").asString(), patch, 200, UUID.randomUUID().toString());
+
+		JsonNode elements = member.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation")
+			.get("slides").get(1).get("elements");
+		for (JsonNode element : elements) {
+			assertThat(ContractSchemas.validate("document.schema.json#/$defs/Element", element.toString())).isEmpty();
+		}
+		assertThat(find(elements, star).get("content").get("points").asInt()).isEqualTo(4);
+		assertThat(find(elements, polygon).get("content").get("sides").asInt()).isEqualTo(12);
+		assertThat(find(elements, line).get("style")).isEqualTo(lineStyle);
+		assertThat(find(elements, added.get(4)).get("style").get("cornerRadius").asInt()).isEqualTo(24);
+		List<Map<String, String>> events = messages(member.lines("/projects/" + project + "/events",
+				Map.of("Last-Event-ID", cursor)), lineSaved.get("eventId").asString());
+		JsonNode starEvent = json.readTree(events.stream().filter(m -> m.get("id").equals(starSaved.get("eventId").asString()))
+			.findFirst().orElseThrow().get("data"));
+		assertThat(starEvent.get("payload").get("resource").get("content").get("innerRatio").asDouble()).isEqualTo(0.8);
+
+		// 모르는 도형, 범위 밖 값, 종류에 맞지 않는 항목은 추가하지 않는다
+		String plain = "{\"fill\":\"#FFFFFF\",\"stroke\":null,\"strokeWidth\":0}";
+		String lineOnly = "{\"fill\":null,\"stroke\":\"#141820\",\"strokeWidth\":2}";
+		for (String bad : List.of("{\"shape\":\"arrow\"}|" + plain, "{\"shape\":\"star\",\"points\":3}|" + plain,
+				"{\"shape\":\"star\",\"points\":13}|" + plain, "{\"shape\":\"star\",\"points\":5.5}|" + plain,
+				"{\"shape\":\"star\",\"innerRatio\":0.1}|" + plain, "{\"shape\":\"star\",\"innerRatio\":0.9}|" + plain,
+				"{\"shape\":\"polygon\",\"sides\":4}|" + plain, "{\"shape\":\"polygon\",\"sides\":13}|" + plain,
+				"{\"shape\":\"polygon\",\"points\":5}|" + plain, "{\"shape\":\"star\",\"sides\":6}|" + plain,
+				"{\"shape\":\"triangle\",\"innerRatio\":0.5}|" + plain,
+				"{\"shape\":\"rect\"}|{\"fill\":\"#FFFFFF\",\"stroke\":null,\"strokeWidth\":0,\"strokeDash\":\"dashed\"}",
+				"{\"shape\":\"line\"}|{\"fill\":null,\"stroke\":\"#141820\",\"strokeWidth\":2,\"lineEnd\":\"circle\"}",
+				"{\"shape\":\"rect\"}|{\"fill\":\"#FFFFFF\",\"stroke\":null,\"strokeWidth\":0,\"lineEnd\":\"arrow\"}",
+				"{\"shape\":\"line\"}|{\"fill\":null,\"stroke\":\"#141820\",\"strokeWidth\":2,"
+						+ "\"gradient\":{\"startColor\":\"#000000\",\"endColor\":\"#FFFFFF\",\"angle\":0}}",
+				"{\"shape\":\"line\"}|{\"stroke\":\"#141820\",\"strokeWidth\":2}")) {
+			String[] parts = bad.split("\\|");
+			assertThat(owner.request("POST", path, shapeElement(parts[0], parts[1]), 422, UUID.randomUUID().toString())
+				.get("error").get("code").asString()).isEqualTo("VALIDATION_FAILED");
+		}
+
+		// 한쪽만 바꾸는 수정도 저장된 다른 쪽과 맞아야 한다
+		JsonNode current = find(member.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation")
+			.get("slides").get(1).get("elements"), line);
+		patch = shapePatch(current);
+		((ObjectNode) patch.get("patch")).set("content", json.readTree("{\"shape\":\"rect\"}"));
+		owner.request("PATCH", path + "/" + line.get("id").asString(), patch, 422, UUID.randomUUID().toString());
+		JsonNode triangle = added.get(1);
+		patch = shapePatch(triangle);
+		((ObjectNode) patch.get("patch")).set("content", json.readTree("{\"shape\":\"line\"}"));
+		owner.request("PATCH", path + "/" + triangle.get("id").asString(), patch, 422, UUID.randomUUID().toString());
+		JsonNode bubble = added.get(4);
+		patch = shapePatch(bubble);
+		((ObjectNode) patch.get("patch")).set("style", ((ObjectNode) bubble.get("style")).deepCopy().put("lineEnd", "arrow"));
+		owner.request("PATCH", path + "/" + bubble.get("id").asString(), patch, 422, UUID.randomUUID().toString());
+		// 선 끝 모양을 함께 빼면 선을 사각형으로 바꿀 수 있다
+		patch = shapePatch(current);
+		((ObjectNode) patch.get("patch")).set("content", json.readTree("{\"shape\":\"rect\"}"));
+		((ObjectNode) patch.get("patch")).set("style", json.readTree(lineOnly));
+		JsonNode rect = owner.request("PATCH", path + "/" + line.get("id").asString(), patch, 200, UUID.randomUUID().toString());
+		assertThat(rect.get("resource").get("content").get("shape").asString()).isEqualTo("rect");
+	}
+
+	private ObjectNode shapeElement(String content, String style) throws Exception {
+		ObjectNode body = json.createObjectNode();
+		body.put("generation", 1);
+		body.put("clientMutationId", UUID.randomUUID().toString());
+		ObjectNode element = body.putObject("element");
+		element.put("id", UUID.randomUUID().toString()).put("type", "shape");
+		element.putObject("geometry").put("x", 100).put("y", 100).put("width", 320).put("height", 120)
+			.put("rotation", 15).put("z", 9);
+		element.set("content", json.readTree(content));
+		element.set("style", json.readTree(style));
+		return body;
+	}
+
+	private ObjectNode shapePatch(JsonNode element) {
+		ObjectNode body = json.createObjectNode();
+		body.put("generation", 1);
+		body.put("baseVersion", element.get("version").asLong());
+		body.put("editGroupId", UUID.randomUUID().toString());
+		body.put("clientMutationId", UUID.randomUUID().toString());
+		body.putObject("patch");
+		return body;
+	}
+
+	private static JsonNode find(JsonNode elements, JsonNode element) {
+		return elements.valueStream().filter(item -> item.get("id").equals(element.get("id"))).findFirst().orElseThrow();
+	}
+
 	private ObjectNode imageElement(String fileObjectId) {
 		ObjectNode body = json.createObjectNode();
 		body.put("generation", 1);
