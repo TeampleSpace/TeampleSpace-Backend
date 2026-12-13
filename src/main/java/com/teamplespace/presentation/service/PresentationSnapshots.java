@@ -14,6 +14,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.teamplespace.collaboration.service.ProjectEvents;
 import com.teamplespace.composition.service.DesignService;
+import com.teamplespace.platform.error.ApiException;
+import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.platform.security.Actor;
 import com.teamplespace.presentation.service.ElementPatchRequest.Geometry;
 import com.teamplespace.processing.service.JobQueue;
@@ -29,6 +31,9 @@ import tools.jackson.databind.node.ObjectNode;
 public class PresentationSnapshots {
 
 	public record Snapshot(String eventCursor, JsonNode presentation) {
+	}
+
+	public record Exportable(UUID projectId, String projectName, JsonNode presentation) {
 	}
 
 	private final JdbcClient jdbc;
@@ -64,6 +69,21 @@ public class PresentationSnapshots {
 			access.requireMember(projectId, actor.userId());
 			long cursor = events.currentSeq(projectId);
 			return new Snapshot(Long.toString(cursor), presentation(projectId));
+		});
+	}
+
+	// 내보내기용 발표 문서. 권한은 문서 조회와 같고 다른 프로젝트의 발표 식별자도 찾을 수 없음이다
+	public Exportable exportable(UUID actor, UUID presentationId) {
+		return consistentRead.execute(status -> {
+			Map<String, Object> row = jdbc.sql("""
+					SELECT BIN_TO_UUID(p.project_id) AS project_id, j.name FROM presentations p
+					JOIN projects j ON j.id = p.project_id
+					WHERE p.id = UUID_TO_BIN(?) AND p.state = 'ready'
+					""").param(presentationId.toString()).query().listOfRows().stream().findFirst()
+				.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND));
+			UUID projectId = UUID.fromString((String) row.get("project_id"));
+			access.requireMember(projectId, actor);
+			return new Exportable(projectId, (String) row.get("name"), presentation(projectId));
 		});
 	}
 

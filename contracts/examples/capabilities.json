@@ -20,7 +20,7 @@
     { "kind": "image", "mimeType": "image/gif", "maxBytes": 10485760 },
     { "kind": "image", "mimeType": "image/webp", "maxBytes": 10485760 }
   ],
-  "formats": [],
+  "formats": ["pptx"],
   "fonts": [],
   "featureFlags": {
     "billing": false,

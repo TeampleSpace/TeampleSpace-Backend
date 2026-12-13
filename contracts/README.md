@@ -251,6 +251,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | AI 수정 적용 | `POST /v1/ai-proposals/{proposalId}/apply` | `SlideRevisionApplied` | 구현. 제안 식별자는 작업 식별자다. 요청자만 적용한다. 모든 대상이 기준 버전 그대로일 때만 요소 수정 경로로 한 번에 반영하고, 하나라도 바뀌었으면 아무것도 바꾸지 않고 `VERSION_CONFLICT`다 | 4단계 |
 | 발표 대본 생성 | `POST /v1/presentations/{presentationId}/script-jobs` | `Job`, `PresentationScriptResult` | 구현. 본문 없음. 발표 전체의 슬라이드별 키워드 3개에서 6개와 전환 멘트 한 줄을 만든다. 진행 중인 작업이 있으면 그 작업을 돌려준다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.presentationScript`가 false다 | 4단계 |
 | 발표 대본 조회 | `GET /v1/presentations/{presentationId}/script` | `PresentationScript` | 구현. 지금 슬라이드 순서대로 대본과 오래됨 여부, 가장 최근 작업을 담는다 | 4단계 |
+| 발표 내보내기 | `GET /v1/presentations/{presentationId}/export?format=pptx` | 파일 바이트 | 구현. 요청한 때 저장된 발표 전체를 PowerPoint 파일로 만든 뒤 한 번에 보낸다. `Content-Disposition`은 프로젝트 이름으로 만든 첨부 파일 이름(`filename*=UTF-8''`, 파일 이름에 못 쓰는 글자는 `_`, 비면 `presentation`), `Cache-Control`은 `no-store`다. 활성 팀원만 받고 팀원이 아니거나 다른 프로젝트 발표면 `NOT_FOUND`, 팀에서 빠졌으면 `ACCESS_DENIED`다. `format`이 없거나 `formats`에 없는 값이면 `VALIDATION_FAILED`다. 요소와 슬라이드 배경의 이미지 파일 크기 합이 100MB를 넘거나, 파일에 넣을 이미지를 WebP는 PNG로 바꾼 크기로 센 합이 100MB를 넘으면 파일을 만들기 전에 `fieldErrors`의 `images`, `TOO_LARGE`를 담은 `VALIDATION_FAILED`다. 슬라이드 수의 10배와 요소 수, 글 줄 수를 더한 값이 5만을 넘으면 `fieldErrors`의 `presentation`, `TOO_LARGE`를 담은 `VALIDATION_FAILED`다. 서버가 동시에 만드는 파일이 많으면 `RATE_LIMITED`(429)와 `Retry-After`다. 편집기 고도화 전 형식(글상자, 사각형과 원, 이미지)을 옮기고 표, 차트, 새 도형 종류는 같은 자리의 자리 표시로, 지운 파일과 읽지 못한 이미지는 "이미지를 불러오지 못했어요" 자리 표시로 둔다. WebP를 푸는 시간이 길면 남은 WebP는 자리 표시가 된다. 서식 구간, 새 속성, 슬라이드 배경은 아직 옮기지 않는다 | 7단계 |
 | 이벤트 구독 | `GET /v1/projects/{projectId}/events` | `Event`, `SnapshotRequired` | 구현. `Last-Event-ID`가 없으면 연결한 뒤의 이벤트만 보낸다. 참여 권한을 잃거나 로그아웃 등으로 로그인 세션이 끝나면 다음 조회에서 연결을 끝낸다. 한 사용자는 프로젝트와 관계없이 구독을 10개까지 열고 넘으면 `RATE_LIMITED`(429)와 `Retry-After`가 온다 | 4단계 |
 | 커서 위치 | `POST /v1/projects/{projectId}/presence` | `PresenceUpdateRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 10초 동안 새 위치가 없거나 `slideId`가 null이면 목록에서 빠진다. 같은 사람의 여러 탭은 마지막 위치 하나다. `slideId`가 이 프로젝트의 현재 슬라이드가 아니면 `NOT_FOUND`(404)다 | 4단계 |
 | 보는 탭 | `PUT /v1/projects/{projectId}/viewing` | `ViewingRequest` | 구현. 204로 응답하고 서버 메모리에만 둔다. 슬라이드 탭에서는 현재 페이지의 `slideId`를 함께 보내며 다른 팀원의 `viewers.updated` 목록에 전달된다. 20초 동안 새 알림이 없거나 `tab`이 null이면 목록에서 빠진다. 같은 사람은 열린 창 가운데 마지막으로 알린 탭으로 보인다. `viewId`를 실으면 떠남은 그 창만 지우고 같은 사람의 다른 창은 남으며, `seq`를 실으면 같은 창에서 늦게 도착한 이전 알림은 버린다 | 4단계 |
@@ -338,7 +339,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | PowerPoint에 글꼴이 없을 때의 정책 | 출력 실험에서 글꼴이 바뀌어 줄바꿈이 달라졌다 |
 | 한글 줄바꿈 | 편집 화면은 글자 단위, PDF와 PowerPoint는 낱말 단위로 나뉜다. 하나로 정해야 한다 |
 | 출처 연결을 파일에 표시하는 방식 | 출력 실험은 일반 글자인 출처 문구만 옮긴다 |
-| 내보내기 형식을 지원한다고 공개하는 기준 | 기능 지원 정보의 `formats`는 비워 두었다 |
+| 내보내기 형식을 지원한다고 공개하는 기준 | 만든 파일을 다시 읽는 시험과 PowerPoint에서 열어 본 확인을 마친 형식만 `formats`에 넣는다. 지금은 `pptx`다 |
 | 기본 캔버스 크기 | 예제는 1280x720이다. 문서마다 `canvas`를 가지므로 형식에는 영향이 없다 |
 | 업로드 허용 형식과 크기 | PDF, DOCX, DOC, PPTX, PPT, PNG, JPEG를 파일당 20MB까지 받는다. 크기는 검증용 기본값이며 서버 설정으로 바꾼다 |
 | 파일 저장소와 요약 모델 | 파일은 서버 폴더에 보관한다. 자료 요약은 제공자를 설정하고 사용자가 요청하면 개정에 저장한다. `stage-2.md`에 설정과 요청 규칙을 적었다 |
