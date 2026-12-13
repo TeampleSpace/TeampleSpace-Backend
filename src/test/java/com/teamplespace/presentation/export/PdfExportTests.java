@@ -416,6 +416,24 @@ class PdfExportTests {
 		}
 	}
 
+	// 서식 구간은 줄바꿈과 목록 항목을 걸쳐도 이어지고 이모지 쌍 가운데에서 시작해도 글이 깨지지 않는다
+	@Test
+	void rangesCrossLinesAndSurrogatePairs() throws Exception {
+		ObjectNode lines = at(text("가나\n다라", 400, 400), 40, 40);
+		((ObjectNode) lines.get("content")).set("ranges", JSON.readTree("[{\"start\":1,\"end\":4,\"bold\":true}]"));
+		ObjectNode items = at(text("가나\n다라", 400, 400), 40, 200);
+		((ObjectNode) items.get("style")).put("list", "number");
+		((ObjectNode) items.get("content")).set("ranges", JSON.readTree("[{\"start\":1,\"end\":4,\"bold\":true}]"));
+		ObjectNode emoji = at(text("가\uD83D\uDE00나", 400, 400), 40, 360);
+		((ObjectNode) emoji.get("content")).set("ranges", JSON.readTree("[{\"start\":2,\"end\":4,\"bold\":true}]"));
+		try (PDDocument pdf = open(export(presentation(slide(null, lines, items, emoji))))) {
+			assertThat(fonts(pdf)).containsExactlyInAnyOrder("Pretendard-Regular", "Pretendard-Bold");
+			String text = squeezed(text(pdf, 1));
+			assertThat(count(text, "가나")).isEqualTo(3);
+			assertThat(count(text, "다라")).isEqualTo(2);
+		}
+	}
+
 	// 투명도는 화면처럼 요소 전체에 한 겹으로 걸린다. 채우기와 테두리가 겹친 곳도 테두리 색만 비친다
 	@Test
 	void opacityAppliesOnceToTheWholeElement() throws Exception {
