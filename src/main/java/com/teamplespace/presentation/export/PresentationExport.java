@@ -116,11 +116,11 @@ public class PresentationExport {
 				throw new ApiException(ErrorCode.NOT_FOUND);
 			}
 			JsonNode presentation = document.presentation();
-			requireParts(presentation, PARTS_MAX);
+			Map<String, String> notes = notes(presentationId);
+			requireParts(presentation, notes.keySet(), PARTS_MAX);
 			Set<String> ids = imageIds(presentation);
 			requireImageTotal(document.projectId(), ids);
 			Map<String, PptxExport.Image> images = images(actor, document.projectId(), ids);
-			Map<String, String> notes = notes(presentationId);
 			return new File(temporary(format, out -> write(format, presentation, images, notes, out)), TYPES.get(format),
 					fileName(document.projectName()) + "." + format);
 		}
@@ -171,23 +171,36 @@ public class PresentationExport {
 		}
 	}
 
-	// 파일에 만들 슬라이드와 도형, 문단, 글자 묶음 수. 글상자는 줄마다 문단이 되고 서식 구간마다 글자 묶음이 나뉜다
-	static void requireParts(JsonNode presentation, int max) {
+	// 파일에 만들 것의 무게. 슬라이드와 발표자 노트는 10, 요소는 1이다
+	static void requireParts(JsonNode presentation, Set<String> noted, int max) {
 		long parts = 0;
 		for (JsonNode slide : presentation.get("slides")) {
-			parts += SLIDE_PARTS;
+			parts += noted.contains(slide.path("id").asString("")) ? 2 * SLIDE_PARTS : SLIDE_PARTS;
 			for (JsonNode element : slide.get("elements")) {
-				parts++;
-				if (element.get("type").asString().equals("text")) {
-					parts += element.get("content").get("text").asString().chars().filter(c -> c == '\n').count();
-					parts += element.get("content").path("ranges").size();
-				}
+				parts += weight(element);
 			}
 		}
 		if (parts > max) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "presentation", "TOO_LARGE",
 					"발표에 담긴 슬라이드와 요소, 글 줄이 너무 많아 내보낼 수 없어요. 슬라이드나 요소, 긴 글을 줄여 주세요.");
 		}
+	}
+
+	// 글상자는 줄과 서식 구간마다, 글자 100자마다 1을 더한다. 별과 다각형은 꼭짓점마다 XML이 붙어 4와 3으로 센다
+	private static long weight(JsonNode element) {
+		JsonNode content = element.get("content");
+		return switch (element.get("type").asString()) {
+			case "text" -> {
+				String text = content.get("text").asString();
+				yield 1 + text.chars().filter(c -> c == '\n').count() + content.path("ranges").size() + text.length() / 100;
+			}
+			case "shape" -> switch (content.path("shape").asString("")) {
+				case "star" -> 4;
+				case "polygon" -> 3;
+				default -> 1;
+			};
+			default -> 1;
+		};
 	}
 
 	// 슬라이드별 발표 대본을 발표자 노트 글로 만든다. 대본을 만든 뒤 글이 바뀐 슬라이드도 마지막 대본을 넣는다
