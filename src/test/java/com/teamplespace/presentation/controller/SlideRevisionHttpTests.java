@@ -308,6 +308,35 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 		assertThat(restored.get("resource").get("content")).isEqualTo(formatted);
 	}
 
+	// 표가 있는 슬라이드도 AI 수정 대상을 고르고 적용한다. 표의 글은 읽지 않고 표는 그대로다
+	@Test
+	void revisionLeavesTablesAlone() throws Exception {
+		Browser owner = signup("표 수정");
+		String project = createProject(owner, "AI 수정 표");
+		JsonNode slide = slide(owner, project, 1);
+		ObjectNode create = json.createObjectNode();
+		create.put("generation", 1);
+		create.put("clientMutationId", UUID.randomUUID().toString());
+		create.set("element", json.readTree("""
+				{"id":"%s","type":"table","geometry":{"x":80,"y":420,"width":600,"height":120,"rotation":0,"z":9},
+				 "content":{"cells":[[{"text":"표 안의 글"}]]},
+				 "style":{"fontFamily":"Pretendard","fontSize":20,"color":"#141820","borderColor":null,"borderWidth":1}}
+				""".formatted(UUID.randomUUID())));
+		JsonNode table = owner.request("POST", "/slides/" + slide.get("id").asString() + "/elements", create, 200,
+				UUID.randomUUID().toString()).get("resource");
+
+		JsonNode queued = owner.request("POST", "/slides/" + slide.get("id").asString() + "/ai-revision-jobs",
+				request("제목을 더 힘 있게"), 202, UUID.randomUUID().toString());
+		answer.set(Map.of(1, "역할을 나눠 끝까지", 2, "자료 조사\n발표 구성\n슬라이드 제작"));
+		jobs.run(claim(queued));
+		JsonNode applied = owner.request("POST", "/ai-proposals/" + queued.get("id").asString() + "/apply", null, 200,
+				UUID.randomUUID().toString());
+		assertThat(applied.get("changes").valueStream().map(c -> c.get("resource").get("id"))).doesNotContain(table.get("id"));
+		JsonNode after = slide(owner, project, 1).get("elements").valueStream()
+			.filter(e -> e.get("id").equals(table.get("id"))).findFirst().orElseThrow();
+		assertThat(after).isEqualTo(table);
+	}
+
 	private void runUntilDone(JsonNode job) {
 		for (var claim = jobs.claim("revision-test"); claim.isPresent(); claim = jobs.claim("revision-test")) {
 			assertThat(claim.get().job().id().toString()).isEqualTo(job.get("id").asString());

@@ -837,6 +837,111 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		assertThat(plain.get("resource").get("content").has("ranges")).isFalse();
 	}
 
+	// 표는 행마다 같은 수의 셀을 두고 추가, 수정, 삭제가 다른 요소와 같이 저장되고 알려진다
+	@Test
+	void tablesAreStoredAndBadTablesAreRefused() throws Exception {
+		Browser owner = signup("표 소유자");
+		Browser member = signup("표 팀원");
+		String project = createProject(owner, "슬라이드 표");
+		join(owner, member, project);
+		JsonNode slide = presentation(owner, project).get("slides").get(1);
+		String path = "/slides/" + slide.get("id").asString() + "/elements";
+		String cursor = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("eventCursor").asString();
+		String content = """
+				{"cells":[[{"text":"역할"},{"text":"담당"}],
+				  [{"text":"자료 조사","bold":true,"align":"center","fill":null,"color":"#E8611F"},{"text":"김민지","fill":"#F4F6F8"}]],
+				 "columnWidths":[2,1],"rowHeights":[1,1.5],"headerRow":true}""";
+		String style = """
+				{"fontFamily":"Pretendard","fontSize":20,"color":"#141820","borderColor":null,"borderWidth":0,"fill":"#FFFFFF",
+				 "headerFill":"#285BDD","headerColor":"#FFFFFF","align":"center","verticalAlign":"bottom","lineHeight":1.2,
+				 "opacity":0.9,"locked":true}""";
+		ObjectNode create = tableElement(content, style);
+		assertValid("ElementCreateRequest", create);
+		JsonNode added = owner.request("POST", path, create, 200, UUID.randomUUID().toString());
+		JsonNode table = added.get("resource");
+		assertThat(table.get("type").asString()).isEqualTo("table");
+		assertThat(table.get("content")).isEqualTo(json.readTree(content));
+		assertThat(table.get("style")).isEqualTo(json.readTree(style));
+		assertThat(ContractSchemas.validate("document.schema.json#/$defs/Element", table.toString())).isEmpty();
+
+		// 차트는 아직 받지 않는다
+		ObjectNode chart = tableElement(content, style);
+		((ObjectNode) chart.get("element")).put("type", "chart");
+		owner.request("POST", path, chart, 422, UUID.randomUUID().toString());
+
+		// 행과 열 상한, 셀 수가 다른 행, 글 길이, 비율 수, 틀린 값과 모르는 키는 받지 않는다
+		String one = "{\"cells\":[[{\"text\":\"가\"}]]";
+		for (String bad : List.of("{\"cells\":[]}", "{\"cells\":[[]]}", "{\"cells\":[{\"text\":\"가\"}]}", grid(21, 1, "가"),
+				grid(1, 11, "가"), "{\"cells\":[[{\"text\":\"가\"},{\"text\":\"나\"}],[{\"text\":\"다\"}]]}",
+				grid(1, 1, "가".repeat(501)), "{\"cells\":[[{}]]}", "{\"cells\":[[{\"text\":1}]]}",
+				"{\"cells\":[[{\"text\":\"가\",\"rowSpan\":2}]]}", "{\"cells\":[[{\"text\":\"가\",\"fill\":\"blue\"}]]}",
+				"{\"cells\":[[{\"text\":\"가\",\"color\":null}]]}", "{\"cells\":[[{\"text\":\"가\",\"bold\":\"yes\"}]]}",
+				"{\"cells\":[[{\"text\":\"가\",\"align\":\"justify\"}]]}", one + ",\"columnWidths\":[1,1]}",
+				one + ",\"rowHeights\":[]}", one + ",\"columnWidths\":[0]}", one + ",\"headerRow\":1}", one + ",\"caption\":\"표\"}")) {
+			owner.request("POST", path, tableElement(bad, style), 422, UUID.randomUUID().toString());
+		}
+		for (String bad : List.of("\"borderColor\":\"none\"", "\"borderWidth\":-1", "\"fontSize\":401",
+				"\"fontFamily\":\"" + "P".repeat(101) + "\"", "\"fontWeight\":700", "\"headerFill\":null",
+				"\"verticalAlign\":\"center\"", "\"align\":\"justify\"", "\"lineHeight\":0")) {
+			ObjectNode wrong = (ObjectNode) json.readTree(style);
+			wrong.setAll((ObjectNode) json.readTree("{" + bad + "}"));
+			owner.request("POST", path, tableElement(content, wrong.toString()), 422, UUID.randomUUID().toString());
+		}
+		ObjectNode missing = (ObjectNode) json.readTree(style);
+		missing.remove("borderColor");
+		owner.request("POST", path, tableElement(content, missing.toString()), 422, UUID.randomUUID().toString());
+		// 20행 10열은 받지만 셀마다 500자를 채우면 content가 64KB를 넘어 거절한다
+		owner.request("POST", path, tableElement(grid(20, 10, "가".repeat(500).substring(0, 20)), style), 200,
+				UUID.randomUUID().toString());
+		owner.request("POST", path, tableElement(grid(20, 10, "가".repeat(500)), style), 422, UUID.randomUUID().toString());
+
+		// 셀 하나를 고쳐도 content를 통째로 보낸다. 팀원에게 이벤트와 스냅샷으로 보이고 변경 기록에 전후가 남는다
+		ObjectNode patch = shapePatch(table);
+		JsonNode edited = json.readTree(content.replace("김민지", "이도윤"));
+		((ObjectNode) patch.get("patch")).set("content", edited);
+		JsonNode saved = owner.request("PATCH", path + "/" + table.get("id").asString(), patch, 200, UUID.randomUUID().toString());
+		assertThat(saved.get("resource").get("content")).isEqualTo(edited);
+		JsonNode event = json.readTree(messages(member.lines("/projects/" + project + "/events", Map.of("Last-Event-ID", cursor)),
+				saved.get("eventId").asString()).stream().filter(m -> m.get("id").equals(saved.get("eventId").asString()))
+			.findFirst().orElseThrow().get("data"));
+		assertThat(event.get("payload").get("resource").get("content")).isEqualTo(edited);
+		assertThat(find(member.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation").get("slides")
+			.get(1).get("elements"), table).get("content")).isEqualTo(edited);
+		List<String> states = jdbc.sql("""
+				SELECT CAST(JSON_EXTRACT(before_state, '$.content') AS CHAR), CAST(JSON_EXTRACT(after_state, '$.content') AS CHAR)
+				FROM change_targets WHERE change_id = UUID_TO_BIN(?)""").param(saved.get("changeId").asString())
+			.query((rows, number) -> List.of(rows.getString(1), rows.getString(2))).single();
+		assertThat(json.readTree(states.get(0))).isEqualTo(json.readTree(content));
+		assertThat(json.readTree(states.get(1))).isEqualTo(edited);
+
+		// 같은 표를 예전 버전에서 고친 팀원의 저장은 충돌이다
+		ObjectNode stale = shapePatch(table);
+		((ObjectNode) stale.get("patch")).set("content", json.readTree(content.replace("역할", "업무")));
+		JsonNode conflict = member.request("PATCH", path + "/" + table.get("id").asString(), stale, 409,
+				UUID.randomUUID().toString());
+		assertThat(conflict.get("error").get("code").asString()).isEqualTo("VERSION_CONFLICT");
+
+		ObjectNode delete = json.createObjectNode();
+		delete.put("generation", 1);
+		delete.put("baseVersion", saved.get("elementVersion").asLong());
+		delete.put("clientMutationId", UUID.randomUUID().toString());
+		owner.request("DELETE", path + "/" + table.get("id").asString(), delete, 200, UUID.randomUUID().toString());
+		JsonNode after = presentation(owner, project);
+		assertThat(ids(after.get("slides").get(1).get("elementIds"))).doesNotContain(table.get("id").asString());
+		assertThat(ContractSchemas.validate("document.schema.json", after.toString())).isEmpty();
+	}
+
+	private ObjectNode tableElement(String content, String style) throws Exception {
+		ObjectNode body = shapeElement(content, style);
+		((ObjectNode) body.get("element")).put("type", "table");
+		return body;
+	}
+
+	private static String grid(int rows, int columns, String text) {
+		String row = "[" + String.join(",", Collections.nCopies(columns, "{\"text\":\"" + text + "\"}")) + "]";
+		return "{\"cells\":[" + String.join(",", Collections.nCopies(rows, row)) + "]}";
+	}
+
 	private ObjectNode shapeElement(String content, String style) throws Exception {
 		ObjectNode body = json.createObjectNode();
 		body.put("generation", 1);
