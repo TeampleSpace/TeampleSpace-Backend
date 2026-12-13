@@ -157,7 +157,8 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 			assertThat(picture.getRotation()).isEqualTo(345);
 			assertThat(((XSLFPictureShape) shapes.get(5)).getPictureData().getType().name()).isEqualTo("PNG");
 
-			assertThat(((XSLFAutoShape) shapes.get(6)).getShapeType().name()).isEqualTo("LINE");
+			assertThat(shapes.get(6)).isInstanceOf(org.apache.poi.xslf.usermodel.XSLFConnectorShape.class);
+			assertThat(((org.apache.poi.xslf.usermodel.XSLFSimpleShape) shapes.get(6)).getShapeType().name()).isEqualTo("LINE");
 			assertThat(shapes.get(7)).isInstanceOf(org.apache.poi.xslf.usermodel.XSLFFreeformShape.class);
 			for (int index = 8; index < 10; index++) {
 				assertThat(((XSLFAutoShape) shapes.get(index)).getText()).isEqualTo("아직 파일에 옮기지 못하는 요소예요");

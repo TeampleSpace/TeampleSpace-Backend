@@ -33,6 +33,7 @@ import org.apache.poi.sl.usermodel.StrokeStyle.LineDash;
 import org.apache.poi.sl.usermodel.VerticalAlignment;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xslf.usermodel.XSLFAutoShape;
+import org.apache.poi.xslf.usermodel.XSLFConnectorShape;
 import org.apache.poi.xslf.usermodel.XSLFFreeformShape;
 import org.apache.poi.xslf.usermodel.XSLFPictureShape;
 import org.apache.poi.xslf.usermodel.XSLFSlide;
@@ -137,7 +138,8 @@ class PptxExportTests {
 			assertThat(box.getXmlObject().xmlText()).contains("outerShdw").contains("dist=\"38100\"").contains("dir=\"5400000\"")
 				.contains("<a:alpha val=\"20000\"/>");
 
-			XSLFAutoShape line = (XSLFAutoShape) shapes.get(1);
+			// 선은 PowerPoint처럼 연결선 도형이다
+			XSLFConnectorShape line = (XSLFConnectorShape) shapes.get(1);
 			assertThat(line.getShapeType()).isEqualTo(ShapeType.LINE);
 			assertThat(line.getAnchor()).isEqualTo(new java.awt.geom.Rectangle2D.Double(75, 90, 150, 0));
 			assertThat(line.getRotation()).isEqualTo(30);

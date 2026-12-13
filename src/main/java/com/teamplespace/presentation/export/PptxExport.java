@@ -44,6 +44,7 @@ import org.openxmlformats.schemas.drawingml.x2006.main.CTRelativeRect;
 import org.openxmlformats.schemas.drawingml.x2006.main.CTSRgbColor;
 import org.openxmlformats.schemas.drawingml.x2006.main.CTShapeProperties;
 import org.openxmlformats.schemas.presentationml.x2006.main.CTBackgroundProperties;
+import org.openxmlformats.schemas.presentationml.x2006.main.CTConnector;
 import org.openxmlformats.schemas.presentationml.x2006.main.CTPicture;
 import org.openxmlformats.schemas.presentationml.x2006.main.CTShape;
 import org.openxmlformats.schemas.presentationml.x2006.main.CTSlide;
@@ -210,11 +211,12 @@ final class PptxExport {
 						: outline(content.path("sides").asInt(6), 1));
 				shape = free;
 			}
-			case "rect", "ellipse", "line", "triangle", "bubble" -> {
+			// PowerPoint처럼 선은 연결선 도형으로 적는다
+			case "line" -> shape = slide.createConnector();
+			case "rect", "ellipse", "triangle", "bubble" -> {
 				XSLFAutoShape auto = slide.createAutoShape();
 				auto.setShapeType(switch (kind) {
 					case "ellipse" -> ShapeType.ELLIPSE;
-					case "line" -> ShapeType.LINE;
 					case "triangle" -> ShapeType.TRIANGLE;
 					case "bubble" -> ShapeType.WEDGE_ROUND_RECT_CALLOUT;
 					default -> radius > 0 ? ShapeType.ROUND_RECT : ShapeType.RECT;
@@ -471,7 +473,11 @@ final class PptxExport {
 	}
 
 	private static CTShapeProperties properties(XSLFSimpleShape shape) {
-		return shape.getXmlObject() instanceof CTPicture picture ? picture.getSpPr() : ((CTShape) shape.getXmlObject()).getSpPr();
+		return switch (shape.getXmlObject()) {
+			case CTPicture picture -> picture.getSpPr();
+			case CTConnector connector -> connector.getSpPr();
+			default -> ((CTShape) shape.getXmlObject()).getSpPr();
+		};
 	}
 
 	private static boolean flag(JsonNode node, String name) {
