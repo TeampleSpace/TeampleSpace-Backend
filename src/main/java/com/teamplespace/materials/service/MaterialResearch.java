@@ -30,7 +30,7 @@ public class MaterialResearch implements JobHandler {
 	static final String THREAD = "research_thread";
 	private static final String PROMPT_VERSION = "material-research-v1";
 	static final int TOPIC_MAX = 200;
-	static final int QUOTE_MAX = 1000;
+	static final int QUOTE_MAX = 3000;
 	// 사용자 한 명이 한 시간에 요청할 수 있는 조사 수
 	private static final int HOURLY_LIMIT = 20;
 	// 이어 묻는 조사에 맥락으로 보내는 앞선 질문과 답변의 수와 답변 길이
