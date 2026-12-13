@@ -213,6 +213,12 @@ public class MaterialController {
 		return ResponseEntity.status(201).body(comments.create(actor(request), materialId, input, key));
 	}
 
+	@PatchMapping("/materials/{materialId}/comments/{commentId}")
+	Map<String, Object> updateComment(@PathVariable UUID materialId, @PathVariable UUID commentId,
+			@RequestBody JsonNode input, HttpServletRequest request) {
+		return comments.update(actor(request), materialId, commentId, input);
+	}
+
 	@DeleteMapping("/materials/{materialId}/comments/{commentId}")
 	Map<String, Object> deleteComment(@PathVariable UUID materialId, @PathVariable UUID commentId,
 			HttpServletRequest request) {

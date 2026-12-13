@@ -165,6 +165,26 @@
     "valid": true
   },
   {
+    "example": "material-comment-anchored.json",
+    "schema": "api.schema.json#/$defs/MaterialComment",
+    "valid": true
+  },
+  {
+    "example": "material-comment-request-anchor.json",
+    "schema": "api.schema.json#/$defs/MaterialCommentRequest",
+    "valid": true
+  },
+  {
+    "example": "material-comment-request-anchor-invalid.json",
+    "schema": "api.schema.json#/$defs/MaterialCommentRequest",
+    "valid": false
+  },
+  {
+    "example": "material-comment-update-request.json",
+    "schema": "api.schema.json#/$defs/MaterialCommentUpdateRequest",
+    "valid": true
+  },
+  {
     "example": "sync-snapshot-editor.json",
     "schema": "api.schema.json#/$defs/SyncSnapshot",
     "valid": true

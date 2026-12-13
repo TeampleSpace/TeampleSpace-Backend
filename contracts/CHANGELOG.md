@@ -17,6 +17,16 @@
 - 수정에서 `content`나 `style` 한쪽만 보내도 저장된 다른 쪽과 맞춰 본다. `lineEnd`가 있는 선을 `content`만 바꿔 사각형으로 만들거나 그라디언트가 있는 도형을 선으로 바꾸면 `VALIDATION_FAILED`이고, 맞지 않는 항목을 뺀 `style`을 함께 보내야 한다
 - 예제 `element-shape-line-arrow.json`, `element-shape-star.json`과 잘못된 예제 `invalid/element-shape-line-gradient.json`, `invalid/element-shape-sides-on-star.json`을 추가했다
 
+## 2026-12-14 자료 댓글의 글 위치와 해결
+
+기준 커밋은 `1bfc0a5`다.
+
+- 댓글 작성 `POST /v1/materials/{materialId}/comments`에 `anchor`(선택) `{ exact, prefix, suffix, start, end }`를 받는다. `exact`는 필수로 1자에서 1000자, `prefix`와 `suffix`는 각 100자 이하, `start`와 `end`는 화면이 만든 위치 문자열로 각 1자에서 1000자이고 둘 다 있거나 둘 다 없다. 모르는 키나 틀린 형식은 `VALIDATION_FAILED`(422)다. 서버는 뜻을 해석하지 않고 그대로 돌려준다
+- 댓글 응답과 목록에 `anchor`가 담긴다. 위치 없는 댓글에는 항목이 없고 기존 댓글은 그대로다
+- 해결 `PATCH /v1/materials/{materialId}/comments/{commentId}`를 더했다. 본문은 `{ resolved }`이고 응답은 댓글이다. 자료에 쓸 수 있는 팀원이면 누구나 해결하고 다시 연다. 해결한 댓글에 `resolvedAt`, `resolvedBy`(`userId`, `name`)가 담기고 해결되지 않은 댓글에는 항목이 없다. 같은 상태로 다시 보내면 그대로 돌려준다. 지운 댓글과 다른 자료의 댓글은 `NOT_FOUND`(404)다
+- 이벤트 종류 `material.comment.updated`를 더했다. 해결하거나 다시 열 때만 남고 payload는 `materialId`, `commentId`다
+- 스키마 `MaterialCommentAnchor`, `MaterialCommentUpdateRequest`를 추가하고 `MaterialComment`, `MaterialCommentRequest`, `EventType`을 고쳤다. 예제 `material-comment-anchored.json`, `material-comment-request-anchor.json`, `material-comment-request-anchor-invalid.json`, `material-comment-update-request.json`을 추가했다
+
 ## 2026-12-14 슬라이드 요소 공통 속성
 
 기준 커밋은 `e907b50`다.

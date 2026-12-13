@@ -360,6 +360,109 @@ class MaterialHttpTests extends HttpIntegrationSupport {
 			.single()).isEqualTo(2);
 	}
 
+	// 고른 글의 위치는 그대로 저장해 돌려주고 자료에 쓸 수 있는 팀원은 누구나 해결하고 다시 연다
+	@Test
+	void commentsKeepTheSelectedTextAndAnyWriterResolvesThem() throws Exception {
+		Browser owner = signup("위치 댓글 소유자");
+		Browser member = signup("위치 댓글 팀원");
+		Browser stranger = signup("위치 댓글 외부인");
+		String projectId = createProject(owner, "위치 댓글 " + UUID.randomUUID());
+		String otherProject = createProject(owner, "다른 위치 댓글 " + UUID.randomUUID());
+		join(owner, member, projectId);
+		String id = memo(owner, projectId, "위치 대상", "12쪽 표를 보면 컵 배출이 늘었다").get("id").asString();
+		String sibling = memo(owner, projectId, "옆 자료", "원문").get("id").asString();
+		String outside = memo(owner, otherProject, "남의 자료", "원문").get("id").asString();
+		String path = "/materials/" + id + "/comments";
+
+		var anchor = Map.of("exact", "12쪽 표", "prefix", "", "suffix", "를 보면", "start", "rel:0:4", "end", "rel:0:9");
+		var input = Map.of("body", "출처를 확인해 주세요", "anchor", anchor);
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/MaterialCommentRequest", json.writeValueAsString(input))).isEmpty();
+		String key = UUID.randomUUID().toString();
+		JsonNode anchored = member.request("POST", path, input, 201, key);
+		assertMatches("api.schema.json#/$defs/MaterialComment", anchored);
+		assertThat(anchored.get("anchor")).isEqualTo(json.valueToTree(anchor));
+		assertThat(anchored.has("resolvedAt")).isFalse();
+		assertThat(member.request("POST", path, input, 201, key)).isEqualTo(anchored);
+		member.request("POST", path, Map.of("body", "출처를 확인해 주세요"), 409, key);
+		JsonNode plain = owner.request("POST", path, Map.of("body", "위치 없는 댓글"), 201, UUID.randomUUID().toString());
+		assertThat(plain.has("anchor")).isFalse();
+		// 원문 글만 있어도 되고 길이는 코드 포인트로 센다
+		JsonNode bare = owner.request("POST", path, Map.of("body", "글만", "anchor", Map.of("exact", "😀".repeat(1000))), 201,
+				UUID.randomUUID().toString());
+		assertThat(bare.get("anchor").get("exact").asString()).hasSize(2000);
+		for (Object wrong : new Object[] { Map.of("exact", ""), Map.of("exact", "가".repeat(1001)), Map.of("prefix", "앞"),
+				Map.of("exact", "글", "prefix", "가".repeat(101)), Map.of("exact", "글", "suffix", "가".repeat(101)),
+				Map.of("exact", "글", "start", "a"), Map.of("exact", "글", "end", "b"), Map.of("exact", "글", "start", "", "end", "b"),
+				Map.of("exact", "글", "start", "a", "end", "가".repeat(1001)), Map.of("exact", "글", "start", 1, "end", 2),
+				Map.of("exact", 3), Map.of("exact", "글", "page", 1), "12쪽 표" }) {
+			owner.request("POST", path, Map.of("body", "잘못된 위치", "anchor", wrong), 422, UUID.randomUUID().toString());
+		}
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/MaterialCommentRequest", json.writeValueAsString(
+				Map.of("body", "글", "anchor", Map.of("exact", "글", "start", "a"))))).isNotEmpty();
+
+		// 작성자가 아닌 팀원도 해결하고 다시 열 수 있다. 같은 상태로 다시 보내면 그대로 돌려주고 이벤트는 내지 않는다
+		String comment = path + "/" + anchored.get("id").asString();
+		JsonNode resolved = owner.request("PATCH", comment, Map.of("resolved", true), 200);
+		assertMatches("api.schema.json#/$defs/MaterialComment", resolved);
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/MaterialCommentUpdateRequest",
+				json.writeValueAsString(Map.of("resolved", true)))).isEmpty();
+		assertThat(resolved.get("resolvedBy").get("userId").asString()).isEqualTo(owner.userId);
+		assertThat(resolved.get("resolvedBy").get("name").asString()).isEqualTo("위치 댓글 소유자");
+		assertThat(resolved.get("anchor")).isEqualTo(anchored.get("anchor"));
+		assertThat(member.request("PATCH", comment, Map.of("resolved", true), 200)).isEqualTo(resolved);
+		JsonNode listed = member.get(path).get("items");
+		assertThat(listed).hasSize(3);
+		assertThat(listed.get(0)).isEqualTo(resolved);
+		assertThat(listed.get(1).has("resolvedAt")).isFalse();
+		JsonNode reopened = member.request("PATCH", comment, Map.of("resolved", false), 200);
+		assertThat(reopened.has("resolvedAt")).isFalse();
+		assertThat(reopened.has("resolvedBy")).isFalse();
+		member.request("PATCH", comment, Map.of("resolved", false), 200);
+		owner.request("PATCH", path + "/" + plain.get("id").asString(), Map.of("resolved", true), 200);
+		assertThat(jdbc.sql("SELECT COUNT(*) FROM project_events WHERE type = 'material.comment.updated' AND resource_id = UUID_TO_BIN(?)")
+			.param(id).query(Integer.class).single()).isEqualTo(3);
+		for (String event : jdbc.sql("""
+				SELECT JSON_OBJECT('eventId', CAST(seq AS CHAR), 'projectId', BIN_TO_UUID(project_id), 'type', type,
+				       'actorId', BIN_TO_UUID(actor_id), 'occurredAt', DATE_FORMAT(occurred_at, '%Y-%m-%dT%H:%i:%s.%fZ'),
+				       'resourceId', BIN_TO_UUID(resource_id), 'payload', payload)
+				FROM project_events WHERE type = 'material.comment.updated' AND resource_id = UUID_TO_BIN(?)
+				""").param(id).query(String.class).list()) {
+			assertMatches("api.schema.json#/$defs/Event", json.readTree(event));
+		}
+		for (Object wrong : new Object[] { Map.of(), Map.of("resolved", "yes"), Map.of("resolved", true, "body", "수정") }) {
+			owner.request("PATCH", comment, wrong, 422);
+		}
+		owner.request("PATCH", path + "/" + UUID.randomUUID(), Map.of("resolved", true), 404);
+
+		// 다른 자료의 댓글은 이 자료 경로로 해결하거나 지울 수 없다
+		JsonNode elsewhere = owner.request("POST", "/materials/" + sibling + "/comments", Map.of("body", "옆 자료 댓글"), 201,
+				UUID.randomUUID().toString());
+		owner.request("PATCH", path + "/" + elsewhere.get("id").asString(), Map.of("resolved", true), 404);
+		owner.request("DELETE", path + "/" + elsewhere.get("id").asString(), null, 404);
+		// 삭제는 작성자만 하고 지운 댓글은 해결할 수 없다
+		owner.request("DELETE", comment, null, 403);
+		member.request("DELETE", comment, null, 200);
+		owner.request("PATCH", comment, Map.of("resolved", true), 404);
+
+		// 팀원이 아니거나 다른 프로젝트의 자료면 목록, 작성, 해결, 삭제가 모두 막힌다
+		String plainPath = path + "/" + plain.get("id").asString();
+		stranger.request("GET", path, null, 404);
+		stranger.request("POST", path, input, 404, UUID.randomUUID().toString());
+		stranger.request("PATCH", plainPath, Map.of("resolved", false), 404);
+		stranger.request("DELETE", plainPath, null, 404);
+		String outsidePath = "/materials/" + outside + "/comments";
+		String outsideComment = owner.request("POST", outsidePath, Map.of("body", "남의 자료 댓글"), 201, UUID.randomUUID().toString())
+			.get("id").asString();
+		member.request("GET", outsidePath, null, 404);
+		member.request("POST", outsidePath, input, 404, UUID.randomUUID().toString());
+		member.request("PATCH", outsidePath + "/" + outsideComment, Map.of("resolved", true), 404);
+		member.request("DELETE", outsidePath + "/" + outsideComment, null, 404);
+		member.request("PATCH", "/materials/" + id + "/comments/" + outsideComment, Map.of("resolved", true), 404);
+		removeMember(owner, projectId, member.userId);
+		member.request("PATCH", plainPath, Map.of("resolved", false), 403);
+		assertThat(owner.get(path).get("items").get(0).get("resolvedBy").get("userId").asString()).isEqualTo(owner.userId);
+	}
+
 	@Test
 	void commentsAreListedOldestFirstAndOnlyTheAuthorDeletesThem() throws Exception {
 		Browser owner = signup("댓글 소유자");

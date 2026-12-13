@@ -197,11 +197,14 @@
 | --- | --- | --- |
 | GET /v1/materials/{materialId}/comments | cursor, limit 선택 | MaterialCommentList |
 | POST /v1/materials/{materialId}/comments | MaterialCommentRequest | 201 MaterialComment |
+| PATCH /v1/materials/{materialId}/comments/{commentId} | MaterialCommentUpdateRequest | MaterialComment |
 | DELETE /v1/materials/{materialId}/comments/{commentId} | 없음 | MaterialCommentDeleted |
 
 - 팀원이 자료에 짧은 글을 남긴다. 화면의 팀 메모를 댓글 방식으로 바꾸며 쓴다. 기존 팀 메모 API와 본문은 그대로 남는다
 - 목록은 오래된 댓글부터 나온다. limit은 기본 50, 최대 100이다. cursor는 앞 페이지 마지막 댓글의 식별자이고, 형식이 틀리거나 이 자료의 댓글이 아니면 `INVALID_CURSOR`다
 - 작성은 `Idempotency-Key`가 필수다. 본문은 앞뒤 공백을 걷어 1자에서 2000자다
+- 작성할 때 `anchor`로 자료에서 고른 글의 위치를 붙일 수 있다. `exact`는 필수로 1자에서 1000자, `prefix`와 `suffix`는 각 100자 이하, `start`와 `end`는 화면이 만든 위치 값으로 각 1자에서 1000자이고 둘 다 보내거나 둘 다 생략한다. 길이는 코드 포인트로 세고 모르는 키나 틀린 형식은 `VALIDATION_FAILED`다. 서버는 뜻을 해석하지 않고 문서에서 찾지도 않으며 그대로 저장해 돌려준다. 위치 없는 댓글에는 `anchor` 항목이 없다
+- PATCH로 `{ resolved: true }`를 보내면 해결, false면 다시 열기다. 자료에 쓸 수 있는 팀원이면 작성자가 아니어도 할 수 있다. 해결한 댓글에는 `resolvedAt`, `resolvedBy`가 담기고 해결되지 않은 댓글에는 항목이 없다. 이미 같은 상태면 그대로 돌려주고 이벤트를 내지 않는다. 지운 댓글, 없는 댓글, 다른 자료의 댓글은 `NOT_FOUND`다. 목록에는 해결한 댓글도 같은 순서로 담긴다. 답글은 없다
 - 작성자만 지울 수 있고 다른 사람은 `FORBIDDEN`, 없는 댓글은 `NOT_FOUND`다. 이미 지운 댓글을 다시 지우면 같은 결과를 돌려준다
 - 권한과 삭제한 자료의 오류는 자료 규칙과 같다
 
@@ -247,6 +250,7 @@
 | material.note.updated | 팀 메모 저장 | materialId, noteVersion |
 | material.comment.created | 댓글 작성 | materialId, commentId |
 | material.comment.deleted | 댓글 삭제 | materialId, commentId |
+| material.comment.updated | 댓글 해결과 다시 열기 | materialId, commentId |
 | job.updated | 작업 등록, 취소 요청, 종료 | jobId, type, status, targetType, targetId |
 
 ## 구현에서 정한 것
