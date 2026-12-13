@@ -185,6 +185,16 @@
     "valid": false
   },
   {
+    "example": "invalid/element-shadow-out-of-range.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": false
+  },
+  {
+    "example": "element-shape-common-style.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": true
+  },
+  {
     "example": "invalid/element-patch-without-patch.json",
     "schema": "api.schema.json#/$defs/ElementPatchRequest",
     "valid": false
