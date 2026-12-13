@@ -336,6 +336,26 @@ class PdfExportTests {
 	}
 
 	// 화면의 CSS 각도처럼 0도는 아래에서 위로, 90도는 왼쪽에서 오른쪽으로 시작색이 끝색이 된다
+	// 투명도는 화면처럼 요소 전체에 한 겹으로 걸린다. 채우기와 테두리가 겹친 곳도 테두리 색만 비친다
+	@Test
+	void opacityAppliesOnceToTheWholeElement() throws Exception {
+		ObjectNode element = at(shape("rect"), 100, 100);
+		((ObjectNode) element.get("geometry")).put("width", 400).put("height", 300).put("rotation", 0);
+		ObjectNode style = (ObjectNode) element.get("style");
+		style.put("fill", "#FF0000").put("stroke", "#0000FF").put("strokeWidth", 40).put("strokeDash", "solid").put("cornerRadius", 0)
+			.put("opacity", 0.5).remove(List.of("gradient", "flipX"));
+		try (PDDocument pdf = open(export(presentation(slide(null, element))))) {
+			BufferedImage page = new PDFRenderer(pdf).renderImage(0, 1);
+			// 테두리 안쪽 절반은 채우기 위에 겹친다. 한 겹이면 파랑만 반쯤 비쳐 초록이 흰 바탕의 절반쯤 남는다
+			Color overlap = new Color(page.getRGB(Math.round(110 * 0.75f), Math.round(250 * 0.75f)));
+			assertThat(overlap.getGreen()).isBetween(110, 145);
+			assertThat(overlap.getBlue()).isGreaterThan(230);
+			Color inside = new Color(page.getRGB(Math.round(300 * 0.75f), Math.round(250 * 0.75f)));
+			assertThat(inside.getRed()).isGreaterThan(230);
+			assertThat(inside.getGreen()).isBetween(110, 145);
+		}
+	}
+
 	// 그림자 글자는 그려지지만 복사와 검색에는 한 번만 잡힌다
 	@Test
 	void textShadowIsDrawnButExtractedOnce() throws Exception {
