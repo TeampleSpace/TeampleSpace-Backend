@@ -179,7 +179,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 
 | 명령 | 비교하는 버전 | 응답에 싣는 것 |
 | --- | --- | --- |
-| 슬라이드 추가 | `generation`, `orderVersion` | 새 슬라이드 `resource`, 바뀐 뒤의 `slideIds` |
+| 슬라이드 추가와 복제 | `generation`, `orderVersion` | 새 슬라이드 `resource`, 바뀐 뒤의 `slideIds` |
 | 슬라이드 삭제 | `generation`, `orderVersion` | 슬라이드 `tombstone`, 바뀐 뒤의 `slideIds` |
 | 슬라이드 순서 변경 | `generation`, `orderVersion` | 바뀐 뒤의 `slideIds` |
 | 요소 추가 | `generation` | 새 요소 `resource` |
@@ -187,6 +187,8 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 
 - 새 슬라이드와 새 요소의 식별자는 클라이언트가 만든다. 이미 쓰인 식별자는 `VALIDATION_FAILED`다
 - 슬라이드 추가는 `afterSlideId` 바로 뒤에 넣는다. null이거나 없으면 맨 앞이다
+- 슬라이드 추가에 `sourceSlideId`를 보내면 그 슬라이드를 복제한다. 원본의 `layoutId`, `background`, 지우지 않은 요소를 복사하고 `resource`에 복사된 요소가 모두 담긴다. 원본은 이 발표의 지금 세대에 남은 슬라이드여야 하고 아니면 `VALIDATION_FAILED`와 `fieldErrors`의 `sourceSlideId`다. 다른 프로젝트의 슬라이드도 같은 오류다. `layoutId`를 함께 보내면 `VALIDATION_FAILED`다
+- 복사한 요소는 서버가 새 식별자를 만들고 버전 1에서 시작한다. 위치와 크기, 회전, 쌓임 순서(같은 `z` 안의 순서 포함), 내용, 스타일, `sourceRefs`, 이미지의 `fileObjectId`, `url`, `materialId`는 그대로다. `style.groupId`는 원본 묶음마다 새 값 하나로 바뀌어 복사본 안에서는 묶음이 이어지고 원본과는 끊긴다. 복제는 변경 이력에 남지 않는다
 - 슬라이드 순서 변경은 지금 있는 슬라이드를 빠짐없이 한 번씩 담은 전체 순서를 보낸다. 빠지거나 겹치면 `VALIDATION_FAILED`다
 - 슬라이드 목록을 바꾸는 명령은 `orderVersion`이 다르면 덮어쓰지 않고 `VERSION_CONFLICT`와 `currentVersions`를 돌려준다. 받은 쪽은 이벤트나 동기화 스냅샷으로 최신 순서를 얻은 뒤 사용자가 다시 시도한다
 - 슬라이드 목록이 바뀌면 `presentationVersion`과 `orderVersion`이 함께 1씩 오른다. 요소가 생기거나 지워지면 그 슬라이드의 `slideVersion`과 `presentationVersion`이 1씩 오른다
@@ -238,7 +240,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 요소 수정 | `PATCH /v1/slides/{slideId}/elements/{elementId}` | `ElementPatchRequest`, `MutationResponse` | 구현. 버전 충돌과 닫힌 묶음은 `currentVersions`를 담은 409로 응답하고 같은 멱등키에는 같은 응답을 돌려준다. 요소 종류에 맞지 않는 내용과 스타일은 `VALIDATION_FAILED`다 | 4단계 |
 | 요소 추가 | `POST /v1/slides/{slideId}/elements` | `ElementCreateRequest`, `MutationResponse` | 구현. 텍스트, 도형, 이미지를 받는다 | 4단계 |
 | 요소 삭제 | `DELETE /v1/slides/{slideId}/elements/{elementId}` | `ElementDeleteRequest`, `MutationResponse` | 구현 | 4단계 |
-| 슬라이드 추가 | `POST /v1/presentations/{presentationId}/slides` | `SlideCreateRequest`, `MutationResponse` | 구현 | 4단계 |
+| 슬라이드 추가 | `POST /v1/presentations/{presentationId}/slides` | `SlideCreateRequest`, `MutationResponse` | 구현. `sourceSlideId`를 보내면 복제한다 | 4단계 |
 | 슬라이드 삭제 | `DELETE /v1/slides/{slideId}` | `SlideDeleteRequest`, `MutationResponse` | 구현. 마지막 슬라이드는 지울 수 없다 | 4단계 |
 | 슬라이드 순서 변경 | `PUT /v1/presentations/{presentationId}/slide-order` | `SlideOrderRequest`, `MutationResponse` | 구현 | 4단계 |
 | 슬라이드 수정 | `PATCH /v1/slides/{slideId}` | `SlideUpdateRequest`, `MutationResponse` | 구현. 배경만 바꾼다. 세대만 비교하고 마지막 저장이 이긴다 | 4단계 |
