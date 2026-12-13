@@ -20,8 +20,11 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
+import org.apache.pdfbox.pdmodel.graphics.PDXObject;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
@@ -229,10 +232,16 @@ class PdfExportTests {
 		return text.split(part, -1).length - 1;
 	}
 
-	static int images(PDPage page) {
+	// 투명한 요소의 이미지는 묶음 그림 안에 있어 안쪽까지 센다
+	static int images(PDPage page) throws Exception {
+		return images(page.getResources());
+	}
+
+	static int images(PDResources resources) throws Exception {
 		int count = 0;
-		for (COSName ignored : page.getResources().getXObjectNames()) {
-			count++;
+		for (COSName name : resources.getXObjectNames()) {
+			PDXObject object = resources.getXObject(name);
+			count += object instanceof PDFormXObject form ? images(form.getResources()) : 1;
 		}
 		return count;
 	}
@@ -278,8 +287,8 @@ class PdfExportTests {
 			assertThat(count(squeezed(text(pdf, 4)), UNSUPPORTED)).isEqualTo(1);
 			assertThat(squeezed(text(pdf, 4))).doesNotContain("자료조사");
 			assertThat(count(squeezed(text(pdf, 5)), UNSUPPORTED)).isEqualTo(4);
-			assertThat(pdf.getPage(1).getResources().getXObjectNames()).isNotEmpty();
-			assertThat(pdf.getPage(4).getResources().getXObjectNames()).isNotEmpty();
+			assertThat(images(pdf.getPage(1))).isPositive();
+			assertThat(images(pdf.getPage(4))).isPositive();
 		}
 	}
 

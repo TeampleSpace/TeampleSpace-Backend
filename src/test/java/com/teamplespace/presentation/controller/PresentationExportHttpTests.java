@@ -22,6 +22,7 @@ import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.font.PDFont;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xslf.usermodel.XSLFAutoShape;
@@ -215,9 +216,10 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 			String text = stripper.getText(pdf).replaceAll("\\s+", "");
 			assertThat(text).contains("팀목표", "발표준비", "이미지를불러오지못했어요", "아직파일에옮기지못하는요소예요")
 				.doesNotContain("\uD83D\uDE00");
+			// 투명한 글상자는 묶음 그림이 되어 이미지만 센다
 			int pictures = 0;
-			for (COSName ignored : pdf.getPage(1).getResources().getXObjectNames()) {
-				pictures++;
+			for (COSName name : pdf.getPage(1).getResources().getXObjectNames()) {
+				pictures += pdf.getPage(1).getResources().getXObject(name) instanceof PDImageXObject ? 1 : 0;
 			}
 			assertThat(pictures).isEqualTo(2);
 		}

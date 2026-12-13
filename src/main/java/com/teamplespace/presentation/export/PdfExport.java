@@ -34,6 +34,7 @@ import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.common.function.PDFunctionType2;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
@@ -44,6 +45,7 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.graphics.shading.PDShading;
 import org.apache.pdfbox.pdmodel.graphics.shading.PDShadingType2;
 import org.apache.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream;
 import org.apache.pdfbox.util.Matrix;
 
 import tools.jackson.databind.JsonNode;
@@ -104,6 +106,9 @@ final class PdfExport {
 
 	private PDPageContentStream out;
 
+	// 묶음 그림의 범위. 캔버스 좌표다
+	private PDRectangle canvas;
+
 	// 그림자를 그리는 동안에는 모든 색을 이 색으로 칠한다
 	private Color shadow;
 
@@ -126,6 +131,7 @@ final class PdfExport {
 	private void slides(JsonNode presentation) throws IOException {
 		float width = (float) presentation.get("canvas").get("width").asDouble();
 		float height = (float) presentation.get("canvas").get("height").asDouble();
+		canvas = new PDRectangle(width, height);
 		PDRectangle size = new PDRectangle(width * PT_PER_PX, height * PT_PER_PX);
 		JsonNode slides = presentation.get("slides");
 		// 쪽이 없는 PDF는 열지 못하는 뷰어가 있어 빈 발표도 빈 쪽 하나로 만든다
@@ -188,19 +194,54 @@ final class PdfExport {
 		}
 	}
 
+	// 화면처럼 투명도는 그림자까지 묶은 요소 전체에, 그림자 투명도는 그림자 모양 전체에 한 겹으로 건다
 	private void element(JsonNode element) throws IOException {
 		JsonNode style = element.get("style");
-		float opacity = number(style, "opacity", 1);
 		JsonNode drop = style.get("shadow");
-		if (drop != null && !drop.isNull()) {
-			// 번짐은 그리지 않고 같은 모양을 그림자 색으로 옮겨 그린다
-			draw(element, opacity * (float) drop.get("opacity").asDouble(), color(drop.get("color")),
-					(float) drop.get("offsetX").asDouble(), (float) drop.get("offsetY").asDouble());
-		}
-		draw(element, opacity, null, 0, 0);
+		group(number(style, "opacity", 1), () -> {
+			if (drop != null && !drop.isNull()) {
+				// 번짐은 그리지 않고 같은 모양을 그림자 색으로 옮겨 그린다
+				group((float) drop.get("opacity").asDouble(), () -> draw(element, color(drop.get("color")),
+						(float) drop.get("offsetX").asDouble(), (float) drop.get("offsetY").asDouble()));
+			}
+			draw(element, null, 0, 0);
+		});
 	}
 
-	private void draw(JsonNode element, float opacity, Color tint, float dx, float dy) throws IOException {
+	private interface Drawing {
+
+		void run() throws IOException;
+
+	}
+
+	// alpha가 1보다 작으면 묶음 그림에 따로 그린 뒤 한 번에 비치게 얹는다. 겹친 곳이 더 진해지지 않는다
+	private void group(float alpha, Drawing drawing) throws IOException {
+		if (alpha >= 1) {
+			drawing.run();
+			return;
+		}
+		PDAppearanceStream form = new PDAppearanceStream(pdf);
+		form.setResources(new PDResources());
+		form.setBBox(canvas);
+		COSDictionary group = new COSDictionary();
+		group.setItem(COSName.S, COSName.TRANSPARENCY);
+		form.getCOSObject().setItem(COSName.GROUP, group);
+		PDPageContentStream page = out;
+		try (PDPageContentStream inner = new PDPageContentStream(pdf, form,
+				form.getStream().createOutputStream(COSName.FLATE_DECODE))) {
+			out = inner;
+			drawing.run();
+		}
+		finally {
+			out = page;
+		}
+		out.saveGraphicsState();
+		out.setGraphicsStateParameters(alpha(alpha));
+		out.drawForm(form);
+		out.restoreGraphicsState();
+	}
+
+	private void draw(JsonNode element, Color tint, float dx, float dy) throws IOException {
 		JsonNode geometry = element.get("geometry");
 		JsonNode content = element.get("content");
 		JsonNode style = element.get("style");
@@ -216,9 +257,6 @@ final class PdfExport {
 		transform.translate(-(x + w / 2), -(y + h / 2));
 		out.saveGraphicsState();
 		out.transform(new Matrix(transform));
-		if (opacity < 1) {
-			out.setGraphicsStateParameters(alpha(opacity));
-		}
 		shadow = tint;
 		switch (element.get("type").asString()) {
 			case "text" -> textBox(x, y, w, h, content.get("text").asString(), content.get("ranges"), TextStyle.of(style));
