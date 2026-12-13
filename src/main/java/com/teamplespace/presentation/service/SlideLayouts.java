@@ -1,5 +1,7 @@
 package com.teamplespace.presentation.service;
 
+import java.time.Year;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -1768,7 +1770,7 @@ final class SlideLayouts {
 		@Override
 		void cover(String title, String subtitle) {
 			rect(0, 0, WIDTH, HEIGHT, t.bg());
-			tx(64, 56, 500, "THE NEXT CHAPTER", 18, 18, 1, 800, t.ink(), "left", 1.4);
+			tx(64, 56, 500, "SEMINAR / " + Year.now(ZoneId.of("Asia/Seoul")), 18, 18, 1, 800, t.ink(), "left", 1.4);
 			tx(716, 56, 500, "PRESENTATION", 18, 18, 1, 600, t.ink(), "right", 1.4);
 			rect(64, 92, 1152, 3, t.ink());
 			int y = 160 + dx(64, 160, 880, title, 96, 52, 3, t.ink(), "left", 1.08);

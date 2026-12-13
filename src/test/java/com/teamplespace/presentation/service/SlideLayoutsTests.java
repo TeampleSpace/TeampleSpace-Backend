@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Year;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -240,6 +242,14 @@ class SlideLayoutsTests {
 		assertThat(SlideLayouts.series(figures("64%"))).isNull();
 		assertThat(SlideLayouts.series(figures("0%", "0%"))).isNull();
 		assertThat(SlideLayouts.series(figures("1%", "2%", "3%", "4%", "5%", "6%"))).isNull();
+	}
+
+	// 에디토리얼 표지 머리글은 만드는 해의 연도를 쓴다
+	@Test
+	void editorialCoverHeaderUsesTheCurrentYear() {
+		Theme theme = Theme.of("Pretendard", "Pretendard", SlideLayouts.TEMPLATES.get("mono-editorial"));
+		Slide cover = SlideLayouts.build(json, sample(true), theme, sources(sample(true))).get(0);
+		assertThat(texts(cover)).contains("SEMINAR / " + Year.now(ZoneId.of("Asia/Seoul")));
 	}
 
 	// 막대 길이는 가장 큰 수치에 비례한다
