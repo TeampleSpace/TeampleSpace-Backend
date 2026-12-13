@@ -3,7 +3,19 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `74d770e`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `81f17d6`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-14 도형 종류와 선 모양
+
+기준 커밋은 `81f17d6`다.
+
+- 도형 `content.shape`에 `line`, `triangle`, `star`, `polygon`, `bubble`을 더했다. `rect`, `ellipse`는 그대로다. 그리는 방법은 `README.md`의 문서 형식과 `document.schema.json`의 `ShapeContent`에 있다
+- `star`는 `content.points`(4에서 12 정수, 없으면 5)와 `content.innerRatio`(0.2에서 0.8, 없으면 0.5), `polygon`은 `content.sides`(5에서 12 정수, 없으면 6)를 선택으로 받는다. 다른 도형에 오면 `VALIDATION_FAILED`다. 서버는 없는 값을 채우지 않는다
+- 모든 도형의 `style.strokeDash`는 `solid`, `dash`, `dot`이고 없으면 `solid`다
+- `line`의 `style.lineStart`, `style.lineEnd`는 `none` 또는 `arrow`이고 없으면 `none`이다. 선이 아닌 도형에 오면 `VALIDATION_FAILED`다. 선도 `fill` 키는 있어야 하고 null이어도 된다
+- `gradient`는 `line`이 아닌 도형에만 받는다. `cornerRadius`는 모든 도형에 받고 그릴 때는 `rect`와 `bubble`만 쓴다
+- 수정에서 `content`나 `style` 한쪽만 보내도 저장된 다른 쪽과 맞춰 본다. `lineEnd`가 있는 선을 `content`만 바꿔 사각형으로 만들거나 그라디언트가 있는 도형을 선으로 바꾸면 `VALIDATION_FAILED`이고, 맞지 않는 항목을 뺀 `style`을 함께 보내야 한다
+- 예제 `element-shape-line-arrow.json`, `element-shape-star.json`과 잘못된 예제 `invalid/element-shape-line-gradient.json`, `invalid/element-shape-sides-on-star.json`을 추가했다
 
 ## 2026-12-14 슬라이드 요소 공통 속성
 
