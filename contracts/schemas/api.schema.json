@@ -120,8 +120,13 @@
           "description": "이 슬라이드 바로 뒤에 넣는다. null이거나 없으면 맨 앞에 넣는다",
           "anyOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }]
         },
-        "layoutId": { "type": ["string", "null"], "maxLength": 64 }
-      }
+        "layoutId": { "type": ["string", "null"], "maxLength": 64 },
+        "sourceSlideId": {
+          "description": "복제할 슬라이드. 이 발표의 지금 세대에 남은 슬라이드여야 한다. 원본의 layoutId, background, 남은 요소를 새 슬라이드로 복사하므로 layoutId와 함께 보낼 수 없다",
+          "$ref": "#/$defs/Uuid"
+        }
+      },
+      "dependentSchemas": { "sourceSlideId": { "not": { "required": ["layoutId"] } } }
     },
     "SlideUpdateRequest": {
       "description": "슬라이드 수정 요청 본문. Idempotency-Key 헤더가 필수다. 세대만 확인하고 슬라이드 버전은 확인하지 않아 마지막 저장이 이긴다",

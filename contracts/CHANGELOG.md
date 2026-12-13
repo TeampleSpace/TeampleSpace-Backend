@@ -5,6 +5,16 @@
 
 지금의 기준 커밋은 `a31bd44`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-14 슬라이드 복제
+
+기준 커밋은 `BASE`다.
+
+- 슬라이드 추가 `POST /v1/presentations/{presentationId}/slides`에 `sourceSlideId`(선택)를 더했다. 없으면 지금과 같이 빈 슬라이드를 만든다. 있으면 원본의 `layoutId`, `background`, 지우지 않은 요소를 새 슬라이드로 복사하고 위치는 지금처럼 `afterSlideId`로 정한다
+- `sourceSlideId`와 `layoutId`를 함께 보내면 `VALIDATION_FAILED`(422)다. 원본이 이 발표의 지금 세대에 남은 슬라이드가 아니면 `VALIDATION_FAILED`(422)와 `fieldErrors`의 `sourceSlideId`, `INVALID`이고 다른 프로젝트의 슬라이드도 같은 오류다
+- 새 슬라이드의 `slideId`는 지금처럼 클라이언트가 만들고 복사한 요소의 식별자는 서버가 만든다. 요소는 버전 1에서 시작하고 위치와 크기, 회전, 쌓임 순서(같은 `z` 안의 순서 포함), 내용, 스타일, `sourceRefs`, 이미지의 `fileObjectId`, `url`, `materialId`가 그대로다. `style.groupId`는 원본 묶음마다 새 값 하나로 바뀐다
+- 응답과 `slide.created` 이벤트의 `resource`에 복사된 요소와 배경이 모두 담긴다. 변경 이력에는 남지 않는다
+- 스키마 `SlideCreateRequest`에 `sourceSlideId`와 `layoutId`를 함께 받지 않는 조건을 더했다. 예제 `slide-duplicate-request.json`, `invalid/slide-duplicate-request-with-layout.json`, `slide-duplicate-response.json`을 추가했다
+
 ## 2026-12-14 슬라이드 배경
 
 기준 커밋은 `f44fbd1`다.

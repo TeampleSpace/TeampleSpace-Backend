@@ -655,6 +655,21 @@
     "valid": true
   },
   {
+    "example": "slide-duplicate-request.json",
+    "schema": "api.schema.json#/$defs/SlideCreateRequest",
+    "valid": true
+  },
+  {
+    "example": "invalid/slide-duplicate-request-with-layout.json",
+    "schema": "api.schema.json#/$defs/SlideCreateRequest",
+    "valid": false
+  },
+  {
+    "example": "slide-duplicate-response.json",
+    "schema": "api.schema.json#/$defs/MutationResponse",
+    "valid": true
+  },
+  {
     "example": "slide-delete-request.json",
     "schema": "api.schema.json#/$defs/SlideDeleteRequest",
     "valid": true
