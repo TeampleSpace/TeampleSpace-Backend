@@ -308,9 +308,9 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 		assertThat(restored.get("resource").get("content")).isEqualTo(formatted);
 	}
 
-	// 표가 있는 슬라이드도 AI 수정 대상을 고르고 적용한다. 표의 글은 읽지 않고 표는 그대로다
+	// 표와 차트가 있는 슬라이드도 AI 수정 대상을 고르고 적용한다. 둘의 글은 읽지 않고 그대로 둔다
 	@Test
-	void revisionLeavesTablesAlone() throws Exception {
+	void revisionLeavesTablesAndChartsAlone() throws Exception {
 		Browser owner = signup("표 수정");
 		String project = createProject(owner, "AI 수정 표");
 		JsonNode slide = slide(owner, project, 1);
@@ -324,6 +324,14 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 				""".formatted(UUID.randomUUID())));
 		JsonNode table = owner.request("POST", "/slides/" + slide.get("id").asString() + "/elements", create, 200,
 				UUID.randomUUID().toString()).get("resource");
+		create.put("clientMutationId", UUID.randomUUID().toString());
+		create.set("element", json.readTree("""
+				{"id":"%s","type":"chart","geometry":{"x":80,"y":100,"width":400,"height":300,"rotation":0,"z":10},
+				 "content":{"kind":"bar","title":"차트 제목","categories":["항목"],"series":[{"name":"계열","values":[3]}]},
+				 "style":{"fontFamily":"Pretendard","fontSize":18,"color":"#141820","palette":["#285BDD"]}}
+				""".formatted(UUID.randomUUID())));
+		JsonNode chart = owner.request("POST", "/slides/" + slide.get("id").asString() + "/elements", create, 200,
+				UUID.randomUUID().toString()).get("resource");
 
 		JsonNode queued = owner.request("POST", "/slides/" + slide.get("id").asString() + "/ai-revision-jobs",
 				request("제목을 더 힘 있게"), 202, UUID.randomUUID().toString());
@@ -331,10 +339,11 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 		jobs.run(claim(queued));
 		JsonNode applied = owner.request("POST", "/ai-proposals/" + queued.get("id").asString() + "/apply", null, 200,
 				UUID.randomUUID().toString());
-		assertThat(applied.get("changes").valueStream().map(c -> c.get("resource").get("id"))).doesNotContain(table.get("id"));
-		JsonNode after = slide(owner, project, 1).get("elements").valueStream()
-			.filter(e -> e.get("id").equals(table.get("id"))).findFirst().orElseThrow();
-		assertThat(after).isEqualTo(table);
+		assertThat(applied.get("changes").valueStream().map(c -> c.get("resource").get("id")))
+			.doesNotContain(table.get("id"), chart.get("id"));
+		JsonNode elements = slide(owner, project, 1).get("elements");
+		assertThat(elements.valueStream().filter(e -> e.get("id").equals(table.get("id")))).containsExactly(table);
+		assertThat(elements.valueStream().filter(e -> e.get("id").equals(chart.get("id")))).containsExactly(chart);
 	}
 
 	private void runUntilDone(JsonNode job) {
