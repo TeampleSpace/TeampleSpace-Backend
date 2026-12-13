@@ -62,7 +62,7 @@ public final class PdfExport {
 	// 400부터 900까지 100마다 한 파일이다
 	private static final String[] WEIGHTS = { "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black" };
 
-	// 풀어서 담는 PNG와 WebP의 픽셀 상한. 운영 힙 4GB를 기준으로 정했고 상한 근처 PNG 하나를 줄여 담는 데 0.3초쯤 걸린다
+	// 풀어서 담는 PNG와 WebP의 픽셀 상한. 상한 근처 PNG 열 장이 든 가장 큰 문서가 힙 400MB에서 끝나고 한 장을 줄여 담는 데 0.3초쯤 걸린다
 	static final long IMAGE_PIXELS_MAX = 40_000_000;
 
 	// ponytail: 풀어서 담는 이미지는 긴 변을 슬라이드 폭의 두 배로 줄여 읽는다. 인쇄 품질이 모자라면 올린다
