@@ -180,19 +180,24 @@ class PptxExportTests {
 
 	@Test
 	void documentsWithTooManyPartsAreRefusedBeforeConversion() throws Exception {
+		// 글상자는 1에 줄 2, 구간 1, 글자 100자마다 1을 더하고 별은 4, 다각형은 3이다
 		JsonNode document = json.readTree("""
-				{"slides":[{"elements":[{"type":"text","content":{"text":"가\\n나\\n다","ranges":[{"start":0,"end":1,"bold":true}]}},
-				  {"type":"shape","content":{}}]},
-				  {"elements":[{"type":"image","content":{}}]}]}
-				""");
-		PresentationExport.requireParts(document, 26);
-		assertThatThrownBy(() -> PresentationExport.requireParts(document, 25))
+				{"slides":[{"id":"a","elements":[{"type":"text","content":{"text":"가\\n나\\n다","ranges":[{"start":0,"end":1,"bold":true}]}},
+				  {"type":"shape","content":{"shape":"rect"}},{"type":"shape","content":{"shape":"star"}},{"type":"shape","content":{"shape":"polygon"}}]},
+				  {"id":"b","elements":[{"type":"image","content":{}},{"type":"text","content":{"text":"%s"}}]}]}
+				""".formatted("가".repeat(250)));
+		PresentationExport.requireParts(document, Set.of(), 36);
+		assertThatThrownBy(() -> PresentationExport.requireParts(document, Set.of(), 35))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+		// 발표자 노트가 있는 슬라이드는 10을 더 센다
+		PresentationExport.requireParts(document, Set.of("a"), 46);
+		assertThatThrownBy(() -> PresentationExport.requireParts(document, Set.of("a"), 45))
+			.isInstanceOf(ApiException.class);
 
 		// 빈 슬라이드도 한 장을 10으로 센다
 		JsonNode empty = json.readTree("{\"slides\":[" + String.join(",", java.util.Collections.nCopies(8, "{\"elements\":[]}")) + "]}");
-		PresentationExport.requireParts(empty, 80);
-		assertThatThrownBy(() -> PresentationExport.requireParts(empty, 79))
+		PresentationExport.requireParts(empty, Set.of(), 80);
+		assertThatThrownBy(() -> PresentationExport.requireParts(empty, Set.of(), 79))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
 	}
 
