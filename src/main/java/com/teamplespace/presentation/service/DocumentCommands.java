@@ -215,7 +215,7 @@ public class DocumentCommands {
 		JsonNode requested = element.get("content");
 		JsonNode style = element.get("style");
 		ElementPatchRequest.require(geometry != null && requested != null && style != null);
-		ElementRules.check(type, requested, style, null);
+		ElementRules.check(type, requested, style, null, null);
 		UUID projectId = projectOf("slides", slideId);
 		JsonNode content = type.equals("image") ? ElementRules.image(requested,
 				"/v1/projects/" + projectId + "/images/" + ElementPatchRequest.uuid(requested.get("fileObjectId")),
