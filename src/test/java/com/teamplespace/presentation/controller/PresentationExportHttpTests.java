@@ -59,7 +59,6 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 		String slide = start.get("slideIds").get(1).asString();
 		String png = image(owner, project, "image/png", picture(40, 20));
 		String text = "팀 목표 😀\n발표 준비\n\n끝";
-		// 서식 구간과 새 속성은 아직 옮기지 않고 무시한다
 		add(owner, slide, "text", "{\"text\":\"" + text.replace("\n", "\\n") + "\",\"ranges\":[{\"start\":0,\"end\":1,\"bold\":true}]}",
 				"{\"fontFamily\":\"Pretendard\",\"fontSize\":24,\"fontWeight\":500,\"color\":\"#141820\",\"align\":\"center\","
 						+ "\"lineHeight\":1.4,\"list\":\"number\",\"italic\":true,\"opacity\":0.5,"
@@ -75,19 +74,24 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 		String webp = image(owner, project, "image/webp", HexFormat.of().parseHex(
 				"524946461a000000574542505650384c0d0000002f00000010071011118888fe0700"));
 		add(owner, slide, "image", "{\"fileObjectId\":\"" + webp + "\",\"alt\":\"점\"}", "{}");
-		// 아직 옮기지 않는 요소는 같은 자리의 자리 표시가 된다
 		add(owner, slide, "shape", "{\"shape\":\"line\"}", "{\"fill\":null,\"stroke\":\"#141820\",\"strokeWidth\":3,\"lineEnd\":\"arrow\"}");
 		add(owner, slide, "shape", "{\"shape\":\"star\",\"points\":9}", "{\"fill\":\"#285BDD\",\"stroke\":null,\"strokeWidth\":0}");
+		// 표와 차트는 아직 같은 자리의 자리 표시가 된다
 		add(owner, slide, "table", "{\"cells\":[[{\"text\":\"역할\"},{\"text\":\"담당\"}]]}", "{\"fontFamily\":\"Pretendard\","
 				+ "\"fontSize\":20,\"color\":\"#141820\",\"borderColor\":\"#D5DAE1\",\"borderWidth\":1}");
 		add(owner, slide, "chart", "{\"kind\":\"bar\",\"categories\":[\"1주\"],\"series\":[{\"name\":\"찬성\",\"values\":[42]}]}",
 				"{\"fontFamily\":\"Pretendard\",\"fontSize\":18,\"color\":\"#141820\",\"palette\":[\"#285BDD\"]}");
-		// 같은 이미지를 다른 슬라이드에 또 놓아도 파일에는 한 번만 담긴다. 배경은 아직 옮기지 않는다
+		// 같은 이미지를 다른 슬라이드에 또 놓아도 파일에는 한 번만 담긴다
 		String last = start.get("slideIds").get(2).asString();
 		add(owner, last, "image", "{\"fileObjectId\":\"" + png + "\",\"alt\":\"다시 쓴 그림\"}", "{}");
 		background(owner, start.get("slideIds").get(0).asString(), "{\"type\":\"color\",\"color\":\"#FFF4E8\"}");
 		background(owner, last, "{\"type\":\"image\",\"fileObjectId\":\"" + png + "\",\"fit\":\"contain\"}");
 		JsonNode document = presentation(member, project);
+		// 발표 대본은 발표자 노트가 된다
+		jdbc.sql("""
+				INSERT INTO slide_scripts (slide_id, project_id, presentation_id, generation, keywords, transition_text, content_hash, job_id)
+				VALUES (UUID_TO_BIN(?), UUID_TO_BIN(?), UUID_TO_BIN(?), 1, '["목표", "일정"]', '다음은 역할입니다', ?, UUID_TO_BIN(?))
+				""").params(slide, project, document.get("id").asString(), new byte[32], UUID.randomUUID().toString()).update();
 
 		HttpResponse<byte[]> response = member.raw("GET", "/v1/presentations/" + document.get("id").asString()
 				+ "/export?format=pptx", null, Map.of());
@@ -117,20 +121,25 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 			assertThat(box.getText()).isEqualTo(text);
 			assertThat(box.getTextParagraphs()).hasSize(4);
 			XSLFTextParagraph first = box.getTextParagraphs().get(0);
-			assertThat(first.getTextRuns()).hasSize(1);
+			assertThat(first.getTextRuns()).hasSize(2);
 			assertThat(first.getTextAlign().name()).isEqualTo("CENTER");
 			assertThat(first.getLineSpacing()).isCloseTo(-25.2, org.assertj.core.data.Offset.offset(0.01));
-			XSLFTextRun run = first.getTextRuns().get(0);
+			XSLFTextRun bold = first.getTextRuns().get(0);
+			assertThat(bold.getRawText()).isEqualTo("팀");
+			assertThat(bold.getFontFamily()).isEqualTo("Pretendard");
+			assertThat(bold.isBold()).isTrue();
+			XSLFTextRun run = first.getTextRuns().get(1);
 			assertThat(run.getFontFamily()).isEqualTo("Pretendard Medium");
 			assertThat(run.getFontSize()).isEqualTo(18);
 			assertThat(run.isBold()).isFalse();
-			assertThat(run.isItalic()).isFalse();
+			assertThat(run.isItalic()).isTrue();
+			assertThat(box.getXmlObject().xmlText()).contains("outerShdw").contains("buAutoNum");
 
 			XSLFAutoShape rect = (XSLFAutoShape) shapes.get(1);
 			assertThat(rect.getShapeType().name()).isEqualTo("ROUND_RECT");
-			assertThat(rect.getFlipHorizontal()).isFalse();
+			assertThat(rect.getFlipHorizontal()).isTrue();
 			assertThat(rect.getXmlObject().xmlText()).contains("fmla=\"val 8000\"").contains("<a:lin ang=\"0\"")
-				.doesNotContain("prstDash");
+				.contains("prstDash val=\"dash\"");
 			XSLFAutoShape ellipse = (XSLFAutoShape) shapes.get(2);
 			assertThat(ellipse.getShapeType().name()).isEqualTo("ELLIPSE");
 			assertThat(ellipse.getFillColor()).isEqualTo(Color.decode("#285BDD"));
@@ -148,12 +157,21 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 			assertThat(picture.getRotation()).isEqualTo(345);
 			assertThat(((XSLFPictureShape) shapes.get(5)).getPictureData().getType().name()).isEqualTo("PNG");
 
-			for (int index = 6; index < 10; index++) {
+			assertThat(shapes.get(6)).isInstanceOf(org.apache.poi.xslf.usermodel.XSLFConnectorShape.class);
+			assertThat(((org.apache.poi.xslf.usermodel.XSLFSimpleShape) shapes.get(6)).getShapeType().name()).isEqualTo("LINE");
+			assertThat(shapes.get(7)).isInstanceOf(org.apache.poi.xslf.usermodel.XSLFFreeformShape.class);
+			for (int index = 8; index < 10; index++) {
 				assertThat(((XSLFAutoShape) shapes.get(index)).getText()).isEqualTo("아직 파일에 옮기지 못하는 요소예요");
 			}
 			assertThat(shapes.get(9).getAnchor()).isEqualTo(new java.awt.geom.Rectangle2D.Double(247.5, 274.5, 210, 112.5));
 			assertThat(ppt.getPictureData()).hasSize(2);
-			assertThat(((CTSlide) ppt.getSlides().get(0).getXmlObject()).getCSld().isSetBg()).isFalse();
+			assertThat(((CTSlide) ppt.getSlides().get(0).getXmlObject()).getCSld().getBg().getBgPr().getSolidFill()
+				.getSrgbClr().getVal()).containsExactly(0xFF, 0xF4, 0xE8);
+			assertThat(((CTSlide) ppt.getSlides().get(2).getXmlObject()).getCSld().getBg().getBgPr().isSetBlipFill()).isTrue();
+			assertThat(target.getNotes().getPlaceholder(org.apache.poi.sl.usermodel.Placeholder.BODY))
+				.isInstanceOfSatisfying(XSLFTextShape.class, notes -> assertThat(notes.getText())
+					.isEqualTo("키워드: 목표, 일정\n전환: 다음은 역할입니다"));
+			assertThat(ppt.getSlides().get(0).getNotes()).isNull();
 		}
 	}
 
