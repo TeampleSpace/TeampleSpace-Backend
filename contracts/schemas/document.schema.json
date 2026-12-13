@@ -150,7 +150,29 @@
       "additionalProperties": false,
       "required": ["text"],
       "properties": {
-        "text": { "description": "줄바꿈은 개행 문자로 표현한다. HTML은 받지 않는다", "type": "string", "maxLength": 2000 }
+        "text": { "description": "줄바꿈은 개행 문자로 표현한다. HTML은 받지 않는다. 2000자는 글자 수(코드 포인트)로 센다", "type": "string", "maxLength": 2000 },
+        "ranges": {
+          "description": "서식 구간. start 순으로 정렬하고 서로 겹치지 않는다. 앞 구간의 end가 뒤 구간의 start보다 크면 거절하고 맞닿는 것은 된다. end는 text의 UTF-16 길이 이하다. content는 통째로 바뀌므로 text를 바꾸는 수정은 ranges도 같이 보내고, 빠뜨리면 구간이 사라진다",
+          "type": "array",
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/TextRange" }
+        }
+      }
+    },
+    "TextRange": {
+      "description": "글 일부의 서식. 서식 키가 하나 이상 있어야 한다. 위치는 UTF-16 코드 단위(JS 문자열 인덱스)이고 줄바꿈은 한 단위다. 대리 쌍 가운데를 자르지 않는 것은 보내는 쪽이 지킨다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "minProperties": 3,
+      "properties": {
+        "start": { "type": "integer", "minimum": 0 },
+        "end": { "description": "start보다 크다", "type": "integer", "minimum": 1 },
+        "bold": { "description": "true이면 700으로 그린다. 글상자 fontWeight가 700 이상이면 그대로다", "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "underline": { "type": "boolean" },
+        "strike": { "type": "boolean" },
+        "color": { "$ref": "#/$defs/Color" }
       }
     },
     "TextStyle": {
@@ -164,6 +186,12 @@
         "color": { "$ref": "#/$defs/Color" },
         "align": { "enum": ["left", "center", "right"] },
         "lineHeight": { "description": "글자 크기에 대한 배수", "type": "number", "exclusiveMinimum": 0 },
+        "italic": { "description": "글상자 전체 기울임. 구간 값과 둘 중 하나라도 true이면 적용한다. 없으면 false", "type": "boolean" },
+        "underline": { "description": "글상자 전체 밑줄. 구간 값과 둘 중 하나라도 true이면 적용한다. 없으면 false", "type": "boolean" },
+        "strike": { "description": "글상자 전체 취소선. 구간 값과 둘 중 하나라도 true이면 적용한다. 없으면 false", "type": "boolean" },
+        "list": { "description": "줄바꿈으로 나뉜 줄 하나가 항목 하나다. 들여쓰기 단계는 없다. 없으면 none", "enum": ["none", "bullet", "number"] },
+        "verticalAlign": { "description": "없으면 top", "enum": ["top", "middle", "bottom"] },
+        "letterSpacing": { "description": "글자 크기에 대한 배수. 없으면 0", "type": "number", "minimum": -0.2, "maximum": 2 },
         "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
         "shadow": { "$ref": "#/$defs/Shadow" },
         "locked": { "description": "화면에서 선택과 이동을 막는다. 서버는 저장만 하고 잠긴 요소의 수정도 받는다. 없으면 false", "type": "boolean" },
