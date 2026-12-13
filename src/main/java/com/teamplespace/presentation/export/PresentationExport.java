@@ -187,19 +187,22 @@ public class PresentationExport {
 	}
 
 	// 글상자는 줄과 서식 구간마다, 글자 100자마다 1을 더한다. 별과 다각형은 꼭짓점마다 XML이 붙어 4와 3으로 센다
+	// 그림자와 도형의 그라데이션은 각각 1을 더한다
 	private static long weight(JsonNode element) {
 		JsonNode content = element.get("content");
+		JsonNode style = element.path("style");
+		long weight = style.has("shadow") ? 2 : 1;
 		return switch (element.get("type").asString()) {
 			case "text" -> {
 				String text = content.get("text").asString();
-				yield 1 + text.chars().filter(c -> c == '\n').count() + content.path("ranges").size() + text.length() / 100;
+				yield weight + text.chars().filter(c -> c == '\n').count() + content.path("ranges").size() + text.length() / 100;
 			}
-			case "shape" -> switch (content.path("shape").asString("")) {
-				case "star" -> 4;
-				case "polygon" -> 3;
-				default -> 1;
+			case "shape" -> weight + (style.has("gradient") ? 1 : 0) + switch (content.path("shape").asString("")) {
+				case "star" -> 3;
+				case "polygon" -> 2;
+				default -> 0;
 			};
-			default -> 1;
+			default -> weight;
 		};
 	}
 
