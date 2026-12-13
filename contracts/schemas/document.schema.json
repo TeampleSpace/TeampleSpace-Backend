@@ -160,7 +160,13 @@
         "fontWeight": { "enum": [100, 200, 300, 400, 500, 600, 700, 800, 900] },
         "color": { "$ref": "#/$defs/Color" },
         "align": { "enum": ["left", "center", "right"] },
-        "lineHeight": { "description": "글자 크기에 대한 배수", "type": "number", "exclusiveMinimum": 0 }
+        "lineHeight": { "description": "글자 크기에 대한 배수", "type": "number", "exclusiveMinimum": 0 },
+        "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
+        "shadow": { "$ref": "#/$defs/Shadow" },
+        "locked": { "description": "화면에서 선택과 이동을 막는다. 서버는 저장만 하고 잠긴 요소의 수정도 받는다. 없으면 false", "type": "boolean" },
+        "groupId": { "$ref": "#/$defs/GroupId" },
+        "flipX": { "description": "좌우 뒤집기. 없으면 false", "type": "boolean" },
+        "flipY": { "description": "상하 뒤집기. 없으면 false", "type": "boolean" }
       }
     },
     "ShapeContent": {
@@ -189,7 +195,13 @@
             "endColor": { "$ref": "#/$defs/Color" },
             "angle": { "type": "number", "minimum": 0, "maximum": 360 }
           }
-        }
+        },
+        "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
+        "shadow": { "$ref": "#/$defs/Shadow" },
+        "locked": { "description": "화면에서 선택과 이동을 막는다. 서버는 저장만 하고 잠긴 요소의 수정도 받는다. 없으면 false", "type": "boolean" },
+        "groupId": { "$ref": "#/$defs/GroupId" },
+        "flipX": { "description": "좌우 뒤집기. 없으면 false", "type": "boolean" },
+        "flipY": { "description": "상하 뒤집기. 없으면 false", "type": "boolean" }
       }
     },
     "ImageContent": {
@@ -225,8 +237,34 @@
       }
     },
     "ImageStyle": {
+      "description": "이미지는 공통 속성만 받는다",
       "type": "object",
-      "additionalProperties": false
+      "additionalProperties": false,
+      "properties": {
+        "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
+        "shadow": { "$ref": "#/$defs/Shadow" },
+        "locked": { "description": "화면에서 선택과 이동을 막는다. 서버는 저장만 하고 잠긴 요소의 수정도 받는다. 없으면 false", "type": "boolean" },
+        "groupId": { "$ref": "#/$defs/GroupId" },
+        "flipX": { "description": "좌우 뒤집기. 없으면 false", "type": "boolean" },
+        "flipY": { "description": "상하 뒤집기. 없으면 false", "type": "boolean" }
+      }
+    },
+    "Shadow": {
+      "description": "요소 그림자. 다섯 값이 모두 있어야 한다. 없으면 그림자가 없다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["color", "blur", "offsetX", "offsetY", "opacity"],
+      "properties": {
+        "color": { "$ref": "#/$defs/Color" },
+        "blur": { "description": "캔버스 단위", "type": "number", "minimum": 0, "maximum": 100 },
+        "offsetX": { "description": "캔버스 단위", "type": "number", "minimum": -100, "maximum": 100 },
+        "offsetY": { "description": "캔버스 단위", "type": "number", "minimum": -100, "maximum": 100 },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "GroupId": {
+      "description": "같은 슬라이드에서 같은 값인 요소가 한 묶음이다. 묶음 안의 묶음은 없고 서버는 형식만 본다",
+      "$ref": "#/$defs/Uuid"
     },
     "SourceRef": {
       "description": "요소가 근거로 삼은 자료 개정",

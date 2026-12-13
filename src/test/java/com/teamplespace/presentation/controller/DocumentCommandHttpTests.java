@@ -396,6 +396,98 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		owner.request("PATCH", path + "/" + element.get("id").asString(), swap, 422, UUID.randomUUID().toString());
 	}
 
+	// 공통 속성은 글상자, 도형, 이미지 모두 저장되고 스냅샷과 이벤트에 그대로 나온다
+	@Test
+	void commonStylesAreStoredForEveryElementType() throws Exception {
+		Browser owner = signup("공통 속성 소유자");
+		Browser member = signup("공통 속성 팀원");
+		String project = createProject(owner, "공통 속성");
+		join(owner, member, project);
+		JsonNode slide = presentation(owner, project).get("slides").get(1);
+		String path = "/slides/" + slide.get("id").asString() + "/elements";
+		String cursor = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("eventCursor").asString();
+		ObjectNode common = (ObjectNode) json.readTree("""
+				{"opacity":0.5,"shadow":{"color":"#000000","blur":12,"offsetX":-4,"offsetY":6,"opacity":0.3},
+				 "locked":true,"groupId":"%s","flipX":true,"flipY":false}
+				""".formatted(UUID.randomUUID()));
+
+		ObjectNode create = json.createObjectNode();
+		create.put("generation", 1);
+		create.put("clientMutationId", UUID.randomUUID().toString());
+		String textId = UUID.randomUUID().toString();
+		create.set("element", json.readTree("""
+				{"id":"%s","type":"text","geometry":{"x":80,"y":420,"width":600,"height":80,"rotation":0,"z":9},
+				 "content":{"text":"공통 속성"},
+				 "style":{"fontFamily":"Pretendard","fontSize":24,"fontWeight":400,"color":"#1F2933","align":"left",
+				          "lineHeight":1.4}}
+				""".formatted(textId)));
+		ObjectNode textStyle = (ObjectNode) create.get("element").get("style");
+		textStyle.setAll(common);
+		assertValid("ElementCreateRequest", create);
+		JsonNode text = owner.request("POST", path, create, 200, UUID.randomUUID().toString());
+		assertThat(text.get("resource").get("style")).isEqualTo(textStyle);
+
+		// 이미지는 공통 속성만 받는다
+		String png = image(owner, project, "image/png", picture("png"));
+		ObjectNode imageCreate = imageElement(png);
+		ObjectNode imageStyle = ((ObjectNode) imageCreate.get("element").get("style")).put("opacity", 0.8).put("flipY", true);
+		JsonNode image = owner.request("POST", path, imageCreate, 200, UUID.randomUUID().toString());
+		assertThat(image.get("resource").get("style")).isEqualTo(imageStyle);
+		String imagePath = path + "/" + imageCreate.get("element").get("id").asString();
+		ObjectNode patch = json.createObjectNode();
+		patch.put("generation", 1);
+		patch.put("baseVersion", 1);
+		patch.put("editGroupId", UUID.randomUUID().toString());
+		patch.put("clientMutationId", UUID.randomUUID().toString());
+		patch.putObject("patch").set("style", common);
+		JsonNode patched = owner.request("PATCH", imagePath, patch, 200, UUID.randomUUID().toString());
+		assertThat(patched.get("resource").get("style")).isEqualTo(common);
+
+		JsonNode elements = member.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation")
+			.get("slides").get(1).get("elements");
+		for (JsonNode element : elements) {
+			assertThat(ContractSchemas.validate("document.schema.json#/$defs/Element", element.toString())).isEmpty();
+		}
+		assertThat(elements.valueStream().filter(e -> e.get("id").asString().equals(textId)).findFirst().orElseThrow()
+			.get("style")).isEqualTo(textStyle);
+		assertThat(elements.valueStream().filter(e -> e.get("type").asString().equals("image")).findFirst().orElseThrow()
+			.get("style")).isEqualTo(common);
+		List<Map<String, String>> events = messages(member.lines("/projects/" + project + "/events",
+				Map.of("Last-Event-ID", cursor)), patched.get("eventId").asString());
+		JsonNode created = json.readTree(events.stream().filter(m -> m.get("id").equals(text.get("eventId").asString()))
+			.findFirst().orElseThrow().get("data"));
+		assertThat(created.get("payload").get("resource").get("style")).isEqualTo(textStyle);
+		JsonNode updated = json.readTree(events.stream().filter(m -> m.get("id").equals(patched.get("eventId").asString()))
+			.findFirst().orElseThrow().get("data"));
+		assertThat(updated.get("payload").get("resource").get("style")).isEqualTo(common);
+
+		// 범위를 벗어난 값과 모르는 키는 받지 않고 저장한 값이 남는다
+		patch.put("baseVersion", patched.get("elementVersion").asLong());
+		for (String bad : List.of("{\"opacity\":1.5}", "{\"opacity\":-0.1}", "{\"opacity\":\"0.5\"}", "{\"locked\":\"true\"}",
+				"{\"flipX\":1}", "{\"groupId\":\"group\"}", "{\"groupId\":\"" + UUID.randomUUID().toString().toUpperCase() + "\"}",
+				"{\"shadow\":{\"color\":\"#000000\",\"blur\":101,\"offsetX\":0,\"offsetY\":0,\"opacity\":0.5}}",
+				"{\"shadow\":{\"color\":\"#000000\",\"blur\":0,\"offsetX\":-101,\"offsetY\":0,\"opacity\":0.5}}",
+				"{\"shadow\":{\"color\":\"#000000\",\"blur\":0,\"offsetX\":0,\"offsetY\":101,\"opacity\":0.5}}",
+				"{\"shadow\":{\"color\":\"#000000\",\"blur\":0,\"offsetX\":0,\"offsetY\":0,\"opacity\":2}}",
+				"{\"shadow\":{\"color\":\"black\",\"blur\":0,\"offsetX\":0,\"offsetY\":0,\"opacity\":0.5}}",
+				"{\"shadow\":{\"color\":\"#000000\",\"blur\":0,\"offsetX\":0,\"offsetY\":0}}",
+				"{\"shadow\":{\"color\":\"#000000\",\"blur\":0,\"offsetX\":0,\"offsetY\":0,\"opacity\":0.5,\"spread\":1}}",
+				"{\"rotate\":true}", "{\"fill\":\"#FFFFFF\"}")) {
+			patch.put("clientMutationId", UUID.randomUUID().toString());
+			patch.putObject("patch").set("style", json.readTree(bad));
+			assertThat(owner.request("PATCH", imagePath, patch, 422, UUID.randomUUID().toString()).get("error").get("code")
+				.asString()).isEqualTo("VALIDATION_FAILED");
+		}
+		ObjectNode unknown = textStyle.deepCopy().put("spacing", 2);
+		ObjectNode invalid = create.deepCopy();
+		invalid.put("clientMutationId", UUID.randomUUID().toString());
+		((ObjectNode) invalid.get("element")).put("id", UUID.randomUUID().toString()).set("style", unknown);
+		owner.request("POST", path, invalid, 422, UUID.randomUUID().toString());
+		assertThat(member.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation").get("slides")
+			.get(1).get("elements").valueStream().filter(e -> e.get("type").asString().equals("image")).findFirst()
+			.orElseThrow().get("style")).isEqualTo(common);
+	}
+
 	private ObjectNode imageElement(String fileObjectId) {
 		ObjectNode body = json.createObjectNode();
 		body.put("generation", 1);

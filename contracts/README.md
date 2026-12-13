@@ -91,6 +91,8 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 요소 종류는 `text`, `shape`, `image`이고 종류에 따라 `content`와 `style`이 정해진다
 - 도형의 선택 항목 `style.gradient`는 시작 색 `startColor`, 끝 색 `endColor`, 각도 `angle`로 선형 그라디언트를 지정한다. 각도는 CSS와 같이 위쪽이 0도, 오른쪽이 90도이며 0에서 360까지 허용한다. 이 항목이 있으면 `fill`보다 우선하고 생략하면 기존 단색 또는 채우기 없음을 사용한다
 - 박스의 `style.cornerRadius`는 캔버스 픽셀 단위다. 화면에서 보이는 반경은 짧은 변의 절반까지다
+- 모든 요소의 `style`에 공통 선택 항목 `opacity`(0에서 1), `shadow`, `locked`, `groupId`(UUID), `flipX`, `flipY`(boolean)를 넣을 수 있다. 이미지의 `style`은 이 항목만 받는다. `shadow`는 `color`, `blur`(0에서 100), `offsetX`와 `offsetY`(각각 -100에서 100, 캔버스 단위), `opacity`(0에서 1)를 모두 담는다. 예제는 [element-shape-common-style.json](examples/element-shape-common-style.json)이다
+- 서버는 공통 항목을 저장만 한다. 잠긴 요소의 수정을 거절하지 않고 같은 `groupId`의 짝을 보지 않는다. 같은 슬라이드에서 `groupId`가 같은 요소가 한 묶음이다. 없는 항목은 응답에도 없다
 - 이미지는 `fileObjectId`로만 참조한다. 임의 외부 URL은 넣을 수 없다
 - 이미지 응답의 `content`에는 받기 주소 `url`과 근거 자료 `materialId`가 늘 담긴다. 둘 다 서버가 정하고 요청에 넣어도 저장한 값을 쓴다. 직접 넣은 이미지의 `materialId`는 null이다
 - 출처 연결은 자료, 개정, 개정 번호를 고정한다. 자료가 지워지면 `sourceDeleted`로 표시한다
@@ -179,7 +181,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 슬라이드 목록이 바뀌면 `presentationVersion`과 `orderVersion`이 함께 1씩 오른다. 요소가 생기거나 지워지면 그 슬라이드의 `slideVersion`과 `presentationVersion`이 1씩 오른다
 - 삭제는 표시만 남긴다. 지운 슬라이드와 요소는 스냅샷에 나오지 않고 `tombstone`의 `version`은 지울 때 올린 버전이다. 지운 슬라이드에 있던 요소와 지운 요소의 수정은 `VERSION_CONFLICT`다
 - 마지막 남은 슬라이드는 지울 수 없고 `VALIDATION_FAILED`다
-- 요소 추가는 내용과 스타일을 요소 종류에 맞게 검증한다. 글상자 글은 2000자, 글꼴 이름은 100자, 글자 크기는 400, 이미지 설명은 255자까지다. 넘으면 추가와 수정 모두 `VALIDATION_FAILED`다. 슬라이드 하나에 요소는 200개까지이고 넘는 추가는 `VALIDATION_FAILED`와 `fieldErrors`의 `element`, `LIMIT_EXCEEDED`다. 이미지는 그 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓을 수 있고 GIF와 다른 프로젝트 파일은 `VALIDATION_FAILED`다. 올리기와 받기는 메모 이미지와 같은 주소를 쓴다
+- 요소 추가는 내용과 스타일을 요소 종류에 맞게 검증한다. 글상자 글은 2000자, 글꼴 이름은 100자, 글자 크기는 400, 이미지 설명은 255자까지다. `content`와 `style`은 각각 JSON으로 64KB까지다. 넘으면 추가와 수정 모두 `VALIDATION_FAILED`다. 슬라이드 하나에 요소는 200개까지이고 넘는 추가는 `VALIDATION_FAILED`와 `fieldErrors`의 `element`, `LIMIT_EXCEEDED`다. 이미지는 그 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓을 수 있고 GIF와 다른 프로젝트 파일은 `VALIDATION_FAILED`다. 올리기와 받기는 메모 이미지와 같은 주소를 쓴다
 - 발표 생성은 슬라이드의 근거 자료 중 첫 이미지 파일 자료를 그 슬라이드에 놓고 `materialId`를 담는다. 이 슬라이드는 글과 도형의 가로 폭을 줄여 오른쪽에 4:3 칸(x 896, y 240, 320x240)을 비우고 이미지는 칸 가운데에 비율을 지켜 놓인다. 글이 길어 줄인 폭에 들어가지 않으면 원래 폭으로 만들고 빈 자리를 찾는다. 캔버스를 덮는 배경 말고는 글상자, 도형과 겹치지 않으며 자리가 없거나 놓지 못하면 이미지 없이 만들고 생성은 실패하지 않는다
 - 지워지는 요소의 열린 편집 묶음은 닫는다
 

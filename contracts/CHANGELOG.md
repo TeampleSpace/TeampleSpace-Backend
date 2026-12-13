@@ -3,7 +3,19 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `3e3b682`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `74d770e`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-14 슬라이드 요소 공통 속성
+
+기준 커밋은 `e907b50`다.
+
+- 글상자, 도형, 이미지의 `style`에 선택 항목 `opacity`, `shadow`, `locked`, `groupId`, `flipX`, `flipY`를 넣을 수 있다. 정의는 `document.schema.json`의 `TextStyle`, `ShapeStyle`, `ImageStyle`, `Shadow`, `GroupId`에 있다
+- `opacity`는 0에서 1이다. `shadow`는 `color`, `blur`(0에서 100), `offsetX`와 `offsetY`(각각 -100에서 100, 캔버스 단위), `opacity`(0에서 1)를 모두 담는다. `locked`, `flipX`, `flipY`는 boolean이고 `groupId`는 소문자 UUID다
+- 이미지의 `style`은 지금까지 빈 객체만 받았고 이제 공통 항목만 받는다
+- 서버는 저장만 한다. 잠긴 요소의 수정을 거절하지 않고 같은 `groupId`의 짝을 보지 않는다. 범위를 벗어난 값과 모르는 키는 추가와 수정 모두 `VALIDATION_FAILED`다
+- `content`와 `style`은 각각 JSON으로 64KB까지다. 넘으면 추가와 수정 모두 `VALIDATION_FAILED`다
+- 없는 항목은 응답에도 넣지 않는다. 기존 문서의 응답과 `schemaVersion` 1은 그대로다. 글만 바꾸는 AI 슬라이드 수정은 `style`을 그대로 둔다
+- 예제 `element-shape-common-style.json`과 잘못된 예제 `invalid/element-shadow-out-of-range.json`을 추가했다
 
 ## 2026-12-14 조사 요청의 인용
 

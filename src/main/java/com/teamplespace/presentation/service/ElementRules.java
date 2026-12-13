@@ -1,6 +1,8 @@
 package com.teamplespace.presentation.service;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -15,17 +17,29 @@ final class ElementRules {
 
 	private static final Pattern COLOR = Pattern.compile("^#[0-9A-Fa-f]{6}$");
 
+	private static final Pattern UUID_TEXT = Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
+
 	// 입력 상한. 글 길이는 글자 수로 센다
 	static final int TEXT_MAX = 2000;
 	static final int FONT_FAMILY_MAX = 100;
 	static final int FONT_SIZE_MAX = 400;
 	static final int ALT_MAX = 255;
 	static final int ELEMENTS_PER_SLIDE = 200;
+	// content와 style 각각의 JSON 바이트 수
+	static final int JSON_MAX = 64 * 1024;
 
 	private static final Set<String> TEXT_STYLE = Set.of("fontFamily", "fontSize", "fontWeight", "color", "align",
 			"lineHeight");
 
 	private static final Set<String> SHAPE_STYLE = Set.of("fill", "stroke", "strokeWidth");
+
+	// 모든 종류의 style에 넣을 수 있는 선택 항목. 서버는 저장만 하고 잠금이나 묶음의 짝은 보지 않는다
+	private static final Set<String> COMMON_STYLE = Set.of("opacity", "shadow", "locked", "groupId", "flipX", "flipY");
+
+	private static final Set<String> SHAPE_OPTIONAL = Set.of("cornerRadius", "gradient", "opacity", "shadow", "locked",
+			"groupId", "flipX", "flipY");
+
+	private static final Set<String> SHADOW = Set.of("color", "blur", "offsetX", "offsetY", "opacity");
 
 	private static final Set<String> CROP = Set.of("x", "y", "width", "height");
 
@@ -34,6 +48,11 @@ final class ElementRules {
 
 	// 보내지 않은 항목은 null이다. 맞지 않으면 문서를 바꾸지 않고 거절한다
 	static void check(String type, JsonNode content, JsonNode style, JsonNode currentContent) {
+		require(content == null || bytes(content) <= JSON_MAX);
+		require(style == null || bytes(style) <= JSON_MAX);
+		if (style != null) {
+			common(style);
+		}
 		switch (type) {
 			case "text" -> {
 				if (content != null) {
@@ -41,7 +60,7 @@ final class ElementRules {
 					require(content.get("text").isString() && length(content.get("text")) <= TEXT_MAX);
 				}
 				if (style != null) {
-					fields(style, TEXT_STYLE, Set.of());
+					fields(style, TEXT_STYLE, COMMON_STYLE);
 					require(style.get("fontFamily").isString() && !style.get("fontFamily").asString().isEmpty()
 							&& length(style.get("fontFamily")) <= FONT_FAMILY_MAX);
 					require(positive(style.get("fontSize")) && positive(style.get("lineHeight"))
@@ -61,7 +80,7 @@ final class ElementRules {
 							&& Set.of("rect", "ellipse").contains(content.get("shape").asString()));
 				}
 				if (style != null) {
-					fields(style, SHAPE_STYLE, Set.of("cornerRadius", "gradient"));
+					fields(style, SHAPE_STYLE, SHAPE_OPTIONAL);
 					require(style.get("fill").isNull() || color(style.get("fill")));
 					require(style.get("stroke").isNull() || color(style.get("stroke")));
 					require(notNegative(style.get("strokeWidth")));
@@ -91,7 +110,9 @@ final class ElementRules {
 						require(ratio(crop.get("height")) && positive(crop.get("height")));
 					}
 				}
-				require(style == null || style.isEmpty());
+				if (style != null) {
+					fields(style, Set.of(), COMMON_STYLE);
+				}
 			}
 		}
 	}
@@ -102,6 +123,34 @@ final class ElementRules {
 		stored.put("url", url);
 		stored.set("materialId", materialId);
 		return stored;
+	}
+
+	// 공통 항목은 있을 때만 값을 본다. 허용하지 않는 항목은 종류별 검사가 거절한다
+	private static void common(JsonNode style) {
+		require(style.isObject());
+		require(!style.has("opacity") || ratio(style.get("opacity")));
+		for (String flag : List.of("locked", "flipX", "flipY")) {
+			require(!style.has(flag) || style.get(flag).isBoolean());
+		}
+		require(!style.has("groupId")
+				|| (style.get("groupId").isString() && UUID_TEXT.matcher(style.get("groupId").asString()).matches()));
+		if (style.has("shadow")) {
+			JsonNode shadow = style.get("shadow");
+			fields(shadow, SHADOW, Set.of());
+			require(color(shadow.get("color")) && between(shadow.get("blur"), 0, 100)
+					&& between(shadow.get("offsetX"), -100, 100) && between(shadow.get("offsetY"), -100, 100)
+					&& ratio(shadow.get("opacity")));
+		}
+	}
+
+	private static int bytes(JsonNode node) {
+		return node.toString().getBytes(StandardCharsets.UTF_8).length;
+	}
+
+	private static boolean between(JsonNode node, int min, int max) {
+		return node.isNumber() && Double.isFinite(node.doubleValue())
+				&& node.decimalValue().compareTo(BigDecimal.valueOf(min)) >= 0
+				&& node.decimalValue().compareTo(BigDecimal.valueOf(max)) <= 0;
 	}
 
 	// 필수 항목이 모두 있고 그 밖의 항목은 허용한 것뿐이어야 한다

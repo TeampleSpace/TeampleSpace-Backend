@@ -1,0 +1,36 @@
+{
+  "id": "0193a000-0000-7000-8000-00000000e010",
+  "slideId": "0193a000-0000-7000-8000-0000000000a2",
+  "type": "shape",
+  "version": 3,
+  "geometry": {
+    "x": 96,
+    "y": 120,
+    "width": 320,
+    "height": 180,
+    "rotation": 0,
+    "z": 2
+  },
+  "content": {
+    "shape": "rect"
+  },
+  "style": {
+    "fill": "#285BDD",
+    "stroke": null,
+    "strokeWidth": 0,
+    "cornerRadius": 16,
+    "opacity": 0.85,
+    "shadow": {
+      "color": "#000000",
+      "blur": 120,
+      "offsetX": 0,
+      "offsetY": 8,
+      "opacity": 0.25
+    },
+    "locked": true,
+    "groupId": "0193a000-0000-7000-8000-0000000000f1",
+    "flipX": false,
+    "flipY": true
+  },
+  "sourceRefs": []
+}
