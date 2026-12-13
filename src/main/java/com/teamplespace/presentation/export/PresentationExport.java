@@ -64,8 +64,11 @@ public class PresentationExport {
 	// 한 번의 내보내기가 쓰는 이미지 파일 크기의 합
 	private final long imagesMaxBytes;
 
-	// 슬라이드 수에 상한이 없어 요소와 글 줄 수로 변환 메모리를 막는다. 한 개에 5KB쯤 쓴다
+	// 슬라이드 수에 상한이 없어 슬라이드와 요소, 글 줄 수로 변환 메모리를 막는다. 한 개에 5KB쯤 쓴다
 	static final int PARTS_MAX = 50_000;
+
+	// POI는 슬라이드를 더할 때마다 앞 슬라이드를 훑어 장 수의 제곱으로 느려진다. 한 장을 10으로 세어 5천 장에서 멈춘다
+	static final int SLIDE_PARTS = 10;
 
 	public PresentationExport(PresentationSnapshots snapshots, UploadService uploads, JdbcClient jdbc,
 			@Value("${teamplespace.export.max-running:2}") int maxRunning,
@@ -143,10 +146,11 @@ public class PresentationExport {
 		}
 	}
 
-	// 파일에 만들 도형과 문단 수. 글상자는 줄마다 문단이 된다
+	// 파일에 만들 슬라이드와 도형, 문단 수. 글상자는 줄마다 문단이 된다
 	static void requireParts(JsonNode presentation, int max) {
 		long parts = 0;
 		for (JsonNode slide : presentation.get("slides")) {
+			parts += SLIDE_PARTS;
 			for (JsonNode element : slide.get("elements")) {
 				parts++;
 				if (element.get("type").asString().equals("text")) {
@@ -156,7 +160,7 @@ public class PresentationExport {
 		}
 		if (parts > max) {
 			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "presentation", "TOO_LARGE",
-					"발표에 담긴 요소와 글 줄이 너무 많아 내보낼 수 없어요. 요소나 긴 글을 줄여 주세요.");
+					"발표에 담긴 슬라이드와 요소, 글 줄이 너무 많아 내보낼 수 없어요. 슬라이드나 요소, 긴 글을 줄여 주세요.");
 		}
 	}
 
@@ -189,9 +193,13 @@ public class PresentationExport {
 			.query(Long.class)
 			.single();
 		if (total > imagesMaxBytes) {
-			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "images", "TOO_LARGE",
-					"발표에 넣은 이미지가 모두 " + (imagesMaxBytes >> 20) + "MB를 넘어 내보낼 수 없어요. 이미지를 줄이거나 빼 주세요.");
+			throw imagesTooLarge();
 		}
+	}
+
+	private ApiException imagesTooLarge() {
+		return ApiException.field(ErrorCode.VALIDATION_FAILED, "images", "TOO_LARGE",
+				"발표에 넣은 이미지가 모두 " + (imagesMaxBytes >> 20) + "MB를 넘어 내보낼 수 없어요. 이미지를 줄이거나 빼 주세요.");
 	}
 
 	private static boolean uuid(String value) {
@@ -205,18 +213,27 @@ public class PresentationExport {
 	}
 
 	// 이 프로젝트의 이미지만 이미지 받기와 같은 규칙으로 읽는다. 지웠거나 읽지 못한 파일은 빠지고 자리 표시가 된다
+	// WebP를 PNG로 바꾸면 원본보다 커질 수 있어 메모리에 든 바이트도 같은 상한으로 센다
 	private Map<String, PptxExport.Image> images(UUID actor, UUID projectId, Set<String> ids) {
 		Map<String, PptxExport.Image> images = new HashMap<>();
+		long total = 0;
 		for (String id : ids) {
+			PptxExport.Image image;
 			try {
-				PptxExport.Image image = read(uploads.image(actor, projectId, UUID.fromString(id)));
-				if (image != null) {
-					images.put(id, image);
-				}
+				image = read(uploads.image(actor, projectId, UUID.fromString(id)));
 			}
 			catch (ApiException | IllegalArgumentException missing) {
 				// 자리 표시로 둔다
+				continue;
 			}
+			if (image == null) {
+				continue;
+			}
+			total += image.bytes().length;
+			if (total > imagesMaxBytes) {
+				throw imagesTooLarge();
+			}
+			images.put(id, image);
 		}
 		return images;
 	}
