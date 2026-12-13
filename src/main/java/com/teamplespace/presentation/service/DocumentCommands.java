@@ -235,12 +235,7 @@ public class DocumentCommands {
 						throw ApiException.field(ErrorCode.VALIDATION_FAILED, "element", "LIMIT_EXCEEDED",
 								"슬라이드 하나에 요소는 " + ElementRules.ELEMENTS_PER_SLIDE + "개까지 놓을 수 있어요.");
 					}
-					// 슬라이드 이미지는 이 프로젝트의 PNG, JPEG, WebP 파일만 놓고 지운 자료의 원본은 놓지 않는다
-					ElementPatchRequest.require(!type.equals("image") || jdbc.sql("""
-							SELECT COUNT(*) FROM file_objects f
-							WHERE f.id = UUID_TO_BIN(?) AND f.project_id = UUID_TO_BIN(?) AND %s
-							""".formatted(UploadService.PLACEABLE_IMAGE)).params(content.get("fileObjectId").asString(), projectId.toString())
-						.query(Integer.class).single() > 0);
+					ElementPatchRequest.require(!type.equals("image") || placeable(content.get("fileObjectId").asString(), projectId));
 					jdbc.sql("""
 							INSERT INTO slide_elements (id, project_id, slide_id, type, x, y, width, height, rotation,
 							                            z_order, content, style)
@@ -265,7 +260,7 @@ public class DocumentCommands {
 					change.set("resource", ElementJson.of(json, elementId, slideId, type, 1, geometry, content, style));
 					change.put("elementVersion", 1);
 					// 요소 추가도 요소 변경 이벤트로 알린다. 받는 쪽은 모르는 요소면 슬라이드에 더한다
-					return finishElement(projectId, document, slideId, slide.version() + 1, "element.updated", actor,
+					return finishSlide(projectId, document, slideId, slide.version() + 1, "element.updated", actor,
 							mutationId, elementId, change);
 				});
 	}
@@ -313,9 +308,59 @@ public class DocumentCommands {
 					ObjectNode change = json.createObjectNode();
 					change.set("tombstone", tombstone("element", elementId, elementVersion + 1, now));
 					change.put("elementVersion", elementVersion + 1);
-					return finishElement(projectId, document, slideId, slide.version() + 1, "element.deleted", actor,
+					return finishSlide(projectId, document, slideId, slide.version() + 1, "element.deleted", actor,
 							mutationId, elementId, change);
 				});
+	}
+
+	// contracts/schemas/api.schema.json의 SlideUpdateRequest. 세대만 확인하고 마지막 저장이 이긴다
+	public Result updateSlide(Actor actor, UUID slideId, String idempotencyKey, JsonNode body) {
+		ElementPatchRequest.requireObject(body, Set.of("generation", "clientMutationId", "patch"));
+		long generation = ElementPatchRequest.version(body.get("generation"));
+		String mutationId = mutationId(body);
+		JsonNode patch = body.get("patch");
+		ElementPatchRequest.requireObject(patch, Set.of("background"));
+		ElementPatchRequest.require(patch.has("background"));
+		JsonNode background = patch.get("background");
+		UUID projectId = projectOf("slides", slideId);
+		String fileId = null;
+		if (!background.isNull()) {
+			ElementRules.background(background);
+			if (background.get("type").asString().equals("image")) {
+				// 이미지 주소는 요소 이미지처럼 서버가 정한다
+				fileId = ElementPatchRequest.uuid(background.get("fileObjectId")).toString();
+				background = ((ObjectNode) background.deepCopy()).put("fileObjectId", fileId)
+					.put("url", "/v1/projects/" + projectId + "/images/" + fileId);
+			}
+		}
+		JsonNode stored = background;
+		String file = fileId;
+
+		return run(actor, projectId, "PATCH", "/v1/slides/" + slideId, idempotencyKey, body, slideId, () -> {
+			SlideRow slide = lockSlide(slideId);
+			Document document = lockDocument(slide.presentationId());
+			if (slide.deleted() || slide.generation() != document.generation() || document.generation() != generation) {
+				return reject(document, slide.version(), null);
+			}
+			ElementPatchRequest.require(file == null || placeable(file, projectId));
+			jdbc.sql("UPDATE slides SET background = CAST(:background AS JSON) WHERE id = UUID_TO_BIN(:id)")
+				.param("background", stored.isNull() ? null : json.writeValueAsString(stored))
+				.param("id", slideId.toString())
+				.update();
+			ObjectNode change = json.createObjectNode();
+			change.set("background", stored);
+			return finishSlide(projectId, document, slideId, slide.version() + 1, "slide.updated", actor, mutationId,
+					slideId, change);
+		});
+	}
+
+	// 슬라이드 이미지와 배경은 이 프로젝트의 PNG, JPEG, WebP 파일만 쓰고 지운 자료의 원본은 쓰지 않는다
+	private boolean placeable(String fileId, UUID projectId) {
+		return jdbc.sql("""
+				SELECT COUNT(*) FROM file_objects f
+				WHERE f.id = UUID_TO_BIN(?) AND f.project_id = UUID_TO_BIN(?) AND %s
+				""".formatted(UploadService.PLACEABLE_IMAGE)).params(fileId, projectId.toString())
+			.query(Integer.class).single() > 0;
 	}
 
 	// 권한 확인, 멱등 결과 찾기, 프로젝트 잠금, 결과 기록을 모든 명령이 같은 순서로 거친다
@@ -362,9 +407,9 @@ public class DocumentCommands {
 		return respond(projectId, type, actor, mutationId, resourceId, change);
 	}
 
-	// 요소가 생기거나 지워진 변경을 마무리한다. 슬라이드 버전과 문서 버전을 함께 올린다
-	private Result finishElement(UUID projectId, Document document, UUID slideId, long slideVersion, String type,
-			Actor actor, String mutationId, UUID elementId, ObjectNode change) {
+	// 슬라이드 내용이 바뀐 변경을 마무리한다. 슬라이드 버전과 문서 버전을 함께 올린다
+	private Result finishSlide(UUID projectId, Document document, UUID slideId, long slideVersion, String type,
+			Actor actor, String mutationId, UUID resourceId, ObjectNode change) {
 		long presentationVersion = document.version() + 1;
 		jdbc.sql("UPDATE slides SET version = :version WHERE id = UUID_TO_BIN(:id)")
 			.param("version", slideVersion)
@@ -377,7 +422,7 @@ public class DocumentCommands {
 		change.put("slideVersion", slideVersion);
 		change.put("presentationVersion", presentationVersion);
 		change.put("generation", document.generation());
-		return respond(projectId, type, actor, mutationId, elementId, change);
+		return respond(projectId, type, actor, mutationId, resourceId, change);
 	}
 
 	private Result respond(UUID projectId, String type, Actor actor, String mutationId, UUID resourceId,

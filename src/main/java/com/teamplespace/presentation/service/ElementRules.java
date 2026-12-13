@@ -86,11 +86,7 @@ final class ElementRules {
 					require(notNegative(style.get("strokeWidth")));
 					require(!style.has("cornerRadius") || notNegative(style.get("cornerRadius")));
 					if (style.has("gradient")) {
-						JsonNode gradient = style.get("gradient");
-						fields(gradient, Set.of("startColor", "endColor", "angle"), Set.of());
-						require(color(gradient.get("startColor")) && color(gradient.get("endColor")));
-						JsonNode angle = gradient.get("angle");
-						require(notNegative(angle) && angle.decimalValue().compareTo(BigDecimal.valueOf(360)) <= 0);
+						gradient(style.get("gradient"), Set.of("startColor", "endColor", "angle"));
 					}
 				}
 			}
@@ -115,6 +111,32 @@ final class ElementRules {
 				}
 			}
 		}
+	}
+
+	// 슬라이드 배경. 이미지의 파일은 놓을 때 이 프로젝트의 이미지인지 따로 확인한다
+	static void background(JsonNode background) {
+		require(background.isObject());
+		switch (background.path("type").asString("")) {
+			case "color" -> {
+				fields(background, Set.of("type", "color"), Set.of());
+				require(color(background.get("color")));
+			}
+			case "gradient" -> gradient(background, Set.of("type", "startColor", "endColor", "angle"));
+			case "image" -> {
+				fields(background, Set.of("type", "fileObjectId"), Set.of("fit"));
+				ElementPatchRequest.uuid(background.get("fileObjectId"));
+				require(!background.has("fit") || Set.of("cover", "contain").contains(background.get("fit").asString("")));
+			}
+			default -> require(false);
+		}
+	}
+
+	// 도형 채우기와 슬라이드 배경이 같은 규칙을 쓴다
+	private static void gradient(JsonNode gradient, Set<String> required) {
+		fields(gradient, required, Set.of());
+		require(color(gradient.get("startColor")) && color(gradient.get("endColor")));
+		JsonNode angle = gradient.get("angle");
+		require(notNegative(angle) && angle.decimalValue().compareTo(BigDecimal.valueOf(360)) <= 0);
 	}
 
 	// 저장할 이미지 내용. 서버가 정한 url과 근거 자료를 붙인다

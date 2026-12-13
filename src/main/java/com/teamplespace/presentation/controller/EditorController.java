@@ -90,6 +90,12 @@ public class EditorController {
 		return respond(commands.deleteSlide(actor(request), slideId, key, body), request);
 	}
 
+	@PatchMapping("/slides/{slideId}")
+	ResponseEntity<JsonNode> updateSlide(@PathVariable UUID slideId, @RequestBody JsonNode body,
+			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {
+		return respond(commands.updateSlide(actor(request), slideId, key, body), request);
+	}
+
 	@PutMapping("/presentations/{presentationId}/slide-order")
 	ResponseEntity<JsonNode> reorderSlides(@PathVariable UUID presentationId, @RequestBody JsonNode body,
 			@RequestHeader(name = "Idempotency-Key", required = false) String key, HttpServletRequest request) {

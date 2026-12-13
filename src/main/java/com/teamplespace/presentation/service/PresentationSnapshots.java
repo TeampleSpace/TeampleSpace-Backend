@@ -142,7 +142,7 @@ public class PresentationSnapshots {
 	private Map<String, ObjectNode> slides(String presentationId, long generation) {
 		Map<String, ObjectNode> slides = new LinkedHashMap<>();
 		jdbc.sql("""
-				SELECT BIN_TO_UUID(id) AS id, version, layout_id
+				SELECT BIN_TO_UUID(id) AS id, version, layout_id, CAST(background AS CHAR) AS background
 				FROM slides
 				WHERE presentation_id = UUID_TO_BIN(:presentation) AND generation = :generation AND deleted_at IS NULL
 				ORDER BY position
@@ -153,6 +153,10 @@ public class PresentationSnapshots {
 			slide.put("generation", generation);
 			slide.put("version", rs.getLong("version"));
 			slide.put("layoutId", rs.getString("layout_id"));
+			// 배경을 정하지 않은 슬라이드에는 항목을 넣지 않는다
+			if (rs.getString("background") != null) {
+				slide.set("background", json.readTree(rs.getString("background")));
+			}
 			slide.putArray("elementIds");
 			slide.putArray("elements");
 			slides.put(rs.getString("id"), slide);
