@@ -3,6 +3,7 @@ package com.teamplespace.presentation.export;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.awt.Color;
+import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
@@ -27,6 +28,7 @@ import org.apache.pdfbox.pdmodel.graphics.PDXObject;
 import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.PDFTextStripperByArea;
 import org.junit.jupiter.api.Test;
 
 import com.teamplespace.contracts.ContractSchemas;
@@ -170,6 +172,15 @@ class PdfExportTests {
 		return element;
 	}
 
+	static ObjectNode chart(String kind, int width, String categories, String series) throws Exception {
+		ObjectNode element = chart(kind);
+		ObjectNode content = (ObjectNode) element.get("content");
+		content.set("categories", JSON.readTree(categories));
+		content.set("series", JSON.readTree(series));
+		((ObjectNode) element.get("geometry")).put("width", width);
+		return element;
+	}
+
 	static ObjectNode chart(String kind) throws Exception {
 		ObjectNode element = example("element-chart.json");
 		((ObjectNode) element.get("content")).put("kind", kind);
@@ -222,6 +233,23 @@ class PdfExportTests {
 		stripper.setStartPage(page);
 		stripper.setEndPage(page);
 		return stripper.getText(pdf);
+	}
+
+	static List<String> words(String text) {
+		return List.of(text.strip().split("\\s+"));
+	}
+
+	// 캔버스 좌표의 점. 1배로 그린 쪽은 캔버스의 0.75배다
+	static Color pixel(BufferedImage page, int x, int y) {
+		return new Color(page.getRGB(Math.round(x * 0.75f), Math.round(y * 0.75f)));
+	}
+
+	// 캔버스 좌표의 사각형 안 글을 꺼낸다
+	static String area(PDDocument pdf, int x, int y, int w, int h) throws Exception {
+		PDFTextStripperByArea stripper = new PDFTextStripperByArea();
+		stripper.addRegion("area", new Rectangle2D.Float(x * 0.75f, y * 0.75f, w * 0.75f, h * 0.75f));
+		stripper.extractRegions(pdf.getPage(0));
+		return squeezed(stripper.getTextForRegion("area"));
 	}
 
 	static String squeezed(String text) {
@@ -283,10 +311,10 @@ class PdfExportTests {
 					}
 				}
 			}
-			// 표와 차트는 다음 이슈에서 그린다. 그때까지 모르는 종류처럼 같은 자리의 자리 표시다
-			assertThat(count(squeezed(text(pdf, 4)), UNSUPPORTED)).isEqualTo(1);
-			assertThat(squeezed(text(pdf, 4))).doesNotContain("자료조사");
-			assertThat(count(squeezed(text(pdf, 5)), UNSUPPORTED)).isEqualTo(4);
+			// 표와 차트는 글로 꺼낼 수 있고 모르는 종류만 자리 표시다
+			assertThat(squeezed(text(pdf, 4))).contains("역할", "자료조사", "12월20일").doesNotContain(UNSUPPORTED);
+			assertThat(squeezed(text(pdf, 5))).contains("주간설문응답", "1주", "찬성", "반대");
+			assertThat(count(squeezed(text(pdf, 5)), UNSUPPORTED)).isEqualTo(1);
 			assertThat(images(pdf.getPage(1))).isPositive();
 			assertThat(images(pdf.getPage(4))).isPositive();
 		}
@@ -344,7 +372,6 @@ class PdfExportTests {
 		}
 	}
 
-	// 화면의 CSS 각도처럼 0도는 아래에서 위로, 90도는 왼쪽에서 오른쪽으로 시작색이 끝색이 된다
 	// 투명도는 화면처럼 요소 전체에 한 겹으로 걸린다. 채우기와 테두리가 겹친 곳도 테두리 색만 비친다
 	@Test
 	void opacityAppliesOnceToTheWholeElement() throws Exception {
@@ -385,6 +412,7 @@ class PdfExportTests {
 		}
 	}
 
+	// 화면의 CSS 각도처럼 0도는 아래에서 위로, 90도는 왼쪽에서 오른쪽으로 시작색이 끝색이 된다
 	@Test
 	void gradientAnglesFollowTheScreen() throws Exception {
 		try (PDDocument pdf = open(export(presentation(slide(null, gradient(0, 0, 640), gradient(90, 640, 640)))))) {
@@ -393,6 +421,78 @@ class PdfExportTests {
 			assertThat(new Color(page.getRGB(240, 10)).getBlue()).isGreaterThan(200);
 			assertThat(new Color(page.getRGB(490, 270)).getRed()).isGreaterThan(200);
 			assertThat(new Color(page.getRGB(950, 270)).getBlue()).isGreaterThan(200);
+		}
+	}
+
+	// 표는 상자에서 잘라 바깥 테두리는 안쪽 절반만 보인다. 칸을 넘친 글은 세로 정렬과 상관없이 첫 줄부터 놓고 칸에서 잘린다
+	@Test
+	void tableFollowsScreenRules() throws Exception {
+		ObjectNode table = at(example("element-table.json"), 100, 100);
+		((ObjectNode) table.get("geometry")).put("width", 400).put("height", 200);
+		ObjectNode content = (ObjectNode) table.get("content");
+		content.set("cells", JSON.readTree("[[{\"text\":\"머리\"},{\"text\":\"글\"}],"
+				+ "[{\"text\":\"첫줄\\n둘\\n셋\\n넷\\n다섯\\n여섯\\n일곱\\n여덟\"},{\"text\":\"\"}]]"));
+		content.remove(List.of("columnWidths", "rowHeights"));
+		((ObjectNode) table.get("style")).put("borderColor", "#FF0000").put("borderWidth", 20).put("headerFill", "#0000FF")
+			.remove(List.of("verticalAlign", "lineHeight"));
+		try (PDDocument pdf = open(export(presentation(slide(null, table))))) {
+			BufferedImage page = new PDFRenderer(pdf).renderImage(0, 1);
+			assertThat(pixel(page, 94, 250).getGreen()).isGreaterThan(230);
+			assertThat(pixel(page, 104, 250).getRed()).isGreaterThan(200);
+			assertThat(pixel(page, 104, 250).getGreen()).isLessThan(60);
+			assertThat(pixel(page, 280, 116).getBlue()).isGreaterThan(200);
+			assertThat(pixel(page, 280, 116).getRed()).isLessThan(60);
+			// 넘친 글은 표 아래로 그려지지 않는다
+			int dark = 0;
+			for (int y = 305; y < 360; y++) {
+				for (int x = 105; x < 170; x++) {
+					dark += pixel(page, x, y).getRed() < 200 ? 1 : 0;
+				}
+			}
+			assertThat(dark).isZero();
+			// 세로 정렬이 없으면 가운데이고 머리글 행은 굵게 쓴다
+			assertThat(area(pdf, 100, 140, 200, 30)).isEqualTo("머리");
+			assertThat(area(pdf, 100, 200, 200, 36)).isEqualTo("첫줄");
+			assertThat(fonts(pdf)).contains("Pretendard-Bold", "Pretendard-Regular");
+		}
+	}
+
+	// 눈금은 1, 2, 5 간격이고 눈금 글자는 간격의 소수 자릿수에, 값 글자는 둘째 자리까지 맞춘다
+	@Test
+	void chartTicksAndValuesFollowScreenRules() throws Exception {
+		ObjectNode bar = chart("bar", 600, "[\"가\",\"나\",\"다\"]", "[{\"name\":\"매출\",\"values\":[1200,-300,0]}]");
+		ObjectNode line = chart("line", 600, "[\"가\",\"나\"]", "[{\"name\":\"비율\",\"values\":[0.1,0.25]}]");
+		try (PDDocument pdf = open(export(presentation(slide(null, at(bar, 0, 0)), slide(null, at(line, 0, 0)))))) {
+			assertThat(words(text(pdf, 1))).contains("1,500", "1,000", "500", "0", "-500", "1,200", "-300", "매출")
+				.doesNotContain("2,000", "-1,000");
+			assertThat(words(text(pdf, 2))).contains("0.0", "0.1", "0.2", "0.3", "0.25").doesNotContain("0.4");
+		}
+	}
+
+	// 범례는 이름이 빈 계열을 빼고 두 줄까지만 그린다. 제목은 한 줄로 말줄임한다
+	@Test
+	void chartLegendKeepsTwoLinesAndTitleIsShortened() throws Exception {
+		StringBuilder series = new StringBuilder("[{\"name\":\"\",\"values\":[1]}");
+		for (String name : List.of("가가가가가", "나나나나나", "다다다다다", "라라라라라", "마마마마마", "바바바바바")) {
+			series.append(",{\"name\":\"").append(name).append("\",\"values\":[1]}");
+		}
+		ObjectNode chart = chart("bar", 300, "[\"항목\"]", series.append("]").toString());
+		((ObjectNode) chart.get("content")).put("title", "아주 긴 제목이라서 한 줄에 다 들어가지 않는 차트 제목");
+		try (PDDocument pdf = open(export(presentation(slide(null, at(chart, 0, 0)))))) {
+			String page = squeezed(text(pdf, 1));
+			assertThat(page).contains("가가가가가", "나나나나나", "다다다다다", "라라라라라", "\u2026")
+				.doesNotContain("마마마마마", "바바바바바", "차트제목");
+		}
+	}
+
+	// 원은 퍼센트를 정수로 반올림하고 5%보다 작은 조각에는 적지 않는다. 모두 0이면 조각 없이 테두리만 그린다
+	@Test
+	void pieShowsRoundedPercentsForLargeSlicesOnly() throws Exception {
+		ObjectNode pie = chart("pie", 400, "[\"가\",\"나\",\"다\"]", "[{\"name\":\"비율\",\"values\":[1,1.4,97.6]}]");
+		ObjectNode zero = chart("pie", 400, "[\"가\",\"나\"]", "[{\"name\":\"비율\",\"values\":[0,0]}]");
+		try (PDDocument pdf = open(export(presentation(slide(null, at(pie, 0, 0)), slide(null, at(zero, 0, 0)))))) {
+			assertThat(words(text(pdf, 1))).contains("98%", "가", "나", "다").doesNotContain("1%", "97.6", "비율");
+			assertThat(text(pdf, 2)).doesNotContain("%");
 		}
 	}
 
