@@ -481,13 +481,16 @@ final class PdfExport {
 		out.drawImage(picture, new Matrix(w, 0, 0, -h, x, y + h));
 	}
 
-	// 화면처럼 점선 상자에 안내 문구를 그린다. 그림자를 그릴 때는 그림자 색 상자가 된다
+	// 화면처럼 점선 상자에 안내 문구를 그린다. 자리 표시는 요소 대신이라 그림자를 그리지 않는다
 	private void placeholder(float x, float y, float w, float h, String text) throws IOException {
+		if (shadow != null) {
+			return;
+		}
 		out.saveGraphicsState();
-		out.setNonStrokingColor(paint(PLACEHOLDER_FILL));
+		out.setNonStrokingColor(PLACEHOLDER_FILL);
 		out.addRect(x, y, w, h);
 		out.fill();
-		out.setStrokingColor(paint(PLACEHOLDER_LINE));
+		out.setStrokingColor(PLACEHOLDER_LINE);
 		out.setLineWidth(1);
 		out.setLineDashPattern(new float[] { 4, 3 }, 0);
 		out.addRect(x + 0.5f, y + 0.5f, w - 1, h - 1);
