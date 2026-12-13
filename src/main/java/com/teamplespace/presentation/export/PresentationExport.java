@@ -50,7 +50,7 @@ public class PresentationExport {
 	}
 
 	private static final Map<String, String> TYPES = Map.of("pptx",
-			"application/vnd.openxmlformats-officedocument.presentationml.presentation");
+			"application/vnd.openxmlformats-officedocument.presentationml.presentation", "pdf", "application/pdf");
 
 	// 바꾼 JPEG의 화질. 0.9면 눈으로 원본과 구별하기 어렵다
 	static final float JPEG_QUALITY = 0.9f;
@@ -128,6 +128,11 @@ public class PresentationExport {
 			OutputStream out) throws IOException {
 		switch (format) {
 			case "pptx" -> PptxExport.write(presentation, images, out);
+			// PDF도 PPTX에 넣을 바이트를 그대로 받는다. WebP는 이미 바뀌어 있고 상한과 예산도 같이 걸린다
+			case "pdf" -> PdfExport.write(presentation, id -> {
+				PptxExport.Image image = images.get(id);
+				return image == null ? null : image.bytes();
+			}, out);
 			default -> throw new IllegalArgumentException(format);
 		}
 	}

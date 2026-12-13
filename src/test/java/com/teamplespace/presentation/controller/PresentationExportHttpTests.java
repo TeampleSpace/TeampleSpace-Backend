@@ -17,6 +17,12 @@ import java.util.UUID;
 
 import javax.imageio.ImageIO;
 
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.font.PDFont;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xslf.usermodel.XSLFAutoShape;
 import org.apache.poi.xslf.usermodel.XSLFPictureShape;
@@ -151,6 +157,72 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 		}
 	}
 
+	// PDF는 쪽 모양이 고정된 파일이다. PDFBox로 다시 열어 쪽, 글꼴, 글, 그림을 문서와 견준다
+	@Test
+	void currentDocumentFormatIsExportedAsPdf() throws Exception {
+		Browser owner = signup("PDF 소유자");
+		Browser member = signup("PDF 팀원");
+		String project = createProject(owner, "발표: PDF/본");
+		join(owner, member, project);
+		JsonNode start = presentation(owner, project);
+		String slide = start.get("slideIds").get(1).asString();
+		String png = image(owner, project, "image/png", picture(40, 20));
+		add(owner, slide, "text", "{\"text\":\"팀 목표 \uD83D\uDE00\\n발표 준비\",\"ranges\":[{\"start\":0,\"end\":1,\"bold\":true}]}",
+				"{\"fontFamily\":\"Noto Serif KR\",\"fontSize\":24,\"fontWeight\":700,\"color\":\"#141820\",\"align\":\"center\","
+						+ "\"lineHeight\":1.4,\"opacity\":0.5}");
+		add(owner, slide, "shape", "{\"shape\":\"rect\"}", "{\"fill\":\"#285BDD\",\"stroke\":\"#141820\",\"strokeWidth\":2,"
+				+ "\"cornerRadius\":12,\"gradient\":{\"startColor\":\"#285BDD\",\"endColor\":\"#E8611F\",\"angle\":90}}");
+		add(owner, slide, "shape", "{\"shape\":\"ellipse\"}", "{\"fill\":\"#285BDD\",\"stroke\":\"#141820\",\"strokeWidth\":2}");
+		// 식별자는 저장할 때 소문자로 바뀌지 않아 대문자로 적힌 문서도 그림을 찾아야 한다
+		add(owner, slide, "image", "{\"fileObjectId\":\"" + png.toUpperCase() + "\",\"alt\":\"막대 그림\",\"crop\":{\"x\":0.1,\"y\":0.2,\"width\":0.5,\"height\":0.6}}", "{}");
+		String webp = image(owner, project, "image/webp", HexFormat.of().parseHex(
+				"524946461a000000574542505650384c0d0000002f00000010071011118888fe0700"));
+		add(owner, slide, "image", "{\"fileObjectId\":\"" + webp + "\",\"alt\":\"점\"}", "{}");
+		// 지운 파일은 같은 자리의 자리 표시가 된다
+		String gone = image(owner, project, "image/png", picture(20, 20));
+		add(owner, slide, "image", "{\"fileObjectId\":\"" + gone + "\",\"alt\":\"지운 그림\"}", "{}");
+		jdbc.sql("UPDATE file_objects SET state = 'deleted' WHERE id = UUID_TO_BIN(?)").param(gone).update();
+		add(owner, slide, "table", "{\"cells\":[[{\"text\":\"역할\"},{\"text\":\"담당\"}]]}", "{\"fontFamily\":\"Pretendard\","
+				+ "\"fontSize\":20,\"color\":\"#141820\",\"borderColor\":\"#D5DAE1\",\"borderWidth\":1}");
+		JsonNode document = presentation(member, project);
+
+		HttpResponse<byte[]> response = member.raw("GET", "/v1/presentations/" + document.get("id").asString()
+				+ "/export?format=pdf", null, Map.of());
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(response.headers().firstValue("Content-Type").orElseThrow()).isEqualTo("application/pdf");
+		assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).isEqualTo("no-store");
+		assertThat(response.headers().firstValue("Content-Length").orElseThrow()).isEqualTo(String.valueOf(response.body().length));
+		assertThat(response.headers().firstValue("Content-Disposition").orElseThrow()).startsWith("attachment;")
+			.contains("filename*=UTF-8''").contains(".pdf").doesNotContain("/");
+
+		// PDF 뷰어로 열어 보도록 빌드 폴더에 남긴다
+		Files.createDirectories(Path.of("build/export-test"));
+		Files.write(Path.of("build/export-test/presentation.pdf"), response.body());
+		try (PDDocument pdf = Loader.loadPDF(response.body())) {
+			assertThat(pdf.getNumberOfPages()).isEqualTo(document.get("slides").size());
+			for (PDPage page : pdf.getPages()) {
+				assertThat(page.getMediaBox().getWidth()).isEqualTo(960f);
+				assertThat(page.getMediaBox().getHeight()).isEqualTo(540f);
+				for (COSName name : page.getResources().getFontNames()) {
+					PDFont font = page.getResources().getFont(name);
+					assertThat(font.isEmbedded()).isTrue();
+					assertThat(font.getName()).matches("[A-Z]{6}\\+Pretendard-\\w+");
+				}
+			}
+			PDFTextStripper stripper = new PDFTextStripper();
+			stripper.setStartPage(2);
+			stripper.setEndPage(2);
+			String text = stripper.getText(pdf).replaceAll("\\s+", "");
+			assertThat(text).contains("팀목표", "발표준비", "이미지를불러오지못했어요", "아직파일에옮기지못하는요소예요")
+				.doesNotContain("\uD83D\uDE00");
+			int pictures = 0;
+			for (COSName ignored : pdf.getPage(1).getResources().getXObjectNames()) {
+				pictures++;
+			}
+			assertThat(pictures).isEqualTo(2);
+		}
+	}
+
 	@Test
 	void onlyActiveMembersExportKnownFormats() throws Exception {
 		Browser owner = signup("권한 소유자");
@@ -162,13 +234,15 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 		String id = presentation(owner, project).get("id").asString();
 		String path = "/presentations/" + id + "/export";
 
-		assertThat(member.get("/capabilities").get("formats").valueStream().map(JsonNode::asString)).containsExactly("pptx");
+		assertThat(member.get("/capabilities").get("formats").valueStream().map(JsonNode::asString)).containsExactly("pptx", "pdf");
 		assertThat(error(owner, path, 422)).isEqualTo("VALIDATION_FAILED");
-		assertThat(error(owner, path + "?format=pdf", 422)).isEqualTo("VALIDATION_FAILED");
 		assertThat(error(owner, path + "?format=PPTX", 422)).isEqualTo("VALIDATION_FAILED");
-		assertThat(error(outsider, path + "?format=pptx", 404)).isEqualTo("NOT_FOUND");
-		assertThat(error(owner, "/presentations/" + UUID.randomUUID() + "/export?format=pptx", 404)).isEqualTo("NOT_FOUND");
-		assertThat(new Browser().raw("GET", "/v1" + path + "?format=pptx", null, Map.of()).statusCode()).isEqualTo(401);
+		assertThat(error(owner, path + "?format=PDF", 422)).isEqualTo("VALIDATION_FAILED");
+		for (String format : List.of("pptx", "pdf")) {
+			assertThat(error(outsider, path + "?format=" + format, 404)).isEqualTo("NOT_FOUND");
+			assertThat(error(owner, "/presentations/" + UUID.randomUUID() + "/export?format=" + format, 404)).isEqualTo("NOT_FOUND");
+			assertThat(new Browser().raw("GET", "/v1" + path + "?format=" + format, null, Map.of()).statusCode()).isEqualTo(401);
+		}
 
 		// 슬라이드가 하나도 없는 발표도 빈 파일로 만든다
 		jdbc.sql("UPDATE slides SET deleted_at = UTC_TIMESTAMP(6) WHERE presentation_id = UUID_TO_BIN(?)").param(id).update();
@@ -176,6 +250,12 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 		assertThat(empty.statusCode()).isEqualTo(200);
 		try (XMLSlideShow ppt = new XMLSlideShow(new ByteArrayInputStream(empty.body()))) {
 			assertThat(ppt.getSlides()).isEmpty();
+		}
+		// 쪽이 없는 PDF를 열지 못하는 뷰어가 있어 빈 쪽 하나로 만든다
+		HttpResponse<byte[]> emptyPdf = member.raw("GET", "/v1" + path + "?format=pdf", null, Map.of());
+		assertThat(emptyPdf.statusCode()).isEqualTo(200);
+		try (PDDocument pdf = Loader.loadPDF(emptyPdf.body())) {
+			assertThat(pdf.getNumberOfPages()).isEqualTo(1);
 		}
 
 		// 배경까지 더한 이미지 총량이 상한을 넘으면 파일을 만들기 전에 거절한다
@@ -188,6 +268,7 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 
 		removeMember(owner, project, member.userId);
 		assertThat(error(member, path + "?format=pptx", 403)).isEqualTo("ACCESS_DENIED");
+		assertThat(error(member, path + "?format=pdf", 403)).isEqualTo("ACCESS_DENIED");
 	}
 
 	@Test
