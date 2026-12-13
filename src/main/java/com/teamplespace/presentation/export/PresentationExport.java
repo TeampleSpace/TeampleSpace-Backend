@@ -40,6 +40,7 @@ import com.teamplespace.platform.error.ErrorCode;
 import com.teamplespace.presentation.service.PresentationSnapshots;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 // 요청 시점의 발표 문서를 한 번 읽어 임시 파일로 만든다. 형식에 따른 갈래는 write 한 곳에 둔다
 @Component
@@ -48,6 +49,8 @@ public class PresentationExport {
 	// 다 만든 임시 파일. 응답으로 보낸 뒤 지운다
 	public record File(Path path, String contentType, String fileName) {
 	}
+
+	private static final ObjectMapper JSON = new ObjectMapper();
 
 	private static final Map<String, String> TYPES = Map.of("pptx",
 			"application/vnd.openxmlformats-officedocument.presentationml.presentation", "pdf", "application/pdf");
@@ -113,10 +116,12 @@ public class PresentationExport {
 				throw new ApiException(ErrorCode.NOT_FOUND);
 			}
 			JsonNode presentation = document.presentation();
-			requireParts(presentation, PARTS_MAX);
-			requireImageTotal(document.projectId(), imageIds(presentation, true));
-			Map<String, PptxExport.Image> images = images(actor, document.projectId(), imageIds(presentation, false));
-			return new File(temporary(format, out -> write(format, presentation, images, out)), TYPES.get(format),
+			Map<String, String> notes = notes(presentationId);
+			requireParts(presentation, notes.keySet(), PARTS_MAX);
+			Set<String> ids = imageIds(presentation);
+			requireImageTotal(document.projectId(), ids);
+			Map<String, PptxExport.Image> images = images(actor, document.projectId(), ids);
+			return new File(temporary(format, out -> write(format, presentation, images, notes, out)), TYPES.get(format),
 					fileName(document.projectName()) + "." + format);
 		}
 		finally {
@@ -125,9 +130,9 @@ public class PresentationExport {
 	}
 
 	private static void write(String format, JsonNode presentation, Map<String, PptxExport.Image> images,
-			OutputStream out) throws IOException {
+			Map<String, String> notes, OutputStream out) throws IOException {
 		switch (format) {
-			case "pptx" -> PptxExport.write(presentation, images, out);
+			case "pptx" -> PptxExport.write(presentation, images, notes, out);
 			// PDF도 PPTX에 넣을 바이트를 그대로 받는다. WebP는 이미 바뀌어 있고 상한과 예산도 같이 걸린다
 			case "pdf" -> PdfExport.write(presentation, id -> {
 				PptxExport.Image image = images.get(id);
@@ -166,16 +171,13 @@ public class PresentationExport {
 		}
 	}
 
-	// 파일에 만들 슬라이드와 도형, 문단 수. 글상자는 줄마다 문단이 된다
-	static void requireParts(JsonNode presentation, int max) {
+	// 파일에 만들 것의 무게. 슬라이드와 발표자 노트는 10, 요소는 1이다
+	static void requireParts(JsonNode presentation, Set<String> noted, int max) {
 		long parts = 0;
 		for (JsonNode slide : presentation.get("slides")) {
-			parts += SLIDE_PARTS;
+			parts += noted.contains(slide.path("id").asString("")) ? 2 * SLIDE_PARTS : SLIDE_PARTS;
 			for (JsonNode element : slide.get("elements")) {
-				parts++;
-				if (element.get("type").asString().equals("text")) {
-					parts += element.get("content").get("text").asString().chars().filter(c -> c == '\n').count();
-				}
+				parts += weight(element);
 			}
 		}
 		if (parts > max) {
@@ -184,11 +186,64 @@ public class PresentationExport {
 		}
 	}
 
+	// 글상자는 줄과 서식 구간마다, 글자 100자마다 1을 더한다. 별과 다각형은 꼭짓점마다 XML이 붙어 4와 3으로 센다
+	// 그림자와 도형의 그라데이션은 각각 1을 더한다. 표는 칸마다, 칸 글자 100자마다 1을 더한다
+	private static long weight(JsonNode element) {
+		JsonNode content = element.get("content");
+		JsonNode style = element.path("style");
+		long weight = style.has("shadow") ? 2 : 1;
+		return switch (element.get("type").asString()) {
+			case "text" -> {
+				String text = content.get("text").asString();
+				yield weight + text.chars().filter(c -> c == '\n').count() + content.path("ranges").size() + text.length() / 100;
+			}
+			case "shape" -> weight + (style.has("gradient") ? 1 : 0) + switch (content.path("shape").asString("")) {
+				case "star" -> 3;
+				case "polygon" -> 2;
+				default -> 0;
+			};
+			case "table" -> {
+				long cells = 0;
+				long characters = 0;
+				for (JsonNode row : content.path("cells")) {
+					for (JsonNode cell : row) {
+						cells++;
+						characters += cell.path("text").asString("").length();
+					}
+				}
+				yield weight + cells + characters / 100;
+			}
+			default -> weight;
+		};
+	}
+
+	// 슬라이드별 발표 대본을 발표자 노트 글로 만든다. 대본을 만든 뒤 글이 바뀐 슬라이드도 마지막 대본을 넣는다
+	private Map<String, String> notes(UUID presentationId) {
+		Map<String, String> notes = new HashMap<>();
+		jdbc.sql("""
+				SELECT BIN_TO_UUID(slide_id) AS slide_id, CAST(keywords AS CHAR) AS keywords, transition_text
+				FROM slide_scripts WHERE presentation_id = UUID_TO_BIN(?)
+				""").param(presentationId.toString()).query(rs -> {
+			List<String> lines = new ArrayList<>();
+			List<String> words = JSON.readTree(rs.getString("keywords")).valueStream().map(JsonNode::asString).toList();
+			if (!words.isEmpty()) {
+				lines.add("키워드: " + String.join(", ", words));
+			}
+			if (rs.getString("transition_text") != null) {
+				lines.add("전환: " + rs.getString("transition_text"));
+			}
+			if (!lines.isEmpty()) {
+				notes.put(rs.getString("slide_id"), String.join("\n", lines));
+			}
+		});
+		return notes;
+	}
+
 	// 요소의 이미지와 슬라이드 배경 이미지. 같은 파일은 한 번만 센다
-	private static Set<String> imageIds(JsonNode presentation, boolean withBackgrounds) {
+	private static Set<String> imageIds(JsonNode presentation) {
 		Set<String> ids = new LinkedHashSet<>();
 		for (JsonNode slide : presentation.get("slides")) {
-			if (withBackgrounds && slide.path("background").path("type").asString("").equals("image")) {
+			if (slide.path("background").path("type").asString("").equals("image")) {
 				ids.add(slide.get("background").get("fileObjectId").asString());
 			}
 			for (JsonNode element : slide.get("elements")) {
@@ -287,7 +342,7 @@ public class PresentationExport {
 					reader.setInput(input);
 					long pixels = (long) reader.getWidth(0) * reader.getHeight(0);
 					if (!webp) {
-						return pixels > 0 ? new PptxExport.Image(bytes, type) : null;
+						return pixels > 0 ? new PptxExport.Image(bytes, type, reader.getWidth(0), reader.getHeight(0)) : null;
 					}
 					if (pixels <= 0 || pixels > WEBP_PIXELS_MAX) {
 						return null;
@@ -310,7 +365,7 @@ public class PresentationExport {
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
 		if (transparent(image)) {
 			ImageIO.write(image, "png", out);
-			return new PptxExport.Image(out.toByteArray(), PictureType.PNG);
+			return new PptxExport.Image(out.toByteArray(), PictureType.PNG, image.getWidth(), image.getHeight());
 		}
 		BufferedImage rgb = image;
 		if (image.getColorModel().hasAlpha()) {
@@ -331,7 +386,7 @@ public class PresentationExport {
 		finally {
 			writer.dispose();
 		}
-		return new PptxExport.Image(out.toByteArray(), PictureType.JPEG);
+		return new PptxExport.Image(out.toByteArray(), PictureType.JPEG, image.getWidth(), image.getHeight());
 	}
 
 	private static boolean transparent(BufferedImage image) {

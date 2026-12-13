@@ -112,8 +112,9 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 		String applyKey = UUID.randomUUID().toString();
 		JsonNode applied = member.request("POST", apply, null, 200, applyKey);
 		assertThat(ContractSchemas.validate("api.schema.json#/$defs/SlideRevisionApplied", applied.toString())).isEmpty();
-		assertThat(applied.get("changes").get(0).get("resource").get("content").get("text").asString())
-			.isEqualTo("역할을 나눠 끝까지");
+		// 서식 구간이 없던 글상자는 지금처럼 글만 바뀐다
+		assertThat(applied.get("changes").get(0).get("resource").get("content"))
+			.isEqualTo(json.readTree("{\"text\":\"역할을 나눠 끝까지\"}"));
 		assertThat(member.request("POST", apply, null, 200, applyKey)).isEqualTo(applied);
 		assertThat(texts(slide(owner, project, 1))).containsExactly("역할을 나눠 끝까지", "자료 조사\n발표 구성\n슬라이드 제작");
 		JsonNode reapplied = member.request("POST", apply, null, 409, UUID.randomUUID().toString());
@@ -264,9 +265,9 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 		assertThat(after.get("style")).isEqualTo(style);
 	}
 
-	// AI 수정이 글을 바꾸면 서식 구간이 사라지고, 변경 기록의 전 상태를 다시 보내면 돌아온다
+	// AI 수정이 글을 바꾸면 새 글에 그대로 있는 글의 구간만 남고, 변경 기록의 전 상태를 다시 보내면 모두 돌아온다
 	@Test
-	void appliedRevisionDropsTextRangesAndTheBeforeStateRestoresThem() throws Exception {
+	void appliedRevisionCarriesTextRangesAndTheBeforeStateRestoresThem() throws Exception {
 		Browser owner = signup("구간 수정");
 		String project = createProject(owner, "AI 수정 서식 구간");
 		JsonNode slide = slide(owner, project, 1);
@@ -291,10 +292,13 @@ class SlideRevisionHttpTests extends HttpIntegrationSupport {
 		JsonNode applied = owner.request("POST", "/ai-proposals/" + queued.get("id").asString() + "/apply", null, 200,
 				UUID.randomUUID().toString());
 		JsonNode change = applied.get("changes").get(0);
-		assertThat(change.get("resource").get("content")).isEqualTo(json.readTree("{\"text\":\"역할을 나눠 끝까지\"}"));
+		// 역할은 새 글에 그대로 있어 굵게가 남고 나누기는 새 글에 없어 색 구간이 지워진다
+		JsonNode carried = json.readTree("""
+				{"text":"역할을 나눠 끝까지","ranges":[{"start":0,"end":2,"bold":true}]}""");
+		assertThat(change.get("resource").get("content")).isEqualTo(carried);
 		JsonNode after = slide(owner, project, 1).get("elements").valueStream()
 			.filter(e -> e.get("id").equals(title.get("id"))).findFirst().orElseThrow();
-		assertThat(after.get("content").has("ranges")).isFalse();
+		assertThat(after.get("content")).isEqualTo(carried);
 
 		// 변경 기록의 전 상태에는 구간이 남아 있고 그 내용을 다시 보내면 구간이 살아난다
 		JsonNode before = json.readTree(jdbc.sql("SELECT CAST(before_state AS CHAR) FROM change_targets WHERE change_id = UUID_TO_BIN(?)")

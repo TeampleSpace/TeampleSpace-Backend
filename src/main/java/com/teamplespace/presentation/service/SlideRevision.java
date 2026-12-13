@@ -3,6 +3,7 @@ package com.teamplespace.presentation.service;
 import static com.teamplespace.composition.service.OutlineInput.invalid;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,6 +30,8 @@ import com.teamplespace.workspace.service.ProjectAccess;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 // 문장으로 받은 요청으로 슬라이드 하나의 글 수정안을 만들고, 요청자가 확인하면 기존 요소 수정 경로로 적용한다
@@ -172,7 +175,14 @@ public class SlideRevision implements JobHandler {
 					.put("editGroupId", UUID.randomUUID().toString())
 					.put("clientMutationId", "ai-" + jobId + "-" + index)
 					.put("finalizeGroup", true);
-				patch.putObject("patch").putObject("content").put("text", target.get("after").asString());
+				String after = target.get("after").asString();
+				ObjectNode content = patch.putObject("patch").putObject("content").put("text", after);
+				JsonNode current = json.readTree(jdbc.sql("SELECT CAST(content AS CHAR) FROM slide_elements WHERE id = UUID_TO_BIN(?)")
+					.param(target.get("elementId").asString()).query(String.class).optional().orElse("{}"));
+				ArrayNode ranges = carryRanges(current.path("text").asString(""), after, current.path("ranges"));
+				if (!ranges.isEmpty()) {
+					content.set("ranges", ranges);
+				}
 				var saved = patches.patch(actor, UUID.fromString(proposal.get("slideId").asString()),
 						UUID.fromString(target.get("elementId").asString()), keyValue + ":" + index, patch);
 				if (saved.status() != 200) {
@@ -188,6 +198,43 @@ public class SlideRevision implements JobHandler {
 			idempotency.complete(key, true, 200, json.writeValueAsString(response), jobId);
 			return new Result(200, response);
 		});
+	}
+
+	// 바뀐 글에 서식 구간을 옮긴다. 글 전체 구간은 새 글 전체로 늘리고, 일부 구간은 덮던 글이 새 글에 있으면
+	// 원래 시작에 가장 가까운 자리로 옮기고 없으면 지운다. 옮긴 구간이 앞 구간과 겹치면 뒤의 것을 지운다
+	static ArrayNode carryRanges(String before, String after, JsonNode ranges) {
+		List<ObjectNode> kept = new ArrayList<>();
+		for (JsonNode range : ranges) {
+			int start = range.path("start").asInt();
+			int end = range.path("end").asInt();
+			if (end > before.length()) {
+				continue;
+			}
+			int from = 0;
+			int to = after.length();
+			if (start != 0 || end != before.length()) {
+				String piece = before.substring(start, end);
+				from = -1;
+				for (int at = after.indexOf(piece); at >= 0; at = after.indexOf(piece, at + 1)) {
+					if (from < 0 || Math.abs(at - start) < Math.abs(from - start)) {
+						from = at;
+					}
+				}
+				if (from < 0) {
+					continue;
+				}
+				to = from + piece.length();
+			}
+			int newStart = from;
+			int newEnd = to;
+			if (kept.stream().noneMatch(other -> other.get("start").asInt() < newEnd && newStart < other.get("end").asInt())) {
+				kept.add(((ObjectNode) range.deepCopy()).put("start", newStart).put("end", newEnd));
+			}
+		}
+		kept.sort(Comparator.comparingInt(range -> range.get("start").asInt()));
+		ArrayNode carried = JsonNodeFactory.instance.arrayNode();
+		kept.forEach(carried::add);
+		return carried;
 	}
 
 	private static IdempotencyStore.Key key(Actor actor, String value, String path) {
