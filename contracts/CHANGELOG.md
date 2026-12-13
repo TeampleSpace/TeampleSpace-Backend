@@ -3,7 +3,17 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `f3c67cc`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `3e3b682`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-14 조사 요청의 인용
+
+기준 커밋은 `3e3b682`다.
+
+- 조사 요청 `POST /v1/projects/{projectId}/research-jobs`에 `quote`(선택) `{ materialId, text }`를 받는다. 새 조사, 이어 묻기(`followUpJobId`), 기존 자료 반영(`materialId`, `operation`) 모두에 붙일 수 있다. 인용 없는 요청은 그대로다
+- `text`는 앞뒤 공백을 뺀 1자 이상 3000자 이하이고 그 밖이나 `quote`에 다른 키가 있으면 `VALIDATION_FAILED`(422)다. `materialId`가 다른 프로젝트 자료, 지운 자료, 없는 자료이면 `NOT_FOUND`(404)다. 글이 자료에 실제로 있는지는 확인하지 않는다
+- 작업 목록과 상세의 `research.quote`에 `{ materialId, text }`가 담긴다. 인용 없는 조사에는 항목이 없다
+- 조사 답변은 인용 글을 근거로 삼고, 이어 묻는 조사에는 앞선 차례의 인용도 함께 간다
+- 스키마 `ResearchQuote`를 추가하고 `MaterialResearchJobRequest`와 `Job.research`에 `quote`를 더했다. 예제 `material-research-quote-request.json`, `material-research-quote-request-invalid.json`, `job-research-quoted.json`을 추가했다
 
 ## 2026-12-12 결제 수단 변경
 

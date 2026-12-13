@@ -675,6 +675,21 @@
     "valid": true
   },
   {
+    "example": "material-research-quote-request.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialResearchJobRequest",
+    "valid": true
+  },
+  {
+    "example": "material-research-quote-request-invalid.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialResearchJobRequest",
+    "valid": false
+  },
+  {
+    "example": "job-research-quoted.json",
+    "schema": "api.schema.json#/$defs/Job",
+    "valid": true
+  },
+  {
     "example": "project-image-request.json",
     "schema": "stage-2.schema.json#/$defs/ProjectImageRequest",
     "valid": true
