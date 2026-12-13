@@ -414,7 +414,7 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		String elements = "/slides/" + source + "/elements";
 		String png = image(owner, project, "image/png", picture("png"));
 
-		// 같은 묶음 둘, 혼자인 묶음 하나, 같은 쌓임 값의 요소, 이미지, 지운 요소를 둔다
+		// 같은 묶음 둘, 혼자인 묶음 하나, 같은 쌓임 값의 요소, 이미지, 표, 지운 요소를 둔다
 		String pair = UUID.randomUUID().toString();
 		for (int index = 0; index < 4; index++) {
 			ObjectNode shape = json.createObjectNode();
@@ -433,6 +433,8 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 			owner.request("POST", elements, shape, 200, UUID.randomUUID().toString());
 		}
 		owner.request("POST", elements, imageElement(png), 200, UUID.randomUUID().toString());
+		owner.request("POST", elements, tableElement(grid(2, 3, "칸"), "{\"fontFamily\":\"Pretendard\",\"fontSize\":20,"
+				+ "\"color\":\"#141820\",\"borderColor\":null,\"borderWidth\":1}"), 200, UUID.randomUUID().toString());
 		ObjectNode doomed = textElement();
 		String doomedId = doomed.get("element").get("id").asString();
 		owner.request("POST", elements, doomed, 200, UUID.randomUUID().toString());
@@ -490,6 +492,7 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		}
 		assertThat(groups).hasSize(2);
 		assertThat(new java.util.HashSet<>(groups.values())).hasSize(2);
+		assertThat(duplicate.get("elements").valueStream().filter(e -> e.get("type").asString().equals("table"))).hasSize(1);
 		JsonNode after = presentation(owner, project);
 		assertThat(ContractSchemas.validate("document.schema.json#/$defs/Presentation", after.toString())).isEmpty();
 		assertThat(after.get("slides").get(2)).isEqualTo(duplicate);
