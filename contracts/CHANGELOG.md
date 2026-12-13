@@ -3,11 +3,11 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `a31bd44`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `b94e716`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-14 슬라이드 복제
 
-기준 커밋은 `BASE`다.
+기준 커밋은 `b94e716`다.
 
 - 슬라이드 추가 `POST /v1/presentations/{presentationId}/slides`에 `sourceSlideId`(선택)를 더했다. 없으면 지금과 같이 빈 슬라이드를 만든다. 있으면 원본의 `layoutId`, `background`, 지우지 않은 요소를 새 슬라이드로 복사하고 위치는 지금처럼 `afterSlideId`로 정한다
 - `sourceSlideId`와 `layoutId`를 함께 보내면 `VALIDATION_FAILED`(422)다. 원본이 이 발표의 지금 세대에 남은 슬라이드가 아니면 `VALIDATION_FAILED`(422)와 `fieldErrors`의 `sourceSlideId`, `INVALID`이고 다른 프로젝트의 슬라이드도 같은 오류다
