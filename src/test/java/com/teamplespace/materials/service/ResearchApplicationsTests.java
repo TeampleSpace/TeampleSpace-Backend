@@ -28,8 +28,6 @@ class ResearchApplicationsTests {
 		var result = json.createObjectNode().put("markdown", "연결 리스트의 노드는 주소로 이어진다 [1]");
 		result.putArray("sources").addObject().put("title", "연결 [노드] \\ 주소").put("url", "https://example.org/list");
 		assertThat(ResearchApplications.markdown(result)).isEqualTo("""
-				> AI 자료 조사로 정리한 내용이에요. 출처에서 사실을 확인해 주세요.
-
 				연결 리스트의 노드는 주소로 이어진다 [1]
 
 				## 출처

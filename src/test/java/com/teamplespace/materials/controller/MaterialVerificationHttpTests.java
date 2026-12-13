@@ -131,8 +131,6 @@ class MaterialVerificationHttpTests extends HttpIntegrationSupport {
 
 		String secret = "http://127.0.0.1:" + provider.getAddress().getPort() + "/secret";
 		String markdown = """
-				> AI 자료 조사로 정리한 내용이에요. 출처에서 사실을 확인해 주세요.
-
 				## 현황
 				- 대학생 다수가 과제에 AI를 쓴다[1]. 가이드를 둔 대학이 늘었다[2].
 				- 내부 문서에 적혀 있다[3]

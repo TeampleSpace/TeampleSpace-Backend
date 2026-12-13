@@ -273,8 +273,7 @@ public class ResearchApplications {
 	}
 
 	static String markdown(JsonNode result, String imageBlock) {
-		StringBuilder text = new StringBuilder("> AI 자료 조사로 정리한 내용이에요. 출처에서 사실을 확인해 주세요.\n\n");
-		text.append(result.path("markdown").asString()).append("\n\n").append(imageBlock).append("## 출처\n\n");
+		StringBuilder text = new StringBuilder(result.path("markdown").asString()).append("\n\n").append(imageBlock).append("## 출처\n\n");
 		int number = 0;
 		for (JsonNode source : result.path("sources")) {
 			String title = source.get("title").asString().replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]");

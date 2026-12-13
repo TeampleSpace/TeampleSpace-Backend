@@ -397,7 +397,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		owner.post(changes, Map.of("epoch", 1, "initial", true, "data", "AAA="), 201);
 		assertThat(owner.get(changes).path("updates")).hasSize(1);
 		assertThat(owner.get("/materials/" + material + "/source").path("markdown").asString())
-			.startsWith("기존 본문\n\n> AI").contains("https://example.com/survey");
+			.startsWith("기존 본문\n\n## 현황").contains("https://example.com/survey");
 	}
 
 	@Test
