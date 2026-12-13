@@ -495,6 +495,15 @@ class PdfExportTests {
 	}
 
 	// 범례는 이름이 빈 계열을 빼고 두 줄까지만 그린다. 제목은 한 줄로 말줄임한다
+	// 눈금 간격이 0으로 떨어지는 극소값도 내보내기가 실패하지 않는다
+	@Test
+	void chartWithTinyValuesStillExports() throws Exception {
+		ObjectNode tiny = chart("bar", 600, "[\"가\"]", "[{\"name\":\"값\",\"values\":[1e-323]}]");
+		try (PDDocument pdf = open(export(presentation(slide(null, at(tiny, 0, 0)))))) {
+			assertThat(words(text(pdf, 1))).contains("0.000000");
+		}
+	}
+
 	@Test
 	void chartLegendKeepsTwoLinesAndTitleIsShortened() throws Exception {
 		StringBuilder series = new StringBuilder("[{\"name\":\"\",\"values\":[1]}");

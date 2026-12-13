@@ -797,7 +797,7 @@ final class PdfExport {
 		double step = step(max - min);
 		// 나눗셈의 작은 오차로 눈금이 한 칸 더 생기지 않게 한다
 		long first = (long) Math.floor(min / step + 1e-9);
-		long last = (long) Math.ceil(max / step - 1e-9);
+		long last = Math.max(first + 1, (long) Math.ceil(max / step - 1e-9));
 		double low = first * step;
 		double high = last * step;
 		int decimals = Math.max(0, (int) -Math.floor(Math.log10(step) + 1e-9));
@@ -889,7 +889,8 @@ final class PdfExport {
 
 	// 눈금 간격을 1, 2, 5에 10의 거듭제곱을 곱한 값에서 네 칸 남짓이 되게 고른다
 	private static double step(double range) {
-		double raw = range / 4;
+		// 극소값에서 간격이 0이 되지 않게 눈금은 0.000001보다 촘촘하지 않다
+		double raw = Math.max(range / 4, 1e-6);
 		double magnitude = Math.pow(10, Math.floor(Math.log10(raw)));
 		double unit = raw / magnitude;
 		return (unit <= 1 ? 1 : unit <= 2 ? 2 : unit <= 5 ? 5 : 10) * magnitude;
