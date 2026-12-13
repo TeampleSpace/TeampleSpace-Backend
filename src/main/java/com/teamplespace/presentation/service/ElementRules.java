@@ -36,8 +36,12 @@ final class ElementRules {
 	// 모든 종류의 style에 넣을 수 있는 선택 항목. 서버는 저장만 하고 잠금이나 묶음의 짝은 보지 않는다
 	private static final Set<String> COMMON_STYLE = Set.of("opacity", "shadow", "locked", "groupId", "flipX", "flipY");
 
-	private static final Set<String> SHAPE_OPTIONAL = Set.of("cornerRadius", "gradient", "opacity", "shadow", "locked",
-			"groupId", "flipX", "flipY");
+	private static final Set<String> SHAPE_OPTIONAL = Set.of("cornerRadius", "gradient", "strokeDash", "lineStart",
+			"lineEnd", "opacity", "shadow", "locked", "groupId", "flipX", "flipY");
+
+	private static final Set<String> SHAPES = Set.of("rect", "ellipse", "line", "triangle", "star", "polygon", "bubble");
+
+	private static final Set<String> LINE_ENDS = Set.of("none", "arrow");
 
 	private static final Set<String> SHADOW = Set.of("color", "blur", "offsetX", "offsetY", "opacity");
 
@@ -47,7 +51,8 @@ final class ElementRules {
 	}
 
 	// 보내지 않은 항목은 null이다. 맞지 않으면 문서를 바꾸지 않고 거절한다
-	static void check(String type, JsonNode content, JsonNode style, JsonNode currentContent) {
+	// 수정이면 저장된 내용과 스타일을 함께 넘겨 보내지 않은 쪽과도 맞는지 본다
+	static void check(String type, JsonNode content, JsonNode style, JsonNode currentContent, JsonNode currentStyle) {
 		require(content == null || bytes(content) <= JSON_MAX);
 		require(style == null || bytes(style) <= JSON_MAX);
 		if (style != null) {
@@ -75,12 +80,26 @@ final class ElementRules {
 			}
 			case "shape" -> {
 				if (content != null) {
-					fields(content, Set.of("shape"), Set.of());
-					require(content.get("shape").isString()
-							&& Set.of("rect", "ellipse").contains(content.get("shape").asString()));
+					fields(content, Set.of("shape"), Set.of("points", "innerRatio", "sides"));
+					require(content.get("shape").isString() && SHAPES.contains(content.get("shape").asString()));
+					String shape = content.get("shape").asString();
+					// 별과 다각형의 항목은 그 도형에만 둔다. 없으면 화면이 기본값으로 그린다
+					require(shape.equals("star") || !(content.has("points") || content.has("innerRatio")));
+					require(shape.equals("polygon") || !content.has("sides"));
+					require(!content.has("points") || (content.get("points").isIntegralNumber()
+							&& between(content.get("points"), BigDecimal.valueOf(4), BigDecimal.valueOf(12))));
+					require(!content.has("innerRatio")
+							|| between(content.get("innerRatio"), new BigDecimal("0.2"), new BigDecimal("0.8")));
+					require(!content.has("sides") || (content.get("sides").isIntegralNumber()
+							&& between(content.get("sides"), BigDecimal.valueOf(5), BigDecimal.valueOf(12))));
 				}
 				if (style != null) {
 					fields(style, SHAPE_STYLE, SHAPE_OPTIONAL);
+					require(!style.has("strokeDash") || (style.get("strokeDash").isString()
+							&& Set.of("solid", "dash", "dot").contains(style.get("strokeDash").asString())));
+					for (String end : List.of("lineStart", "lineEnd")) {
+						require(!style.has(end) || (style.get(end).isString() && LINE_ENDS.contains(style.get(end).asString())));
+					}
 					require(style.get("fill").isNull() || color(style.get("fill")));
 					require(style.get("stroke").isNull() || color(style.get("stroke")));
 					require(notNegative(style.get("strokeWidth")));
@@ -88,6 +107,13 @@ final class ElementRules {
 					if (style.has("gradient")) {
 						gradient(style.get("gradient"), Set.of("startColor", "endColor", "angle"));
 					}
+				}
+				// 선 끝 모양은 선에만, 그라디언트는 선이 아닌 도형에만 둔다. 한쪽만 바꿔도 저장된 다른 쪽과 맞춰 본다
+				JsonNode shape = content != null ? content : currentContent;
+				JsonNode shapeStyle = style != null ? style : currentStyle;
+				if ((content != null || style != null) && shape != null && shapeStyle != null) {
+					boolean line = shape.path("shape").asString("").equals("line");
+					require(line ? !shapeStyle.has("gradient") : !(shapeStyle.has("lineStart") || shapeStyle.has("lineEnd")));
 				}
 			}
 			default -> {
@@ -170,9 +196,12 @@ final class ElementRules {
 	}
 
 	private static boolean between(JsonNode node, int min, int max) {
-		return node.isNumber() && Double.isFinite(node.doubleValue())
-				&& node.decimalValue().compareTo(BigDecimal.valueOf(min)) >= 0
-				&& node.decimalValue().compareTo(BigDecimal.valueOf(max)) <= 0;
+		return between(node, BigDecimal.valueOf(min), BigDecimal.valueOf(max));
+	}
+
+	private static boolean between(JsonNode node, BigDecimal min, BigDecimal max) {
+		return node.isNumber() && Double.isFinite(node.doubleValue()) && node.decimalValue().compareTo(min) >= 0
+				&& node.decimalValue().compareTo(max) <= 0;
 	}
 
 	// 필수 항목이 모두 있고 그 밖의 항목은 허용한 것뿐이어야 한다

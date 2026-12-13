@@ -36,11 +36,11 @@ class ElementRulesTests {
 	}
 
 	private static void ok(String type, ObjectNode content, ObjectNode style) {
-		assertThatCode(() -> ElementRules.check(type, content, style, null)).doesNotThrowAnyException();
+		assertThatCode(() -> ElementRules.check(type, content, style, null, null)).doesNotThrowAnyException();
 	}
 
 	private static void fails(String type, ObjectNode content, ObjectNode style) {
-		assertThatThrownBy(() -> ElementRules.check(type, content, style, null)).isInstanceOf(ApiException.class);
+		assertThatThrownBy(() -> ElementRules.check(type, content, style, null, null)).isInstanceOf(ApiException.class);
 	}
 
 }

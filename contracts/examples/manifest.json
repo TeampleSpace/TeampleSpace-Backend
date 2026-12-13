@@ -215,6 +215,26 @@
     "valid": true
   },
   {
+    "example": "element-shape-line-arrow.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": true
+  },
+  {
+    "example": "element-shape-star.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": true
+  },
+  {
+    "example": "invalid/element-shape-line-gradient.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": false
+  },
+  {
+    "example": "invalid/element-shape-sides-on-star.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": false
+  },
+  {
     "example": "invalid/element-patch-without-patch.json",
     "schema": "api.schema.json#/$defs/ElementPatchRequest",
     "valid": false

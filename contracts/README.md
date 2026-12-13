@@ -91,7 +91,11 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 슬라이드의 선택 항목 `background`는 단색 `{ type: color, color }`, 그라디언트 `{ type: gradient, startColor, endColor, angle }`, 이미지 `{ type: image, fileObjectId, url, fit }` 가운데 하나다. 그라디언트는 도형의 `gradient`와 같은 뜻이다. 이미지의 `url`은 서버가 정하고 `fit`은 `cover` 또는 `contain`이며 없으면 `cover`로 본다. 배경은 모든 요소 아래에 그린다. 정하지 않은 슬라이드에는 항목이 없다
 - 요소 종류는 `text`, `shape`, `image`이고 종류에 따라 `content`와 `style`이 정해진다
 - 도형의 선택 항목 `style.gradient`는 시작 색 `startColor`, 끝 색 `endColor`, 각도 `angle`로 선형 그라디언트를 지정한다. 각도는 CSS와 같이 위쪽이 0도, 오른쪽이 90도이며 0에서 360까지 허용한다. 이 항목이 있으면 `fill`보다 우선하고 생략하면 기존 단색 또는 채우기 없음을 사용한다
-- 박스의 `style.cornerRadius`는 캔버스 픽셀 단위다. 화면에서 보이는 반경은 짧은 변의 절반까지다
+- 박스의 `style.cornerRadius`는 캔버스 픽셀 단위다. 화면에서 보이는 반경은 짧은 변의 절반까지다. 모든 도형에 받지만 그릴 때는 사각형과 말풍선만 쓴다
+- 도형 `content.shape`는 `rect`, `ellipse`, `line`, `triangle`, `star`, `polygon`, `bubble`이다. `line`은 상자의 왼쪽 가운데에서 오른쪽 가운데로 긋고 방향은 `rotation`이며 상자 높이는 그리는 데 쓰지 않는다. `fill`은 쓰지 않지만 다른 도형처럼 키는 있어야 하고 null이어도 된다. `triangle`은 꼭짓점이 위인 이등변 삼각형, `bubble`은 꼬리가 아래 왼쪽인 둥근 사각형 말풍선이다
+- `star`는 `content.points`(4에서 12 정수, 없으면 5)와 `content.innerRatio`(0.2에서 0.8, 없으면 0.5), `polygon`은 `content.sides`(5에서 12 정수, 없으면 6)를 둘 수 있다. 다른 도형에 오면 거절하고 서버는 없는 값을 채우지 않는다
+- 모든 도형의 `style.strokeDash`는 `solid`, `dash`, `dot`이고 없으면 `solid`다. 선의 `style.lineStart`, `style.lineEnd`는 `none` 또는 `arrow`이고 없으면 `none`이다. 화살표는 `line`에 `lineEnd: arrow`다
+- 선 끝 모양은 `line`에만, `gradient`는 `line`이 아닌 도형에만 둔다. 수정에서 `content`나 `style` 한쪽만 보내도 저장된 다른 쪽과 맞춰 보고 맞지 않으면 `VALIDATION_FAILED`다. 예를 들어 `lineEnd`가 있는 선을 `content`만 바꿔 사각형으로 만들 수 없고 `style`에서 선 끝 모양을 함께 빼서 보내야 한다. 예제는 [element-shape-line-arrow.json](examples/element-shape-line-arrow.json)과 [element-shape-star.json](examples/element-shape-star.json)이다
 - 모든 요소의 `style`에 공통 선택 항목 `opacity`(0에서 1), `shadow`, `locked`, `groupId`(UUID), `flipX`, `flipY`(boolean)를 넣을 수 있다. 이미지의 `style`은 이 항목만 받는다. `shadow`는 `color`, `blur`(0에서 100), `offsetX`와 `offsetY`(각각 -100에서 100, 캔버스 단위), `opacity`(0에서 1)를 모두 담는다. 예제는 [element-shape-common-style.json](examples/element-shape-common-style.json)이다
 - 서버는 공통 항목을 저장만 한다. 잠긴 요소의 수정을 거절하지 않고 같은 `groupId`의 짝을 보지 않는다. 같은 슬라이드에서 `groupId`가 같은 요소가 한 묶음이다. 없는 항목은 응답에도 없다
 - 이미지는 `fileObjectId`로만 참조한다. 임의 외부 URL은 넣을 수 없다
