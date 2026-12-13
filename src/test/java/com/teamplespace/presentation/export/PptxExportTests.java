@@ -90,7 +90,7 @@ class PptxExportTests {
 				     "content":{"text":"가나다\\n라마","ranges":[{"start":0,"end":1,"bold":true},
 				       {"start":1,"end":2,"italic":true,"color":"#FF0000"},{"start":4,"end":5,"underline":true,"strike":true}]},
 				     "style":{"fontFamily":"Pretendard","fontSize":20,"fontWeight":400,"color":"#141820","align":"left","lineHeight":1.4,
-				       "list":"number","verticalAlign":"middle","letterSpacing":0.1,"opacity":0.5,
+				       "list":"number","verticalAlign":"middle","letterSpacing":0.1,"opacity":0.5,"flipX":true,"flipY":true,
 				       "shadow":{"color":"#000000","blur":8,"offsetX":0,"offsetY":4,"opacity":0.4}}},
 				    {"type":"shape","geometry":{"x":100,"y":100,"width":200,"height":40,"rotation":30,"z":2},"content":{"shape":"line"},
 				     "style":{"fill":null,"stroke":"#141820","strokeWidth":2,"strokeDash":"dash","lineEnd":"arrow"}},
@@ -118,6 +118,9 @@ class PptxExportTests {
 
 			XSLFTextShape box = (XSLFTextShape) shapes.get(0);
 			assertThat(box.getVerticalAlignment()).isEqualTo(VerticalAlignment.MIDDLE);
+			// 글상자는 저장된 뒤집기 값을 무시한다
+			assertThat(box.getFlipHorizontal()).isFalse();
+			assertThat(box.getFlipVertical()).isFalse();
 			var runs = box.getTextParagraphs().get(0).getTextRuns();
 			assertThat(runs).extracting(XSLFTextRun::getRawText).containsExactly("가", "나", "다");
 			assertThat(runs).extracting(XSLFTextRun::isBold).containsExactly(true, false, false);

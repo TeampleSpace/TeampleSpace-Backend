@@ -425,8 +425,11 @@ final class PptxExport {
 	private static void common(XSLFSimpleShape shape, JsonNode element) {
 		JsonNode style = element.get("style");
 		place(shape, element);
-		shape.setFlipHorizontal(flag(style, "flipX"));
-		shape.setFlipVertical(flag(style, "flipY"));
+		// 글상자는 화면처럼 뒤집지 않는다
+		if (!element.get("type").asString().equals("text")) {
+			shape.setFlipHorizontal(flag(style, "flipX"));
+			shape.setFlipVertical(flag(style, "flipY"));
+		}
 		if (!style.has("shadow")) {
 			return;
 		}
