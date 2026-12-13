@@ -3,7 +3,18 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `cebed9b`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `438fa3e`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-14 발표 PPTX 내보내기
+
+기준 커밋은 `438fa3e`다.
+
+- `GET /v1/presentations/{presentationId}/export?format=pptx`를 더했다. 요청한 때 저장된 발표 전체를 PowerPoint 파일로 만든 뒤 한 번에 보낸다. 응답은 파일 바이트이고 `Content-Disposition`은 `filename*=UTF-8''`의 첨부 파일 이름, `Cache-Control`은 `no-store`다
+- 파일 이름은 프로젝트 이름이다. 파일 이름에 못 쓰는 글자는 `_`로 바꾸고 비면 `presentation`이다
+- 팀원이 아니거나 다른 프로젝트의 발표면 `NOT_FOUND`, 팀에서 빠졌으면 `ACCESS_DENIED`다. `format`이 없거나 `formats`에 없는 값이면 `fieldErrors`의 `format`, `INVALID`를 담은 `VALIDATION_FAILED`다
+- 요소와 슬라이드 배경의 이미지 파일(같은 파일은 한 번) 크기 합이 100MB를 넘거나, 파일에 넣을 이미지를 WebP는 PNG로 바꾼 크기로 센 합이 100MB를 넘으면 파일을 만들기 전에 `fieldErrors`의 `images`, `TOO_LARGE`를 담은 `VALIDATION_FAILED`다. 슬라이드 수의 10배와 요소 수, 글 줄 수를 더한 값이 5만을 넘어도 파일을 만들기 전에 `fieldErrors`의 `presentation`, `TOO_LARGE`를 담은 `VALIDATION_FAILED`다. 서버가 동시에 만드는 파일이 많으면 `RATE_LIMITED`(429)와 `Retry-After`다
+- 편집기 고도화 전 형식인 글상자, 사각형과 원, 이미지를 옮긴다. 표, 차트, 새 도형 종류는 같은 자리와 크기의 자리 표시 도형이 되고, 지운 파일과 읽지 못한 이미지는 "이미지를 불러오지 못했어요" 자리 표시가 된다. WebP를 푸는 시간이 길면 남은 WebP는 자리 표시가 된다. 서식 구간, 새 속성, 슬라이드 배경은 아직 옮기지 않는다
+- 기능 지원 정보의 `formats`가 `["pptx"]`다. 예제 `capabilities.json`도 바꿨다
 
 ## 2026-12-14 슬라이드 차트 요소
 

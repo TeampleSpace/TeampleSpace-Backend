@@ -1,0 +1,301 @@
+package com.teamplespace.presentation.export;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Semaphore;
+
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
+
+import org.apache.poi.sl.usermodel.PictureData.PictureType;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+import com.teamplespace.materials.service.UploadService;
+import com.teamplespace.platform.error.ApiException;
+import com.teamplespace.platform.error.ErrorCode;
+import com.teamplespace.presentation.service.PresentationSnapshots;
+
+import tools.jackson.databind.JsonNode;
+
+// 요청 시점의 발표 문서를 한 번 읽어 임시 파일로 만든다. 형식에 따른 갈래는 write 한 곳에 둔다
+@Component
+public class PresentationExport {
+
+	// 다 만든 임시 파일. 응답으로 보낸 뒤 지운다
+	public record File(Path path, String contentType, String fileName) {
+	}
+
+	private static final Map<String, String> TYPES = Map.of("pptx",
+			"application/vnd.openxmlformats-officedocument.presentationml.presentation");
+
+	// 풀어야 하는 이미지는 WebP뿐이다. 푸는 도중에는 멈출 수 없어 한 장의 시간을 픽셀 수로 막는다. 4K 화면 크기까지 받는다
+	static final long WEBP_PIXELS_MAX = 4096L * 2048;
+
+	// PowerPoint가 그대로 받는 형식은 풀지 않고 원본을 넣는다. WebP는 풀어서 PNG로 바꾼다
+	private static final Map<String, PictureType> PICTURES = Map.of("image/png", PictureType.PNG, "image/jpeg",
+			PictureType.JPEG, "image/gif", PictureType.GIF);
+
+	private final PresentationSnapshots snapshots;
+
+	private final UploadService uploads;
+
+	private final JdbcClient jdbc;
+
+	// ponytail: 서버 한 대 기준의 동시 제한. 서버를 늘리면 서버 수만큼 늘어난다
+	private final Semaphore running;
+
+	// 한 번의 내보내기가 쓰는 이미지 파일 크기의 합
+	private final long imagesMaxBytes;
+
+	// 한 번의 내보내기에서 WebP를 풀어 PNG로 바꾸는 시간의 합. 넘으면 남은 WebP는 자리 표시가 된다
+	private final long webpNanos;
+
+	// 슬라이드 수에 상한이 없어 슬라이드와 요소, 글 줄 수로 변환 메모리를 막는다. 한 개에 5KB쯤 쓴다
+	static final int PARTS_MAX = 50_000;
+
+	// POI는 슬라이드를 더할 때마다 앞 슬라이드를 훑어 장 수의 제곱으로 느려진다. 한 장을 10으로 세어 5천 장에서 멈춘다
+	static final int SLIDE_PARTS = 10;
+
+	public PresentationExport(PresentationSnapshots snapshots, UploadService uploads, JdbcClient jdbc,
+			@Value("${teamplespace.export.max-running:2}") int maxRunning,
+			@Value("${teamplespace.export.images-max-bytes:104857600}") long imagesMaxBytes,
+			@Value("${teamplespace.export.webp-millis:10000}") long webpMillis) {
+		this.snapshots = snapshots;
+		this.uploads = uploads;
+		this.jdbc = jdbc;
+		this.running = new Semaphore(maxRunning);
+		this.imagesMaxBytes = imagesMaxBytes;
+		this.webpNanos = webpMillis * 1_000_000;
+	}
+
+	public static boolean supports(String format) {
+		return TYPES.containsKey(format);
+	}
+
+	// 파일을 다 만든 뒤에 돌려주므로 실패는 언제나 오류 본문으로 간다
+	public File export(UUID actor, UUID presentationId, String format) {
+		if (format == null || !supports(format)) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "format", "INVALID", "내보낼 수 없는 형식이에요.");
+		}
+		if (!running.tryAcquire()) {
+			throw new ApiException(ErrorCode.RATE_LIMITED, 5);
+		}
+		try {
+			PresentationSnapshots.Exportable document = snapshots.exportable(actor, presentationId);
+			if (document.presentation() == null) {
+				throw new ApiException(ErrorCode.NOT_FOUND);
+			}
+			JsonNode presentation = document.presentation();
+			requireParts(presentation, PARTS_MAX);
+			requireImageTotal(document.projectId(), imageIds(presentation, true));
+			Map<String, PptxExport.Image> images = images(actor, document.projectId(), imageIds(presentation, false));
+			return new File(temporary(format, out -> write(format, presentation, images, out)), TYPES.get(format),
+					fileName(document.projectName()) + "." + format);
+		}
+		finally {
+			running.release();
+		}
+	}
+
+	private static void write(String format, JsonNode presentation, Map<String, PptxExport.Image> images,
+			OutputStream out) throws IOException {
+		switch (format) {
+			case "pptx" -> PptxExport.write(presentation, images, out);
+			default -> throw new IllegalArgumentException(format);
+		}
+	}
+
+	interface Writer {
+
+		void write(OutputStream out) throws IOException;
+
+	}
+
+	// 만든 파일을 메모리에 한 번 더 들지 않도록 임시 파일에 쓴다. 실패하면 지운다
+	static Path temporary(String format, Writer writer) {
+		Path path = null;
+		try {
+			path = Files.createTempFile("teamplespace-export-", "." + format);
+			try (OutputStream out = Files.newOutputStream(path)) {
+				writer.write(out);
+			}
+			return path;
+		}
+		catch (IOException | RuntimeException failed) {
+			try {
+				if (path != null) {
+					Files.deleteIfExists(path);
+				}
+			}
+			catch (IOException ignored) {
+				failed.addSuppressed(ignored);
+			}
+			throw failed instanceof IOException io ? new UncheckedIOException(io) : (RuntimeException) failed;
+		}
+	}
+
+	// 파일에 만들 슬라이드와 도형, 문단 수. 글상자는 줄마다 문단이 된다
+	static void requireParts(JsonNode presentation, int max) {
+		long parts = 0;
+		for (JsonNode slide : presentation.get("slides")) {
+			parts += SLIDE_PARTS;
+			for (JsonNode element : slide.get("elements")) {
+				parts++;
+				if (element.get("type").asString().equals("text")) {
+					parts += element.get("content").get("text").asString().chars().filter(c -> c == '\n').count();
+				}
+			}
+		}
+		if (parts > max) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "presentation", "TOO_LARGE",
+					"발표에 담긴 슬라이드와 요소, 글 줄이 너무 많아 내보낼 수 없어요. 슬라이드나 요소, 긴 글을 줄여 주세요.");
+		}
+	}
+
+	// 요소의 이미지와 슬라이드 배경 이미지. 같은 파일은 한 번만 센다
+	private static Set<String> imageIds(JsonNode presentation, boolean withBackgrounds) {
+		Set<String> ids = new LinkedHashSet<>();
+		for (JsonNode slide : presentation.get("slides")) {
+			if (withBackgrounds && slide.path("background").path("type").asString("").equals("image")) {
+				ids.add(slide.get("background").get("fileObjectId").asString());
+			}
+			for (JsonNode element : slide.get("elements")) {
+				if (element.get("type").asString().equals("image")) {
+					ids.add(element.get("content").get("fileObjectId").asString());
+				}
+			}
+		}
+		return ids;
+	}
+
+	// 파일을 읽기 전에 DB의 파일 크기 합으로 거절한다. 형식과 관계없이 같은 상한이다
+	private void requireImageTotal(UUID projectId, Set<String> ids) {
+		List<Object> args = new ArrayList<>(List.of(projectId.toString()));
+		ids.stream().filter(PresentationExport::uuid).forEach(args::add);
+		if (args.size() == 1) {
+			return;
+		}
+		long total = jdbc.sql("SELECT COALESCE(SUM(size_bytes), 0) FROM file_objects WHERE project_id = UUID_TO_BIN(?)"
+				+ " AND state = 'ready' AND id IN (" + String.join(",", Collections.nCopies(args.size() - 1, "UUID_TO_BIN(?)")) + ")")
+			.params(args)
+			.query(Long.class)
+			.single();
+		if (total > imagesMaxBytes) {
+			throw imagesTooLarge();
+		}
+	}
+
+	private ApiException imagesTooLarge() {
+		return ApiException.field(ErrorCode.VALIDATION_FAILED, "images", "TOO_LARGE",
+				"발표에 넣은 이미지가 모두 " + (imagesMaxBytes >> 20) + "MB를 넘어 내보낼 수 없어요. 이미지를 줄이거나 빼 주세요.");
+	}
+
+	private static boolean uuid(String value) {
+		try {
+			UUID.fromString(value);
+			return true;
+		}
+		catch (IllegalArgumentException invalid) {
+			return false;
+		}
+	}
+
+	// 이 프로젝트의 이미지만 이미지 받기와 같은 규칙으로 읽는다. 지웠거나 읽지 못한 파일은 빠지고 자리 표시가 된다
+	// WebP를 PNG로 바꾸면 원본보다 커질 수 있어 메모리에 든 바이트도 같은 상한으로 센다
+	Map<String, PptxExport.Image> images(UUID actor, UUID projectId, Set<String> ids) {
+		Map<String, PptxExport.Image> images = new HashMap<>();
+		long total = 0;
+		long webpSpent = 0;
+		for (String id : ids) {
+			UploadService.StoredFile file;
+			try {
+				file = uploads.image(actor, projectId, UUID.fromString(id));
+			}
+			catch (ApiException | IllegalArgumentException missing) {
+				// 자리 표시로 둔다
+				continue;
+			}
+			boolean webp = "image/webp".equals(file.mimeType());
+			if (webp && webpSpent >= webpNanos) {
+				continue;
+			}
+			long started = System.nanoTime();
+			PptxExport.Image image = read(file);
+			if (webp) {
+				webpSpent += System.nanoTime() - started;
+			}
+			if (image == null) {
+				continue;
+			}
+			total += image.bytes().length;
+			if (total > imagesMaxBytes) {
+				throw imagesTooLarge();
+			}
+			images.put(id, image);
+		}
+		return images;
+	}
+
+	// 올린 이미지는 믿지 않는다. 크기만 먼저 읽고 깨졌으면 null이다. WebP만 풀고 픽셀이 너무 많으면 풀지 않는다
+	static PptxExport.Image read(UploadService.StoredFile file) {
+		boolean webp = "image/webp".equals(file.mimeType());
+		PictureType type = webp ? PictureType.PNG : PICTURES.get(file.mimeType());
+		if (type == null || !Files.isRegularFile(file.path())) {
+			return null;
+		}
+		try {
+			byte[] bytes = Files.readAllBytes(file.path());
+			try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+				Iterator<ImageReader> readers = input == null ? Collections.emptyIterator() : ImageIO.getImageReaders(input);
+				if (!readers.hasNext()) {
+					return null;
+				}
+				ImageReader reader = readers.next();
+				try {
+					reader.setInput(input);
+					long pixels = (long) reader.getWidth(0) * reader.getHeight(0);
+					if (!webp) {
+						return pixels > 0 ? new PptxExport.Image(bytes, type) : null;
+					}
+					if (pixels <= 0 || pixels > WEBP_PIXELS_MAX) {
+						return null;
+					}
+					// 움직이는 WebP는 첫 장면만 들어간다
+					ByteArrayOutputStream png = new ByteArrayOutputStream();
+					ImageIO.write(reader.read(0), "png", png);
+					return new PptxExport.Image(png.toByteArray(), type);
+				}
+				finally {
+					reader.dispose();
+				}
+			}
+		}
+		catch (IOException | RuntimeException unreadable) {
+			return null;
+		}
+	}
+
+	// 파일 이름에 쓸 수 없는 글자를 바꾸고 비면 기본 이름을 쓴다
+	static String fileName(String projectName) {
+		String name = projectName == null ? "" : projectName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").strip();
+		return name.isEmpty() ? "presentation" : name;
+	}
+
+}
