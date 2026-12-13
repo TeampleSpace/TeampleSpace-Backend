@@ -398,6 +398,175 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		owner.request("PATCH", path + "/" + element.get("id").asString(), swap, 422, UUID.randomUUID().toString());
 	}
 
+	// 복제는 원본의 배치, 배경, 남은 요소를 새 식별자로 옮기고 묶음은 복사본 안에서만 이어진다
+	@Test
+	void slidesAreDuplicatedWithFreshElementsAndGroups() throws Exception {
+		Browser owner = signup("복제 소유자");
+		Browser member = signup("복제 팀원");
+		Browser stranger = signup("복제 외부인");
+		String project = createProject(owner, "슬라이드 복제");
+		String other = createProject(stranger, "다른 복제");
+		join(owner, member, project);
+		JsonNode start = presentation(owner, project);
+		String presentationId = start.get("id").asString();
+		String cursor = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("eventCursor").asString();
+		String source = start.get("slideIds").get(1).asString();
+		String elements = "/slides/" + source + "/elements";
+		String png = image(owner, project, "image/png", picture("png"));
+
+		// 같은 묶음 둘, 혼자인 묶음 하나, 같은 쌓임 값의 요소, 이미지, 지운 요소를 둔다
+		String pair = UUID.randomUUID().toString();
+		for (int index = 0; index < 4; index++) {
+			ObjectNode shape = json.createObjectNode();
+			shape.put("generation", 1);
+			shape.put("clientMutationId", UUID.randomUUID().toString());
+			shape.set("element", json.readTree("""
+					{"id":"%s","type":"shape","geometry":{"x":%d,"y":40,"width":100,"height":100,"rotation":15,"z":30},
+					 "content":{"shape":"rect"},"style":{"fill":"#E8F1FA","stroke":null,"strokeWidth":0}}
+					""".formatted(UUID.randomUUID(), 10 + index * 120)));
+			if (index < 2) {
+				((ObjectNode) shape.get("element").get("style")).put("groupId", pair);
+			}
+			else if (index == 2) {
+				((ObjectNode) shape.get("element").get("style")).put("groupId", UUID.randomUUID().toString());
+			}
+			owner.request("POST", elements, shape, 200, UUID.randomUUID().toString());
+		}
+		owner.request("POST", elements, imageElement(png), 200, UUID.randomUUID().toString());
+		ObjectNode doomed = textElement();
+		String doomedId = doomed.get("element").get("id").asString();
+		owner.request("POST", elements, doomed, 200, UUID.randomUUID().toString());
+		ObjectNode drop = json.createObjectNode();
+		drop.put("generation", 1);
+		drop.put("baseVersion", 1);
+		drop.put("clientMutationId", UUID.randomUUID().toString());
+		owner.request("DELETE", elements + "/" + doomedId, drop, 200, UUID.randomUUID().toString());
+		owner.request("PATCH", "/slides/" + source,
+				background(1, json.readTree("{\"type\":\"image\",\"fileObjectId\":\"%s\",\"fit\":\"contain\"}".formatted(png))), 200,
+				UUID.randomUUID().toString());
+		JsonNode before = presentation(owner, project);
+		JsonNode original = before.get("slides").get(1);
+
+		String copy = UUID.randomUUID().toString();
+		ObjectNode create = command(before);
+		create.put("slideId", copy);
+		create.put("afterSlideId", source);
+		create.put("sourceSlideId", source);
+		assertValid("SlideCreateRequest", create);
+		String key = UUID.randomUUID().toString();
+		JsonNode added = member.request("POST", "/presentations/" + presentationId + "/slides", create, 200, key);
+		assertValid("MutationResponse", added);
+		assertThat(member.request("POST", "/presentations/" + presentationId + "/slides", create, 200, key)).isEqualTo(added);
+		assertThat(ids(added.get("slideIds")).indexOf(copy)).isEqualTo(2);
+		JsonNode duplicate = added.get("resource");
+		assertThat(duplicate.get("id").asString()).isEqualTo(copy);
+		assertThat(duplicate.get("version").asLong()).isEqualTo(1);
+		assertThat(duplicate.get("layoutId")).isEqualTo(original.get("layoutId"));
+		assertThat(duplicate.get("background")).isEqualTo(original.get("background"));
+		assertThat(ids(duplicate.get("elements"), "id")).isEqualTo(ids(duplicate.get("elementIds")));
+		assertThat(duplicate.get("elements")).hasSize(original.get("elements").size());
+		assertThat(ids(duplicate.get("elements"), "id")).doesNotContain(doomedId).doesNotContainAnyElementsOf(ids(original.get("elements"), "id"));
+		Map<String, String> groups = new java.util.HashMap<>();
+		for (int index = 0; index < original.get("elements").size(); index++) {
+			JsonNode from = original.get("elements").get(index);
+			JsonNode to = duplicate.get("elements").get(index);
+			assertThat(to.get("slideId").asString()).isEqualTo(copy);
+			assertThat(to.get("version").asLong()).isEqualTo(1);
+			assertThat(to.get("type")).isEqualTo(from.get("type"));
+			assertThat(to.get("geometry")).isEqualTo(from.get("geometry"));
+			assertThat(to.get("content")).isEqualTo(from.get("content"));
+			assertThat(to.get("sourceRefs")).isEqualTo(from.get("sourceRefs"));
+			ObjectNode fromStyle = (ObjectNode) from.get("style").deepCopy();
+			ObjectNode toStyle = (ObjectNode) to.get("style").deepCopy();
+			assertThat(toStyle.has("groupId")).isEqualTo(fromStyle.has("groupId"));
+			if (fromStyle.has("groupId")) {
+				String fresh = toStyle.remove("groupId").asString();
+				String old = fromStyle.remove("groupId").asString();
+				assertThat(fresh).isNotEqualTo(old);
+				// 원본의 묶음 하나가 복사본의 묶음 하나로 바뀐다
+				assertThat(groups.computeIfAbsent(old, ignored -> fresh)).isEqualTo(fresh);
+			}
+			assertThat(toStyle).isEqualTo(fromStyle);
+		}
+		assertThat(groups).hasSize(2);
+		assertThat(new java.util.HashSet<>(groups.values())).hasSize(2);
+		JsonNode after = presentation(owner, project);
+		assertThat(ContractSchemas.validate("document.schema.json#/$defs/Presentation", after.toString())).isEmpty();
+		assertThat(after.get("slides").get(2)).isEqualTo(duplicate);
+		assertThat(after.get("slides").get(1)).isEqualTo(original);
+
+		// 원본과 복사본은 서로의 수정에 영향을 받지 않는다
+		JsonNode sourceShape = original.get("elements").get(0);
+		JsonNode copiedShape = duplicate.get("elements").get(0);
+		owner.request("PATCH", elements + "/" + sourceShape.get("id").asString(), move(sourceShape, 500), 200,
+				UUID.randomUUID().toString());
+		owner.request("PATCH", "/slides/" + copy + "/elements/" + copiedShape.get("id").asString(), move(copiedShape, 700), 200,
+				UUID.randomUUID().toString());
+		JsonNode moved = presentation(owner, project);
+		assertThat(moved.get("slides").get(1).get("elements").get(0).get("geometry").get("x").asInt()).isEqualTo(500);
+		assertThat(moved.get("slides").get(2).get("elements").get(0).get("geometry").get("x").asInt()).isEqualTo(700);
+
+		// 다른 팀원은 복사된 요소가 담긴 slide.created를 받는다
+		JsonNode created = messages(member.lines("/projects/" + project + "/events", Map.of("Last-Event-ID", cursor)),
+				added.get("eventId").asString()).stream().filter(message -> message.get("event").equals("slide.created"))
+			.map(message -> json.readTree(message.get("data"))).reduce((first, second) -> second).orElseThrow();
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/Event", created.toString())).isEmpty();
+		assertThat(created.get("payload").get("resource")).isEqualTo(duplicate);
+
+		// 배치를 함께 보내거나 쓸 수 없는 원본은 거절하고 다른 프로젝트 슬라이드인지 드러내지 않는다
+		JsonNode current = presentation(owner, project);
+		ObjectNode layout = command(current);
+		layout.put("slideId", UUID.randomUUID().toString());
+		layout.put("sourceSlideId", source);
+		layout.put("layoutId", "content");
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/SlideCreateRequest", layout.toString())).isNotEmpty();
+		owner.request("POST", "/presentations/" + presentationId + "/slides", layout, 422, UUID.randomUUID().toString());
+		layout.putNull("layoutId");
+		owner.request("POST", "/presentations/" + presentationId + "/slides", layout, 422, UUID.randomUUID().toString());
+		String foreign = presentation(stranger, other).get("slideIds").get(0).asString();
+		String removed = current.get("slideIds").get(3).asString();
+		owner.request("DELETE", "/slides/" + removed, command(current), 200, UUID.randomUUID().toString());
+		current = presentation(owner, project);
+		for (String wrong : List.of(foreign, removed, UUID.randomUUID().toString(), "슬라이드")) {
+			ObjectNode body = command(current);
+			body.put("slideId", UUID.randomUUID().toString());
+			body.put("sourceSlideId", wrong);
+			JsonNode error = owner.request("POST", "/presentations/" + presentationId + "/slides", body, 422,
+					UUID.randomUUID().toString());
+			assertThat(error.toString()).doesNotContain(foreign);
+		}
+		ObjectNode stale = command(current);
+		stale.put("slideId", UUID.randomUUID().toString());
+		stale.put("sourceSlideId", source);
+		stale.put("orderVersion", current.get("orderVersion").asLong() - 1);
+		owner.request("POST", "/presentations/" + presentationId + "/slides", stale, 409, UUID.randomUUID().toString());
+
+		// 팀원이 아니거나 제거된 팀원은 복제할 수 없다
+		ObjectNode blocked = command(current);
+		blocked.put("slideId", UUID.randomUUID().toString());
+		blocked.put("sourceSlideId", source);
+		stranger.request("POST", "/presentations/" + presentationId + "/slides", blocked, 404, UUID.randomUUID().toString());
+		removeMember(owner, project, member.userId);
+		member.request("POST", "/presentations/" + presentationId + "/slides", blocked, 403, UUID.randomUUID().toString());
+		assertThat(presentation(owner, project)).isEqualTo(current);
+
+		// 지난 세대의 슬라이드는 원본이 될 수 없다
+		jdbc.sql("UPDATE slides SET generation = 0 WHERE id = UUID_TO_BIN(?)").param(source).update();
+		owner.request("POST", "/presentations/" + presentationId + "/slides", blocked, 422, UUID.randomUUID().toString());
+	}
+
+	private ObjectNode move(JsonNode element, int x) {
+		ObjectNode body = json.createObjectNode();
+		body.put("generation", 1);
+		body.put("baseVersion", element.get("version").asLong());
+		body.put("editGroupId", UUID.randomUUID().toString());
+		body.put("clientMutationId", UUID.randomUUID().toString());
+		ObjectNode geometry = body.putObject("patch").putObject("geometry");
+		geometry.setAll((ObjectNode) element.get("geometry").deepCopy());
+		geometry.put("x", x);
+		return body;
+	}
+
 	// 배경은 세대만 확인하고 마지막 저장이 이긴다. 정하지 않은 슬라이드에는 항목이 없다
 	@Test
 	void slideBackgroundsAreSetAndClearedWithGenerationCheck() throws Exception {
