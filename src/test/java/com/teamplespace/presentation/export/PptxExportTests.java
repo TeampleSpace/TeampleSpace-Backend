@@ -123,11 +123,27 @@ class PptxExportTests {
 		assertThat(PresentationExport.read(file("b.png", "PNG 아님".getBytes(StandardCharsets.UTF_8), "image/png"))).isNull();
 		assertThat(PresentationExport.read(file("c.png", png, "image/svg+xml"))).isNull();
 
-		// WebP는 PNG로 바꿔 넣는다
+		// 투명한 WebP는 PNG로 바꿔 투명한 부분을 지킨다
 		byte[] dot = HexFormat.of().parseHex("524946461a000000574542505650384c0d0000002f00000010071011118888fe0700");
 		PptxExport.Image converted = PresentationExport.read(file("d.webp", dot, "image/webp"));
 		assertThat(converted.type().name()).isEqualTo("PNG");
 		assertThat(ImageIO.read(new ByteArrayInputStream(converted.bytes())).getWidth()).isEqualTo(1);
+		PptxExport.Image half = PresentationExport.read(file("h.webp", HexFormat.of().parseHex(HALF_ALPHA_WEBP), "image/webp"));
+		assertThat(half.type().name()).isEqualTo("PNG");
+		BufferedImage kept = ImageIO.read(new ByteArrayInputStream(half.bytes()));
+		assertThat(kept.getRGB(0, 0) >>> 24).isEqualTo(128);
+		assertThat(kept.getRGB(12, 4) >>> 24).isEqualTo(255);
+
+		// 투명한 부분이 없는 WebP는 JPEG로 바꾸고 색은 그대로다. 알파 채널이 있어도 모두 불투명하면 JPEG다
+		for (String hex : List.of(OPAQUE_LOSSLESS_WEBP, OPAQUE_LOSSY_WEBP)) {
+			PptxExport.Image jpeg = PresentationExport.read(file("o.webp", HexFormat.of().parseHex(hex), "image/webp"));
+			assertThat(jpeg.type().name()).isEqualTo("JPEG");
+			BufferedImage back = ImageIO.read(new ByteArrayInputStream(jpeg.bytes()));
+			assertThat(near(back.getRGB(3, 3), 0xDC2828)).isTrue();
+			assertThat(near(back.getRGB(12, 4), 0x28B43C)).isTrue();
+			assertThat(near(back.getRGB(4, 12), 0x2846DC)).isTrue();
+			assertThat(near(back.getRGB(12, 12), 0xF0C81E)).isTrue();
+		}
 
 		// 머리에 적힌 크기가 상한을 넘으면 풀지 않는다
 		byte[] huge = webpHeader(10000, 10000);
@@ -158,6 +174,26 @@ class PptxExportTests {
 			.containsOnlyKeys(png.toString());
 		assertThat(new PresentationExport(null, uploads, null, 1, 1 << 20, 10_000).images(actor, project, ids))
 			.containsOnlyKeys(webp.toString(), png.toString());
+	}
+
+	// 네 칸이 빨강, 초록, 파랑, 노랑인 16x16 WebP. 일반 인코더로 만들었다
+	private static final String OPAQUE_LOSSLESS_WEBP = "5249464642000000574542505650384c350000002f0fc003001f202420fe57abec900d120810b2840b"
+			+ "932010484c221a72d4f90f77815540986d34c9494ef2de6710d1ffd8f42bf80000";
+
+	private static final String OPAQUE_LOSSY_WEBP = "524946464a00000057454250565038203e000000f001009d012a1000100000c01225a00274ba01f8"
+			+ "00044c0000fee353fffb99bffe0cdffff6eddfffa9c7e9ddfdbe1ffef903ffef74ff35db8bfdca000000";
+
+	// 같은 그림에서 왼쪽 위 한 점만 반투명하다
+	private static final String HALF_ALPHA_WEBP = "524946464e000000574542505650384c410000002f0fc003102740a46d33ff70aaa6e3f882040284"
+			+ "2ce1c224080408258a444a1510145db75cb45fc9568060906da4294c610af7fe822f10d1ffb86daa7bab02f80300";
+
+	private static boolean near(int rgb, int expected) {
+		for (int shift = 0; shift <= 16; shift += 8) {
+			if (Math.abs((rgb >> shift & 0xff) - (expected >> shift & 0xff)) > 16) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private StoredFile file(String name, byte[] bytes, String mime) throws IOException {
