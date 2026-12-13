@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,6 +30,10 @@ import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.ImageOutputStream;
 
+import org.apache.fontbox.ttf.OTFParser;
+import org.apache.fontbox.ttf.TTFParser;
+import org.apache.fontbox.ttf.TrueTypeFont;
+import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.poi.sl.usermodel.PictureData.PictureType;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -77,6 +82,9 @@ public class PresentationExport {
 	// 한 번의 내보내기가 쓰는 이미지 파일 크기의 합
 	private final long imagesMaxBytes;
 
+	// PDF에 담는 프로젝트 글꼴 파일 크기의 합. 넘는 글꼴은 Pretendard로 그린다
+	private final long fontsMaxBytes;
+
 	// 한 번의 내보내기에서 WebP를 풀어 PNG로 바꾸는 시간의 합. 넘으면 남은 WebP는 자리 표시가 된다
 	private final long webpNanos;
 
@@ -89,13 +97,15 @@ public class PresentationExport {
 	public PresentationExport(PresentationSnapshots snapshots, UploadService uploads, JdbcClient jdbc,
 			@Value("${teamplespace.export.max-running:2}") int maxRunning,
 			@Value("${teamplespace.export.images-max-bytes:104857600}") long imagesMaxBytes,
-			@Value("${teamplespace.export.webp-millis:10000}") long webpMillis) {
+			@Value("${teamplespace.export.webp-millis:10000}") long webpMillis,
+			@Value("${teamplespace.export.fonts-max-bytes:31457280}") long fontsMaxBytes) {
 		this.snapshots = snapshots;
 		this.uploads = uploads;
 		this.jdbc = jdbc;
 		this.running = new Semaphore(maxRunning);
 		this.imagesMaxBytes = imagesMaxBytes;
 		this.webpNanos = webpMillis * 1_000_000;
+		this.fontsMaxBytes = fontsMaxBytes;
 	}
 
 	public static boolean supports(String format) {
@@ -121,7 +131,9 @@ public class PresentationExport {
 			Set<String> ids = imageIds(presentation);
 			requireImageTotal(document.projectId(), ids);
 			Map<String, PptxExport.Image> images = images(actor, document.projectId(), ids);
-			return new File(temporary(format, out -> write(format, presentation, images, notes, out)), TYPES.get(format),
+			Set<String> families = fontFamilies(presentation);
+			return new File(temporary(format, out -> write(format, presentation, images, notes, document.projectId(), families, out)),
+					TYPES.get(format),
 					fileName(document.projectName()) + "." + format);
 		}
 		finally {
@@ -129,15 +141,18 @@ public class PresentationExport {
 		}
 	}
 
-	private static void write(String format, JsonNode presentation, Map<String, PptxExport.Image> images,
-			Map<String, String> notes, OutputStream out) throws IOException {
+	private void write(String format, JsonNode presentation, Map<String, PptxExport.Image> images,
+			Map<String, String> notes, UUID projectId, Set<String> families, OutputStream out) throws IOException {
 		switch (format) {
-			case "pptx" -> PptxExport.write(presentation, images, notes, out);
+			case "pptx" -> PptxExport.write(presentation, images, notes, fontNames(projectId, families), out);
 			// PDF도 PPTX에 넣을 바이트를 그대로 받는다. WebP는 이미 바뀌어 있고 상한과 예산도 같이 걸린다
-			case "pdf" -> PdfExport.write(presentation, id -> {
-				PptxExport.Image image = images.get(id);
-				return image == null ? null : image.bytes();
-			}, out);
+			case "pdf" -> {
+				Set<String> embedded = withinFontLimit(projectId, families);
+				PdfExport.write(presentation, id -> {
+					PptxExport.Image image = images.get(id);
+					return image == null ? null : image.bytes();
+				}, family -> embedded.contains(family) ? fontFile(projectId, family) : null, out);
+			}
 			default -> throw new IllegalArgumentException(format);
 		}
 	}
@@ -237,6 +252,92 @@ public class PresentationExport {
 			}
 		});
 		return notes;
+	}
+
+	private static final String FONT_PREFIX = "ProjectFont-";
+
+	// 글상자, 표, 차트가 쓰는 프로젝트 글꼴 이름을 문서에 나온 순서로 모은다. 화면과 같이 소문자 식별자만 받는다
+	private static Set<String> fontFamilies(JsonNode presentation) {
+		Set<String> families = new LinkedHashSet<>();
+		for (JsonNode slide : presentation.get("slides")) {
+			for (JsonNode element : slide.get("elements")) {
+				String family = element.path("style").path("fontFamily").asString("");
+				if (family.startsWith(FONT_PREFIX) && uuid(family.substring(FONT_PREFIX.length()))
+						&& family.equals(FONT_PREFIX + UUID.fromString(family.substring(FONT_PREFIX.length())))) {
+					families.add(family);
+				}
+			}
+		}
+		return families;
+	}
+
+	// 이 프로젝트 글꼴의 크기. 다른 프로젝트의 글꼴과 지운 글꼴은 나오지 않는다
+	private Map<String, Long> fontSizes(UUID projectId, Set<String> families) {
+		Map<String, Long> sizes = new HashMap<>();
+		if (families.isEmpty()) {
+			return sizes;
+		}
+		List<Object> args = new ArrayList<>(List.of(projectId.toString()));
+		families.forEach(family -> args.add(family.substring(FONT_PREFIX.length())));
+		jdbc.sql("SELECT BIN_TO_UUID(id) AS id, size_bytes FROM project_fonts WHERE project_id = UUID_TO_BIN(?) AND id IN ("
+				+ String.join(",", Collections.nCopies(args.size() - 1, "UUID_TO_BIN(?)")) + ")")
+			.params(args)
+			.query((rs, i) -> sizes.put(FONT_PREFIX + rs.getString("id"), rs.getLong("size_bytes")))
+			.list();
+		return sizes;
+	}
+
+	// 문서에 먼저 나온 글꼴부터 크기 합이 상한에 닿기 전까지만 담고 파일은 읽지 않는다
+	private Set<String> withinFontLimit(UUID projectId, Set<String> families) {
+		Map<String, Long> sizes = fontSizes(projectId, families);
+		Set<String> embedded = new HashSet<>();
+		long total = 0;
+		for (String family : families) {
+			Long size = sizes.get(family);
+			if (size == null) {
+				continue;
+			}
+			total += size;
+			if (total > fontsMaxBytes) {
+				break;
+			}
+			embedded.add(family);
+		}
+		return embedded;
+	}
+
+	// 프로젝트 ID를 함께 걸어 이 프로젝트의 글꼴만 읽는다
+	private byte[] fontFile(UUID projectId, String family) {
+		return jdbc.sql("SELECT content FROM project_fonts WHERE project_id = UUID_TO_BIN(?) AND id = UUID_TO_BIN(?)")
+			.params(projectId.toString(), family.substring(FONT_PREFIX.length()))
+			.query((rs, i) -> rs.getBytes(1))
+			.optional()
+			.orElse(null);
+	}
+
+	// PPTX에 적을 글꼴 이름. 이 프로젝트 글꼴은 파일의 글꼴 이름이고 그 밖에는 Pretendard다. 파일은 담지 않아 크기 상한은 없다
+	private Map<String, String> fontNames(UUID projectId, Set<String> families) {
+		Map<String, String> names = new HashMap<>();
+		Map<String, Long> sizes = fontSizes(projectId, families);
+		for (String family : families) {
+			String name = sizes.containsKey(family) ? familyName(fontFile(projectId, family)) : null;
+			names.put(family, name == null ? "Pretendard" : name);
+		}
+		return names;
+	}
+
+	private static String familyName(byte[] bytes) {
+		if (bytes == null) {
+			return null;
+		}
+		try (TrueTypeFont font = (bytes.length > 4 && bytes[0] == 'O' && bytes[1] == 'T' && bytes[2] == 'T' && bytes[3] == 'O'
+				? new OTFParser() : new TTFParser()).parse(new RandomAccessReadBuffer(bytes))) {
+			String name = font.getNaming().getFontFamily();
+			return name == null || name.isBlank() ? null : name;
+		}
+		catch (IOException | RuntimeException broken) {
+			return null;
+		}
 	}
 
 	// 요소의 이미지와 슬라이드 배경 이미지. 같은 파일은 한 번만 센다

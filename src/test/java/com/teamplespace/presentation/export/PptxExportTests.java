@@ -183,7 +183,7 @@ class PptxExportTests {
 
 	@Test
 	void busyServerRefusesBeforeReadingTheDocument() {
-		var export = new PresentationExport(null, null, null, 0, 1, 1);
+		var export = new PresentationExport(null, null, null, 0, 1, 1, 0);
 		assertThatThrownBy(() -> export.export(UUID.randomUUID(), UUID.randomUUID(), "pptx"))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.RATE_LIMITED));
 	}
@@ -303,9 +303,9 @@ class PptxExportTests {
 		Set<String> ids = new LinkedHashSet<>(List.of(webp.toString(), png.toString()));
 
 		// 예산이 0이면 WebP는 풀지 않고 자리 표시로 두고 다른 형식은 그대로 넣는다
-		assertThat(new PresentationExport(null, uploads, null, 1, 1 << 20, 0).images(actor, project, ids))
+		assertThat(new PresentationExport(null, uploads, null, 1, 1 << 20, 0, 0).images(actor, project, ids))
 			.containsOnlyKeys(png.toString());
-		assertThat(new PresentationExport(null, uploads, null, 1, 1 << 20, 10_000).images(actor, project, ids))
+		assertThat(new PresentationExport(null, uploads, null, 1, 1 << 20, 10_000, 0).images(actor, project, ids))
 			.containsOnlyKeys(webp.toString(), png.toString());
 	}
 

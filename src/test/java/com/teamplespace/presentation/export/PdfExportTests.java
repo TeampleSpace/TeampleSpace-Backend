@@ -6,19 +6,29 @@ import java.awt.Color;
 import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 import javax.imageio.ImageIO;
 
+import org.apache.fontbox.ttf.TTFParser;
+import org.apache.fontbox.ttf.TTFSubsetter;
+import org.apache.fontbox.ttf.TrueTypeFont;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDResources;
@@ -63,6 +73,8 @@ class PdfExportTests {
 	static final String MISSING_IMAGE = "이미지를불러오지못했어요";
 
 	static final String UNSUPPORTED = "아직파일에옮기지못하는요소예요";
+
+	static final String PROJECT_FONT = "ProjectFont-" + new UUID(9, 1);
 
 	static ObjectNode example(String name) throws Exception {
 		return (ObjectNode) JSON.readTree(Files.readString(EXAMPLES.resolve(name)));
@@ -216,6 +228,38 @@ class PdfExportTests {
 				at(chart("bar"), 20, 40), at(chart("line"), 440, 40), at(chart("pie"), 860, 40),
 				at(example("element-chart.json").put("type", "sticker"), 440, 400)));
 		return presentation(slides.toArray(ObjectNode[]::new));
+	}
+
+	// Pretendard에서 몇 글자만 떼어 이름을 바꾼 TTF를 프로젝트 글꼴로 쓴다
+	static byte[] projectFont(String characters) throws Exception {
+		try (InputStream in = PdfExport.class.getResourceAsStream("/fonts/Pretendard-Regular.ttf");
+				TrueTypeFont font = new TTFParser().parse(new RandomAccessReadBuffer(in))) {
+			TTFSubsetter subsetter = new TTFSubsetter(font);
+			characters.codePoints().forEach(subsetter::add);
+			subsetter.setPrefix("Project-");
+			ByteArrayOutputStream out = new ByteArrayOutputStream();
+			subsetter.writeToStream(out);
+			return out.toByteArray();
+		}
+	}
+
+	static byte[] export(ObjectNode presentation, Function<String, byte[]> fonts) throws Exception {
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		PdfExport.write(presentation, id -> image(UUID.fromString(id)), fonts, out);
+		return out.toByteArray();
+	}
+
+	// 담긴 글꼴 이름에서 여섯 글자 표시를 뺀다
+	static Set<String> fontNames(PDDocument pdf) throws Exception {
+		Set<String> names = new HashSet<>();
+		for (PDPage page : pdf.getPages()) {
+			for (COSName name : page.getResources().getFontNames()) {
+				PDFont font = page.getResources().getFont(name);
+				assertThat(font.isEmbedded()).isTrue();
+				names.add(font.getName().substring(7));
+			}
+		}
+		return names;
 	}
 
 	static byte[] export(ObjectNode presentation) throws Exception {
@@ -527,6 +571,70 @@ class PdfExportTests {
 		try (PDDocument pdf = open(export(presentation(slide(null, at(pie, 0, 0)), slide(null, at(zero, 0, 0)))))) {
 			assertThat(words(text(pdf, 1))).contains("98%", "가", "나", "다").doesNotContain("1%", "97.6", "비율");
 			assertThat(text(pdf, 2)).doesNotContain("%");
+		}
+	}
+
+	// 프로젝트 글꼴은 글상자, 표, 차트에 담기고 그 글꼴에 없는 글자는 Pretendard로 그린다
+	@Test
+	void projectFontIsEmbeddedAndMissingGlyphsUsePretendard() throws Exception {
+		byte[] font = projectFont(" 가나");
+		ObjectNode text = at(text("가나 다라", 400, 400), 40, 40);
+		((ObjectNode) text.get("style")).put("fontFamily", PROJECT_FONT);
+		ObjectNode table = at(example("element-table.json"), 40, 200);
+		((ObjectNode) table.get("content")).set("cells", JSON.readTree("[[{\"text\":\"가나\"}]]"));
+		((ObjectNode) table.get("content")).remove(List.of("columnWidths", "rowHeights"));
+		((ObjectNode) table.get("style")).put("fontFamily", PROJECT_FONT);
+		try (PDDocument pdf = open(export(presentation(slide(null, text, table)), family -> family.equals(PROJECT_FONT) ? font : null))) {
+			assertThat(squeezed(text(pdf, 1))).contains("가나다라");
+			// 머리글 행은 굵게 그려도 같은 프로젝트 글꼴이다
+			assertThat(fontNames(pdf)).containsExactlyInAnyOrder("Project-Pretendard-Regular", "Pretendard-Regular");
+		}
+	}
+
+	// 굵기 파일이 하나뿐인 프로젝트 글꼴은 화면처럼 테두리를 더해 굵게 그린다
+	@Test
+	void boldProjectFontIsSynthesized() throws Exception {
+		byte[] font = projectFont("가나");
+		ObjectNode bold = at(text("가나", 700, 400), 40, 40);
+		((ObjectNode) bold.get("style")).put("fontFamily", PROJECT_FONT);
+		ObjectNode regular = at(text("가나", 400, 400), 40, 200);
+		((ObjectNode) regular.get("style")).put("fontFamily", PROJECT_FONT);
+		try (PDDocument pdf = open(export(presentation(slide(null, bold), slide(null, regular)),
+				family -> family.equals(PROJECT_FONT) ? font : null))) {
+			assertThat(fontNames(pdf)).containsExactly("Project-Pretendard-Regular");
+			assertThat(new String(pdf.getPage(0).getContents().readAllBytes())).contains("2 Tr");
+			assertThat(new String(pdf.getPage(1).getContents().readAllBytes())).doesNotContain("2 Tr");
+		}
+	}
+
+	// 없는 글꼴, 깨진 파일, 담지 못하는 형식은 Pretendard로 그리고 변환은 실패하지 않는다
+	@Test
+	void unusableProjectFontsFallBackToPretendard() throws Exception {
+		byte[] whole = projectFont("가나");
+		byte[] broken = Arrays.copyOf(whole, whole.length / 2);
+		// CFF 모양의 OTF는 PDFBox가 담지 못한다
+		byte[] cff = whole.clone();
+		System.arraycopy("OTTO".getBytes(StandardCharsets.US_ASCII), 0, cff, 0, 4);
+		String directory = new String(cff, 0, 12 + 16 * ((cff[4] & 0xFF) << 8 | cff[5] & 0xFF), StandardCharsets.ISO_8859_1);
+		int glyf = directory.indexOf("glyf");
+		System.arraycopy("CFF ".getBytes(StandardCharsets.US_ASCII), 0, cff, glyf, 4);
+		// 글리프 자료가 깨진 글꼴은 열리고 폭도 재지만 PDF에 줄여 담을 때 실패한다
+		byte[] glyphs = whole.clone();
+		ByteBuffer table = ByteBuffer.wrap(glyphs);
+		Arrays.fill(glyphs, table.getInt(glyf + 8), table.getInt(glyf + 8) + table.getInt(glyf + 12), (byte) 0xFF);
+		Map<String, byte[]> fonts = Map.of("ProjectFont-broken", broken, "ProjectFont-cff", cff, "ProjectFont-noise",
+				new byte[] { 1, 2, 3 }, "ProjectFont-glyphs", glyphs);
+		List<ObjectNode> elements = new ArrayList<>();
+		int y = 0;
+		for (String family : List.of("ProjectFont-broken", "ProjectFont-cff", "ProjectFont-noise", "ProjectFont-missing",
+				"ProjectFont-glyphs")) {
+			ObjectNode element = at(text("가나", 400, 400), 40, y += 80);
+			((ObjectNode) element.get("style")).put("fontFamily", family);
+			elements.add(element);
+		}
+		try (PDDocument pdf = open(export(presentation(slide(null, elements.toArray(ObjectNode[]::new))), fonts::get))) {
+			assertThat(fontNames(pdf)).containsExactly("Pretendard-Regular");
+			assertThat(count(squeezed(text(pdf, 1)), "가나")).isEqualTo(5);
 		}
 	}
 

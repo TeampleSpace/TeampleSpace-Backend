@@ -4,6 +4,7 @@ import java.awt.Color;
 import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -25,6 +26,8 @@ import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 
+import org.apache.fontbox.ttf.OTFParser;
+import org.apache.fontbox.ttf.OpenTypeFont;
 import org.apache.fontbox.ttf.TTFParser;
 import org.apache.fontbox.ttf.TrueTypeFont;
 import org.apache.pdfbox.cos.COSArray;
@@ -48,6 +51,7 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.graphics.shading.PDShading;
 import org.apache.pdfbox.pdmodel.graphics.shading.PDShadingType2;
 import org.apache.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState;
+import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream;
 import org.apache.pdfbox.util.Matrix;
 
@@ -116,19 +120,73 @@ final class PdfExport {
 	// 그림자 가림막을 그리는 동안에는 모든 색을 이 색(흰색)으로 칠한다
 	private Color shadow;
 
-	private PdfExport(PDDocument pdf, Function<String, byte[]> images) {
+	private final Function<String, byte[]> fontFiles;
+
+	// Pretendard가 아닌 글꼴 이름마다 담은 글꼴. 받지 못했거나 담지 못하면 비어 있다
+	private final Map<String, Optional<Font>> families = new HashMap<>();
+
+	private PdfExport(PDDocument pdf, Function<String, byte[]> images, Function<String, byte[]> fontFiles) {
 		this.pdf = pdf;
 		this.images = images;
+		this.fontFiles = fontFiles;
+	}
+
+	static void write(JsonNode presentation, Function<String, byte[]> images, OutputStream output)
+			throws IOException {
+		write(presentation, images, family -> null, output);
 	}
 
 	// images는 문서에 적힌 파일 식별자 문자열로 원본 바이트를 돌려주고 없으면 null을 돌려준다
+	// fonts는 Pretendard가 아닌 글꼴 이름으로 글꼴 파일 바이트를 돌려주고 없으면 null을 돌려준다
 	// 모든 쪽을 다 그린 뒤에 output에 쓰기 시작하므로 그리다 실패하면 output은 비어 있다
-	static void write(JsonNode presentation, Function<String, byte[]> images, OutputStream output)
-			throws IOException {
+	static void write(JsonNode presentation, Function<String, byte[]> images, Function<String, byte[]> fonts,
+			OutputStream output) throws IOException {
+		// 받은 글꼴 파일을 담다가 실패하면 Pretendard만으로 다시 만든다
+		if (!render(presentation, images, fonts, output)) {
+			render(presentation, images, family -> null, output);
+		}
+	}
+
+	// 받은 글꼴 때문에 실패하면 output에 쓰기 전에 false를 돌려준다
+	private static boolean render(JsonNode presentation, Function<String, byte[]> images, Function<String, byte[]> fonts,
+			OutputStream output) throws IOException {
 		// 큰 이미지가 힙에 쌓이지 않게 PDF 조각을 임시 파일에 둔다
 		try (PDDocument pdf = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
-			new PdfExport(pdf, images).slides(presentation);
-			pdf.save(output);
+			PdfExport export = new PdfExport(pdf, images, fonts);
+			// PDFBox는 글꼴을 줄여 담은 뒤에 쓰기 시작해 글꼴 때문에 실패하면 output은 비어 있다
+			Written written = new Written(output);
+			try {
+				export.slides(presentation);
+				pdf.save(written);
+			}
+			catch (IOException | RuntimeException ex) {
+				if (written.any || export.families.values().stream().noneMatch(Optional::isPresent)) {
+					throw ex;
+				}
+				return false;
+			}
+			return true;
+		}
+	}
+
+	private static final class Written extends FilterOutputStream {
+
+		private boolean any;
+
+		Written(OutputStream out) {
+			super(out);
+		}
+
+		@Override
+		public void write(int b) throws IOException {
+			any = true;
+			out.write(b);
+		}
+
+		@Override
+		public void write(byte[] b, int off, int len) throws IOException {
+			any = true;
+			out.write(b, off, len);
 		}
 	}
 
@@ -570,7 +628,7 @@ final class PdfExport {
 		out.addRect(x + 0.5f, y + 0.5f, w - 1, h - 1);
 		out.stroke();
 		out.restoreGraphicsState();
-		textBox(x, y, w, h, text, null, label(14, 400, PLACEHOLDER_TEXT, "center"));
+		textBox(x, y, w, h, text, null, label("Pretendard", 14, 400, PLACEHOLDER_TEXT, "center"));
 	}
 
 	private PDImageXObject picture(JsonNode fileObjectId) {
@@ -655,7 +713,7 @@ final class PdfExport {
 				// 넘친 글은 안쪽 여백 자리까지 보이고 칸 경계에서 잘린다
 				out.addRect(left, top, width, height);
 				out.clip();
-				TextStyle text = new TextStyle(size, flag(cell, "bold", head) ? 700 : 400, ink,
+				TextStyle text = new TextStyle(style.get("fontFamily").asString(), size, flag(cell, "bold", head) ? 700 : 400, ink,
 						string(cell, "align", string(style, "align", "left")), number(style, "lineHeight", 1.4f), false, false,
 						false, "none", string(style, "verticalAlign", "middle"), 0);
 				// 안쪽 여백은 좌우 12, 상하 8이다
@@ -708,6 +766,8 @@ final class PdfExport {
 		JsonNode series = content.get("series");
 		String kind = content.get("kind").asString();
 		boolean values = flag(style, "showValues", false);
+		String family = style.get("fontFamily").asString();
+		TextStyle text = label(family, size, 400, ink, "left");
 		out.addRect(x, y, w, h);
 		out.clip();
 		// 바깥 여백은 16이다
@@ -717,20 +777,19 @@ final class PdfExport {
 		float bottom = y + h - 16;
 		String title = string(content, "title", "");
 		if (!title.isEmpty()) {
-			TextStyle heading = label(size * 1.25f, 600, ink, "left");
+			TextStyle heading = label(family, size * 1.25f, 600, ink, "left");
 			textBox(left, top, width, heading.size() * 1.4f, fit(title, width, heading), null, heading);
 			top += heading.size() * 1.4f + 8;
 		}
 		boolean pie = kind.equals("pie");
 		if (flag(style, "showLegend", true)) {
-			bottom = legend(pie ? content.get("categories") : series, pie, palette, left, width, bottom,
-					label(size, 400, ink, "left"));
+			bottom = legend(pie ? content.get("categories") : series, pie, palette, left, width, bottom, text);
 		}
 		if (pie) {
-			pie(series.get(0).get("values"), palette, left, top, width, bottom - top, size, ink, values);
+			pie(series.get(0).get("values"), palette, left, top, width, bottom - top, text, values);
 		}
 		else {
-			axes(kind.equals("line"), content.get("categories"), series, palette, left, top, width, bottom - top, size, ink,
+			axes(kind.equals("line"), content.get("categories"), series, palette, left, top, width, bottom - top, text,
 					values);
 		}
 	}
@@ -781,7 +840,9 @@ final class PdfExport {
 	}
 
 	private void axes(boolean line, JsonNode categories, JsonNode series, JsonNode palette, float x, float y, float w,
-			float h, float size, Color ink, boolean values) throws IOException {
+			float h, TextStyle text, boolean values) throws IOException {
+		float size = text.size();
+		Color ink = text.color();
 		double min = 0;
 		double max = 0;
 		for (JsonNode item : series) {
@@ -803,7 +864,7 @@ final class PdfExport {
 		int decimals = Math.max(0, (int) -Math.floor(Math.log10(step) + 1e-9));
 		DecimalFormat format = new DecimalFormat(decimals == 0 ? "#,##0" : "#,##0." + "0".repeat(decimals),
 				DecimalFormatSymbols.getInstance(Locale.ROOT));
-		TextStyle tickText = label(size, 400, ink, "right");
+		TextStyle tickText = text.aligned("right");
 		float labels = 0;
 		for (long k = first; k <= last; k++) {
 			labels = Math.max(labels, width(glyphs(format.format(k * step), 0, null, tickText)));
@@ -839,7 +900,7 @@ final class PdfExport {
 			textBox(x, tick - size, labels, size * 2, format.format(k * step), null, tickText);
 		}
 		float slot = (right - left) / categories.size();
-		TextStyle centered = label(size, 400, ink, "center");
+		TextStyle centered = text.aligned("center");
 		for (int i = 0; i < categories.size(); i++) {
 			textBox(left + i * slot, names, slot, size * 1.6f, fit(categories.get(i).asString(), slot, centered), null,
 					centered);
@@ -897,8 +958,10 @@ final class PdfExport {
 	}
 
 	// 첫 계열만 12시에서 시계 방향으로 그린다. 합이 0이면 테두리만 그린다
-	private void pie(JsonNode list, JsonNode palette, float x, float y, float w, float h, float size, Color ink,
-			boolean values) throws IOException {
+	private void pie(JsonNode list, JsonNode palette, float x, float y, float w, float h, TextStyle text, boolean values)
+			throws IOException {
+		float size = text.size();
+		Color ink = text.color();
 		float radius = Math.max(1, Math.min(w, h) / 2);
 		float cx = x + w / 2;
 		float cy = y + h / 2;
@@ -917,7 +980,7 @@ final class PdfExport {
 			return;
 		}
 		double angle = -Math.PI / 2;
-		TextStyle text = label(size, 400, ink, "center");
+		TextStyle center = text.aligned("center");
 		for (int i = 0; i < list.size(); i++) {
 			double share = Math.max(0, list.get(i).asDouble()) / total;
 			if (share <= 0) {
@@ -934,7 +997,7 @@ final class PdfExport {
 			if (values && share >= 0.05) {
 				double middle = angle + sweep / 2;
 				centered(Math.round(share * 100) + "%", cx + radius * 0.65f * (float) Math.cos(middle),
-						cy + radius * 0.65f * (float) Math.sin(middle) - size * 0.6f, size * 1.2f, text);
+						cy + radius * 0.65f * (float) Math.sin(middle) - size * 0.6f, size * 1.2f, center);
 			}
 			angle += sweep;
 		}
@@ -981,25 +1044,31 @@ final class PdfExport {
 
 	// 글
 
-	private record TextStyle(float size, int weight, Color color, String align, float lineHeight, boolean italic,
-			boolean underline, boolean strike, String list, String verticalAlign, float spacing) {
+	private record TextStyle(String family, float size, int weight, Color color, String align, float lineHeight,
+			boolean italic, boolean underline, boolean strike, String list, String verticalAlign, float spacing) {
 
 		static TextStyle of(JsonNode style) {
 			float size = (float) style.get("fontSize").asDouble();
-			return new TextStyle(size, style.get("fontWeight").asInt(), PdfExport.color(style.get("color")),
+			return new TextStyle(style.get("fontFamily").asString(), size, style.get("fontWeight").asInt(),
+					PdfExport.color(style.get("color")),
 					style.get("align").asString(), (float) style.get("lineHeight").asDouble(), flag(style, "italic", false),
 					flag(style, "underline", false), flag(style, "strike", false), string(style, "list", "none"),
 					string(style, "verticalAlign", "top"), number(style, "letterSpacing", 0) * size);
 		}
+
+		TextStyle aligned(String value) {
+			return new TextStyle(family, size, weight, color, value, lineHeight, italic, underline, strike, list,
+					verticalAlign, spacing);
+		}
 	}
 
 	// 차트와 자리 표시처럼 서식 구간이 없는 짧은 글
-	private static TextStyle label(float size, int weight, Color color, String align) {
-		return new TextStyle(size, weight, color, align, 1.3f, false, false, false, "none", "middle", 0);
+	private static TextStyle label(String family, float size, int weight, Color color, String align) {
+		return new TextStyle(family, size, weight, color, align, 1.3f, false, false, false, "none", "middle", 0);
 	}
 
 	// 같은 서식으로 이어 쓰는 글자 묶음의 서식
-	private record Run(Font font, Color color, boolean italic, boolean underline, boolean strike) {
+	private record Run(Font font, Color color, boolean italic, boolean underline, boolean strike, boolean embolden) {
 	}
 
 	private record Glyph(String text, Run run, float advance) {
@@ -1013,10 +1082,30 @@ final class PdfExport {
 
 		private final PDType0Font pdf;
 
+		// 글자 크기에 대한 비율. 기준선 위 높이, 아래 깊이, 밑줄과 취소선 위치, 두 선의 두께다
+		private final float ascent;
+
+		private final float descent;
+
+		private final float underline;
+
+		private final float strike;
+
+		private final float rule;
+
+		// 프로젝트 글꼴은 파일 하나라 굵기를 화면처럼 꾸며 낸다
+		private final boolean single;
+
 		private final Map<Integer, Float> widths = new HashMap<>();
 
-		Font(PDType0Font pdf) {
+		Font(PDType0Font pdf, float ascent, float descent, float underline, float strike, float rule, boolean single) {
 			this.pdf = pdf;
+			this.ascent = ascent;
+			this.descent = descent;
+			this.underline = underline;
+			this.strike = strike;
+			this.rule = rule;
+			this.single = single;
 		}
 
 		// 1000 단위 글자 폭. 글꼴에 없는 글자는 NaN이다
@@ -1045,10 +1134,54 @@ final class PdfExport {
 				// ponytail: 합자 표를 빼고 담는다. PDFBox가 글을 쓸 때마다 합자 규칙을 다시 만들어 30장에 1분이 걸렸다. 합자 차이는 화면과 거의 없다
 				font.getTableMap().remove("GSUB");
 				// 쓰인 글자만 PDF에 담는다
-				fonts[index] = new Font(PDType0Font.load(pdf, font, true));
+				fonts[index] = new Font(PDType0Font.load(pdf, font, true), ASCENT, DESCENT, UNDERLINE, STRIKE, RULE, false);
 			}
 		}
 		return fonts[index];
+	}
+
+	// Pretendard가 아닌 글꼴은 fonts로 받은 파일을 담고, 받지 못하거나 담지 못하면 Pretendard로 그린다
+	private Font font(String family, int weight) throws IOException {
+		if (!family.equals("Pretendard")) {
+			Optional<Font> font = families.get(family);
+			if (font == null) {
+				font = Optional.ofNullable(project(fontFiles.apply(family)));
+				families.put(family, font);
+			}
+			if (font.isPresent()) {
+				return font.get();
+			}
+		}
+		return font(weight);
+	}
+
+	private Font project(byte[] bytes) {
+		if (bytes == null) {
+			return null;
+		}
+		TrueTypeFont font = null;
+		try {
+			boolean open = bytes.length > 4 && bytes[0] == 'O' && bytes[1] == 'T' && bytes[2] == 'T' && bytes[3] == 'O';
+			font = open ? new OTFParser().parse(new RandomAccessReadBuffer(bytes))
+					: new TTFParser().parse(new RandomAccessReadBuffer(bytes));
+			// ponytail: PDFBox 3.0은 CFF 모양의 OTF를 담지 못해 Pretendard로 그린다. PDFBox가 담게 되면 연다
+			if (font instanceof OpenTypeFont otf && otf.isPostScript()) {
+				font.close();
+				return null;
+			}
+			font.getTableMap().remove("GSUB");
+			float unit = font.getUnitsPerEm();
+			Font loaded = new Font(PDType0Font.load(pdf, font, true), font.getHorizontalHeader().getAscender() / unit,
+					-font.getHorizontalHeader().getDescender() / unit, -font.getPostScript().getUnderlinePosition() / unit,
+					font.getOS2Windows().getStrikeoutPosition() / unit, font.getPostScript().getUnderlineThickness() / unit,
+					true);
+			pdf.registerTrueTypeFontForClosing(font);
+			return loaded;
+		}
+		catch (IOException | RuntimeException ex) {
+			IOUtils.closeQuietly(font);
+			return null;
+		}
 	}
 
 	// 글상자 하나를 그린다. 표 칸과 차트 글자도 같은 규칙으로 그린다
@@ -1092,11 +1225,13 @@ final class PdfExport {
 			default -> 0;
 		};
 		// 줄 높이에서 글자 높이를 뺀 나머지를 위아래로 반씩 나눈다
-		float baseline = (lineHeight - (ASCENT + DESCENT) * style.size()) / 2 + ASCENT * style.size();
+		// 줄 높이와 밑줄은 글상자 글꼴의 값을 쓴다. 없는 글자를 Pretendard로 그려도 화면처럼 그대로다
+		Font primary = font(style.family(), style.weight());
+		float baseline = (lineHeight - (primary.ascent + primary.descent) * style.size()) / 2 + primary.ascent * style.size();
 		for (int i = 0; i < lines.size(); i++) {
 			float base = top + i * lineHeight + baseline;
 			if (markers.get(i) != null) {
-				show(glyphs(markers.get(i), 0, null, style), x, base, style);
+				show(glyphs(markers.get(i), 0, null, style), x, base, style, primary);
 			}
 			List<Glyph> line = lines.get(i);
 			int end = line.size();
@@ -1110,7 +1245,7 @@ final class PdfExport {
 				case "right" -> free;
 				default -> 0;
 			};
-			show(line, left, base, style);
+			show(line, left, base, style, primary);
 		}
 	}
 
@@ -1126,11 +1261,17 @@ final class PdfExport {
 			JsonNode range = at == null ? null : at[offset + i];
 			boolean bold = range != null && flag(range, "bold", false);
 			Color color = range != null && range.hasNonNull("color") ? color(range.get("color")) : style.color();
-			Run run = new Run(font(bold ? Math.max(style.weight(), 700) : style.weight()), color,
-					style.italic() || range != null && flag(range, "italic", false),
+			int weight = bold ? Math.max(style.weight(), 700) : style.weight();
+			Font font = font(style.family(), weight);
+			float width = font.width(codePoint);
+			// 프로젝트 글꼴에 없는 글자는 화면처럼 Pretendard로 그린다
+			if (Float.isNaN(width) && font.single) {
+				font = font(weight);
+				width = font.width(codePoint);
+			}
+			Run run = new Run(font, color, style.italic() || range != null && flag(range, "italic", false),
 					style.underline() || range != null && flag(range, "underline", false),
-					style.strike() || range != null && flag(range, "strike", false));
-			float width = run.font().width(codePoint);
+					style.strike() || range != null && flag(range, "strike", false), font.single && weight >= 600);
 			if (!Float.isNaN(width)) {
 				glyphs.add(new Glyph(Character.toString(codePoint), run, width / 1000 * style.size() + style.spacing()));
 			}
@@ -1193,7 +1334,7 @@ final class PdfExport {
 	}
 
 	// 같은 서식이 이어지는 글자를 한 번에 쓴다. 글자로 넣어 선택과 검색이 된다
-	private void show(List<Glyph> line, float x, float baseline, TextStyle style) throws IOException {
+	private void show(List<Glyph> line, float x, float baseline, TextStyle style, Font primary) throws IOException {
 		for (int i = 0; i < line.size();) {
 			Run run = line.get(i).run();
 			StringBuilder text = new StringBuilder();
@@ -1204,6 +1345,14 @@ final class PdfExport {
 				width += line.get(j).advance();
 			}
 			Color color = paint(run.color());
+			if (run.embolden()) {
+				// 크롬처럼 글자 크기의 1/24에서 1/32 두께로 테두리를 더해 굵게 만든다
+				float ratio = 1 / 24f + Math.clamp((style.size() - 9) / 27, 0, 1) * (1 / 32f - 1 / 24f);
+				out.saveGraphicsState();
+				out.setRenderingMode(RenderingMode.FILL_STROKE);
+				out.setStrokingColor(color);
+				out.setLineWidth(style.size() * ratio);
+			}
 			out.beginText();
 			out.setFont(run.font().pdf, style.size());
 			out.setNonStrokingColor(color);
@@ -1212,19 +1361,22 @@ final class PdfExport {
 			out.setTextMatrix(new Matrix(1, 0, run.italic() ? ITALIC : 0, -1, x, baseline));
 			out.showText(text.toString());
 			out.endText();
+			if (run.embolden()) {
+				out.restoreGraphicsState();
+			}
 			if (run.underline()) {
-				rule(x, baseline + UNDERLINE * style.size(), width, style.size());
+				rule(x, baseline + primary.underline * style.size(), width, primary.rule * style.size());
 			}
 			if (run.strike()) {
-				rule(x, baseline - STRIKE * style.size(), width, style.size());
+				rule(x, baseline - primary.strike * style.size(), width, primary.rule * style.size());
 			}
 			x += width;
 			i = j;
 		}
 	}
 
-	private void rule(float x, float y, float width, float size) throws IOException {
-		out.addRect(x, y - RULE * size / 2, width, RULE * size);
+	private void rule(float x, float y, float width, float thickness) throws IOException {
+		out.addRect(x, y - thickness / 2, width, thickness);
 		out.fill();
 	}
 
