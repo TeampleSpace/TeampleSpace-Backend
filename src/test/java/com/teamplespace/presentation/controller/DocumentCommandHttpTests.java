@@ -414,7 +414,7 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		String elements = "/slides/" + source + "/elements";
 		String png = image(owner, project, "image/png", picture("png"));
 
-		// 같은 묶음 둘, 혼자인 묶음 하나, 같은 쌓임 값의 요소, 이미지, 표, 지운 요소를 둔다
+		// 같은 묶음 둘, 혼자인 묶음 하나, 같은 쌓임 값의 요소, 이미지, 표, 차트, 지운 요소를 둔다
 		String pair = UUID.randomUUID().toString();
 		for (int index = 0; index < 4; index++) {
 			ObjectNode shape = json.createObjectNode();
@@ -435,6 +435,9 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		owner.request("POST", elements, imageElement(png), 200, UUID.randomUUID().toString());
 		owner.request("POST", elements, tableElement(grid(2, 3, "칸"), "{\"fontFamily\":\"Pretendard\",\"fontSize\":20,"
 				+ "\"color\":\"#141820\",\"borderColor\":null,\"borderWidth\":1}"), 200, UUID.randomUUID().toString());
+		owner.request("POST", elements, chartElement("{\"kind\":\"pie\",\"categories\":[\"가\"],\"series\":[{\"name\":\"값\","
+				+ "\"values\":[1]}]}", "{\"fontFamily\":\"Pretendard\",\"fontSize\":18,\"color\":\"#141820\",\"palette\":[\"#285BDD\"]}"),
+				200, UUID.randomUUID().toString());
 		ObjectNode doomed = textElement();
 		String doomedId = doomed.get("element").get("id").asString();
 		owner.request("POST", elements, doomed, 200, UUID.randomUUID().toString());
@@ -492,7 +495,8 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		}
 		assertThat(groups).hasSize(2);
 		assertThat(new java.util.HashSet<>(groups.values())).hasSize(2);
-		assertThat(duplicate.get("elements").valueStream().filter(e -> e.get("type").asString().equals("table"))).hasSize(1);
+		assertThat(duplicate.get("elements").valueStream().map(e -> e.get("type").asString()).filter(List.of("table", "chart")::contains))
+			.containsExactlyInAnyOrder("table", "chart");
 		JsonNode after = presentation(owner, project);
 		assertThat(ContractSchemas.validate("document.schema.json#/$defs/Presentation", after.toString())).isEmpty();
 		assertThat(after.get("slides").get(2)).isEqualTo(duplicate);
@@ -1101,6 +1105,114 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		JsonNode after = presentation(owner, project);
 		assertThat(ids(after.get("slides").get(1).get("elementIds"))).doesNotContain(table.get("id").asString());
 		assertThat(ContractSchemas.validate("document.schema.json", after.toString())).isEmpty();
+	}
+
+	// 막대, 꺾은선, 원 차트가 저장되고 알려진다. 항목 수와 값 범위가 맞지 않으면 받지 않는다
+	@Test
+	void chartsAreStoredAndBadChartsAreRefused() throws Exception {
+		Browser owner = signup("차트 소유자");
+		Browser member = signup("차트 팀원");
+		String project = createProject(owner, "슬라이드 차트");
+		join(owner, member, project);
+		JsonNode slide = presentation(owner, project).get("slides").get(1);
+		String path = "/slides/" + slide.get("id").asString() + "/elements";
+		String cursor = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("eventCursor").asString();
+		String style = """
+				{"fontFamily":"Pretendard","fontSize":18,"color":"#141820","palette":["#285BDD","#E8611F"],
+				 "showLegend":false,"showValues":true,"opacity":0.8,"locked":true}""";
+		List<String> kinds = List.of("""
+				{"kind":"bar","title":"주간 응답","categories":["1주","2주","3주"],
+				 "series":[{"name":"찬성","values":[42,55.5,-3]},{"name":"","values":[0,1e3,999999999999.99]}]}""", """
+				{"kind":"line","categories":["월"],"series":[{"name":"방문","values":[-999999999999]}]}""", """
+				{"kind":"pie","categories":["가","나"],"series":[{"name":"비율","values":[0,0]},{"name":"무시","values":[-5,-6]}]}""");
+		List<JsonNode> charts = new ArrayList<>();
+		for (String content : kinds) {
+			ObjectNode create = chartElement(content, style);
+			assertValid("ElementCreateRequest", create);
+			JsonNode chart = owner.request("POST", path, create, 200, UUID.randomUUID().toString()).get("resource");
+			assertThat(chart.get("content")).isEqualTo(json.readTree(content));
+			assertThat(chart.get("style")).isEqualTo(json.readTree(style));
+			assertThat(ContractSchemas.validate("document.schema.json#/$defs/Element", chart.toString())).isEmpty();
+			charts.add(chart);
+		}
+		// 항목 20개와 계열 6개는 받는다
+		String row = "[" + String.join(",", Collections.nCopies(20, "1")) + "]";
+		owner.request("POST", path, chartElement("{\"kind\":\"bar\",\"categories\":["
+				+ String.join(",", Collections.nCopies(20, "\"" + "가".repeat(50) + "\"")) + "],\"series\":["
+				+ String.join(",", Collections.nCopies(6, "{\"name\":\"" + "나".repeat(50) + "\",\"values\":" + row + "}")) + "]}", style),
+				200, UUID.randomUUID().toString());
+
+		// 항목과 계열 수, 값 수, 수가 아닌 값, 1조 이상, 원 차트의 음수, 글 길이, 모르는 종류와 키는 받지 않는다
+		String series = "\"series\":[{\"name\":\"값\",\"values\":[1]}]";
+		String one = "{\"kind\":\"bar\",\"categories\":[\"가\"]," + series;
+		for (String bad : List.of("{\"kind\":\"donut\",\"categories\":[\"가\"]," + series + "}",
+				"{\"categories\":[\"가\"]," + series + "}", "{\"kind\":\"bar\",\"categories\":[]," + series + "}",
+				"{\"kind\":\"bar\",\"categories\":[" + String.join(",", Collections.nCopies(21, "\"가\"")) + "],\"series\":[{\"name\":\"값\",\"values\":"
+						+ "[" + String.join(",", Collections.nCopies(21, "1")) + "]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"\"]," + series + "}",
+				"{\"kind\":\"bar\",\"categories\":[\"" + "가".repeat(51) + "\"]," + series + "}",
+				"{\"kind\":\"bar\",\"categories\":[1]," + series + "}", "{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[" + String.join(",", Collections.nCopies(7, "{\"name\":\"값\",\"values\":[1]}")) + "]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"name\":\"값\",\"values\":[1,2]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"name\":\"값\",\"values\":[\"1\"]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"name\":\"값\",\"values\":[null]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"name\":\"값\",\"values\":[1e12]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"name\":\"값\",\"values\":[-1000000000000]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"name\":\"값\",\"values\":[1e400]}]}",
+				"{\"kind\":\"pie\",\"categories\":[\"가\",\"나\"],\"series\":[{\"name\":\"값\",\"values\":[3,-1]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"name\":\"" + "나".repeat(51) + "\",\"values\":[1]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"values\":[1]}]}",
+				"{\"kind\":\"bar\",\"categories\":[\"가\"],\"series\":[{\"name\":\"값\",\"values\":[1],\"color\":\"#285BDD\"}]}",
+				one + ",\"title\":\"" + "제".repeat(101) + "\"}", one + ",\"legend\":true}")) {
+			owner.request("POST", path, chartElement(bad, style), 422, UUID.randomUUID().toString());
+		}
+		for (String bad : List.of("\"palette\":[]", "\"palette\":[" + String.join(",", Collections.nCopies(13, "\"#285BDD\"")) + "]",
+				"\"palette\":[\"blue\"]", "\"palette\":\"#285BDD\"", "\"showLegend\":\"yes\"", "\"showValues\":1",
+				"\"fontSize\":401", "\"fill\":\"#FFFFFF\"")) {
+			ObjectNode wrong = (ObjectNode) json.readTree(style);
+			wrong.setAll((ObjectNode) json.readTree("{" + bad + "}"));
+			owner.request("POST", path, chartElement(kinds.get(0), wrong.toString()), 422, UUID.randomUUID().toString());
+		}
+		ObjectNode missing = (ObjectNode) json.readTree(style);
+		missing.remove("palette");
+		owner.request("POST", path, chartElement(kinds.get(0), missing.toString()), 422, UUID.randomUUID().toString());
+
+		// 종류만 원 차트로 바꾸는 수정도 보낸 content 안에서 판정한다
+		JsonNode bar = charts.get(0);
+		ObjectNode patch = shapePatch(bar);
+		((ObjectNode) patch.get("patch")).set("content", json.readTree(kinds.get(0).replace("\"bar\"", "\"pie\"")));
+		owner.request("PATCH", path + "/" + bar.get("id").asString(), patch, 422, UUID.randomUUID().toString());
+		JsonNode edited = json.readTree(kinds.get(0).replace("\"bar\"", "\"line\"").replace("-3", "7"));
+		patch.put("clientMutationId", UUID.randomUUID().toString());
+		((ObjectNode) patch.get("patch")).set("content", edited);
+		JsonNode saved = owner.request("PATCH", path + "/" + bar.get("id").asString(), patch, 200, UUID.randomUUID().toString());
+		assertThat(saved.get("resource").get("content")).isEqualTo(edited);
+		JsonNode event = json.readTree(messages(member.lines("/projects/" + project + "/events", Map.of("Last-Event-ID", cursor)),
+				saved.get("eventId").asString()).stream().filter(m -> m.get("id").equals(saved.get("eventId").asString()))
+			.findFirst().orElseThrow().get("data"));
+		assertThat(event.get("payload").get("resource").get("content")).isEqualTo(edited);
+		JsonNode elements = member.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation").get("slides")
+			.get(1).get("elements");
+		assertThat(find(elements, bar).get("content")).isEqualTo(edited);
+		assertThat(find(elements, charts.get(2)).get("content")).isEqualTo(json.readTree(kinds.get(2)));
+		String after = jdbc.sql("SELECT CAST(JSON_EXTRACT(after_state, '$.content') AS CHAR) FROM change_targets WHERE change_id = UUID_TO_BIN(?)")
+			.param(saved.get("changeId").asString()).query(String.class).single();
+		assertThat(json.readTree(after)).isEqualTo(edited);
+
+		ObjectNode delete = json.createObjectNode();
+		delete.put("generation", 1);
+		delete.put("baseVersion", saved.get("elementVersion").asLong());
+		delete.put("clientMutationId", UUID.randomUUID().toString());
+		owner.request("DELETE", path + "/" + bar.get("id").asString(), delete, 200, UUID.randomUUID().toString());
+		JsonNode document = presentation(owner, project);
+		assertThat(ids(document.get("slides").get(1).get("elementIds"))).doesNotContain(bar.get("id").asString());
+		assertThat(ContractSchemas.validate("document.schema.json", document.toString())).isEmpty();
+	}
+
+	private ObjectNode chartElement(String content, String style) throws Exception {
+		ObjectNode body = shapeElement(content, style);
+		((ObjectNode) body.get("element")).put("type", "chart");
+		return body;
 	}
 
 	private ObjectNode tableElement(String content, String style) throws Exception {

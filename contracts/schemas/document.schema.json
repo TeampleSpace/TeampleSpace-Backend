@@ -129,7 +129,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
         "slideId": { "$ref": "#/$defs/Uuid" },
-        "type": { "description": "모르는 종류는 자리만 표시한다", "enum": ["text", "shape", "image", "table"] },
+        "type": { "description": "모르는 종류는 자리만 표시한다", "enum": ["text", "shape", "image", "table", "chart"] },
         "version": { "$ref": "#/$defs/Version" },
         "geometry": { "$ref": "#/$defs/Geometry" },
         "content": { "type": "object" },
@@ -177,6 +177,15 @@
             "properties": {
               "content": { "$ref": "#/$defs/TableContent" },
               "style": { "$ref": "#/$defs/TableStyle" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "chart" } } },
+          "then": {
+            "properties": {
+              "content": { "$ref": "#/$defs/ChartContent" },
+              "style": { "$ref": "#/$defs/ChartStyle" }
             }
           }
         }
@@ -397,6 +406,57 @@
         "align": { "description": "없으면 left", "enum": ["left", "center", "right"] },
         "verticalAlign": { "description": "없으면 top", "enum": ["top", "middle", "bottom"] },
         "lineHeight": { "description": "글자 크기에 대한 배수", "type": "number", "exclusiveMinimum": 0 },
+        "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
+        "shadow": { "$ref": "#/$defs/Shadow" },
+        "locked": { "description": "화면에서 선택과 이동을 막는다. 서버는 저장만 하고 잠긴 요소의 수정도 받는다. 없으면 false", "type": "boolean" },
+        "groupId": { "$ref": "#/$defs/GroupId" },
+        "flipX": { "description": "좌우 뒤집기. 없으면 false", "type": "boolean" },
+        "flipY": { "description": "상하 뒤집기. 없으면 false", "type": "boolean" }
+      }
+    },
+    "ChartContent": {
+      "description": "차트. 계열마다 values 수가 categories 수와 같아야 한다. pie는 첫 계열만 그리고 그 값이 모두 0 이상이어야 한다. 다른 계열도 받아 저장하지만 그리지 않는다. 첫 계열 값이 모두 0인 pie도 받고 화면은 빈 원으로 그린다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "categories", "series"],
+      "properties": {
+        "kind": { "enum": ["bar", "line", "pie"] },
+        "categories": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": { "description": "글자 수(코드 포인트)로 센다", "type": "string", "minLength": 1, "maxLength": 50 }
+        },
+        "series": { "type": "array", "minItems": 1, "maxItems": 6, "items": { "$ref": "#/$defs/ChartSeries" } },
+        "title": { "description": "글자 수로 센다", "type": "string", "maxLength": 100 }
+      }
+    },
+    "ChartSeries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "values"],
+      "properties": {
+        "name": { "description": "글자 수로 센다", "type": "string", "maxLength": 50 },
+        "values": {
+          "description": "categories와 같은 순서와 수",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": { "description": "유한한 수이고 절댓값이 1조 미만이다", "type": "number", "exclusiveMinimum": -1000000000000, "exclusiveMaximum": 1000000000000 }
+        }
+      }
+    },
+    "ChartStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fontFamily", "fontSize", "color", "palette"],
+      "properties": {
+        "fontFamily": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fontSize": { "description": "캔버스 단위", "type": "number", "exclusiveMinimum": 0, "maximum": 400 },
+        "color": { "description": "축과 범례 글자색", "$ref": "#/$defs/Color" },
+        "palette": { "description": "계열 순서대로 쓰고 모자라면 처음부터 다시 쓴다. pie는 항목 순서대로 쓴다", "type": "array", "minItems": 1, "maxItems": 12, "items": { "$ref": "#/$defs/Color" } },
+        "showLegend": { "description": "없으면 true", "type": "boolean" },
+        "showValues": { "description": "없으면 false", "type": "boolean" },
         "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
         "shadow": { "$ref": "#/$defs/Shadow" },
         "locked": { "description": "화면에서 선택과 이동을 막는다. 서버는 저장만 하고 잠긴 요소의 수정도 받는다. 없으면 false", "type": "boolean" },

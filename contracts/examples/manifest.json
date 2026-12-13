@@ -225,6 +225,16 @@
     "valid": true
   },
   {
+    "example": "element-chart.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": true
+  },
+  {
+    "example": "invalid/element-chart-palette-too-long.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": false
+  },
+  {
     "example": "invalid/element-table-merged-cell.json",
     "schema": "document.schema.json#/$defs/Element",
     "valid": false
