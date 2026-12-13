@@ -88,6 +88,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 편집기, 최초 생성 결과, 파일 출력이 같은 형식을 쓴다.
 
 - 발표 문서는 `slideIds`로 순서를, `slides`로 내용을 가진다. 슬라이드도 `elementIds`와 `elements`를 가진다
+- 슬라이드의 선택 항목 `background`는 단색 `{ type: color, color }`, 그라디언트 `{ type: gradient, startColor, endColor, angle }`, 이미지 `{ type: image, fileObjectId, url, fit }` 가운데 하나다. 그라디언트는 도형의 `gradient`와 같은 뜻이다. 이미지의 `url`은 서버가 정하고 `fit`은 `cover` 또는 `contain`이며 없으면 `cover`로 본다. 배경은 모든 요소 아래에 그린다. 정하지 않은 슬라이드에는 항목이 없다
 - 요소 종류는 `text`, `shape`, `image`이고 종류에 따라 `content`와 `style`이 정해진다
 - 도형의 선택 항목 `style.gradient`는 시작 색 `startColor`, 끝 색 `endColor`, 각도 `angle`로 선형 그라디언트를 지정한다. 각도는 CSS와 같이 위쪽이 0도, 오른쪽이 90도이며 0에서 360까지 허용한다. 이 항목이 있으면 `fill`보다 우선하고 생략하면 기존 단색 또는 채우기 없음을 사용한다
 - 박스의 `style.cornerRadius`는 캔버스 픽셀 단위다. 화면에서 보이는 반경은 짧은 변의 절반까지다. 모든 도형에 받지만 그릴 때는 사각형과 말풍선만 쓴다
@@ -188,6 +189,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 슬라이드 목록이 바뀌면 `presentationVersion`과 `orderVersion`이 함께 1씩 오른다. 요소가 생기거나 지워지면 그 슬라이드의 `slideVersion`과 `presentationVersion`이 1씩 오른다
 - 삭제는 표시만 남긴다. 지운 슬라이드와 요소는 스냅샷에 나오지 않고 `tombstone`의 `version`은 지울 때 올린 버전이다. 지운 슬라이드에 있던 요소와 지운 요소의 수정은 `VERSION_CONFLICT`다
 - 마지막 남은 슬라이드는 지울 수 없고 `VALIDATION_FAILED`다
+- 슬라이드 수정 `PATCH /v1/slides/{slideId}`는 `SlideUpdateRequest`로 `patch.background`만 바꾼다. null이면 배경을 지운다. `generation`만 비교하고 슬라이드 버전은 비교하지 않아 마지막 저장이 이긴다. 저장하면 `slideVersion`과 `presentationVersion`이 1씩 오르고 같은 값을 다시 저장해도 오른다. 응답에는 바뀐 뒤의 `background`(지웠으면 null)와 `slideVersion`, `presentationVersion`, `generation`이 담긴다. 이미지 배경은 요소 이미지와 같이 그 프로젝트의 PNG, JPEG, WebP 파일만 되고 `url`을 보내면 `VALIDATION_FAILED`다. 변경 이력에는 남지 않는다
 - 요소 추가는 내용과 스타일을 요소 종류에 맞게 검증한다. 글상자 글은 2000자, 글꼴 이름은 100자, 글자 크기는 400, 이미지 설명은 255자까지다. `content`와 `style`은 각각 JSON으로 64KB까지다. 넘으면 추가와 수정 모두 `VALIDATION_FAILED`다. 슬라이드 하나에 요소는 200개까지이고 넘는 추가는 `VALIDATION_FAILED`와 `fieldErrors`의 `element`, `LIMIT_EXCEEDED`다. 이미지는 그 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓을 수 있고 GIF와 다른 프로젝트 파일은 `VALIDATION_FAILED`다. 올리기와 받기는 메모 이미지와 같은 주소를 쓴다
 - 발표 생성은 슬라이드의 근거 자료 중 첫 이미지 파일 자료를 그 슬라이드에 놓고 `materialId`를 담는다. 이 슬라이드는 글과 도형의 가로 폭을 줄여 오른쪽에 4:3 칸(x 896, y 240, 320x240)을 비우고 이미지는 칸 가운데에 비율을 지켜 놓인다. 글이 길어 줄인 폭에 들어가지 않으면 원래 폭으로 만들고 빈 자리를 찾는다. 캔버스를 덮는 배경 말고는 글상자, 도형과 겹치지 않으며 자리가 없거나 놓지 못하면 이미지 없이 만들고 생성은 실패하지 않는다
 - 지워지는 요소의 열린 편집 묶음은 닫는다
@@ -200,6 +202,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 - 요소 변경 이벤트의 `payload`는 요소 수정 응답과 같은 항목을 쓴다. 응답과 이벤트 중 어느 쪽이 먼저 와도 같은 `clientMutationId`와 버전으로 한 번만 반영한다. 이미 가진 것보다 오래된 요소 버전은 버린다
 - 문서 버전을 올리는 이벤트는 `presentationVersion`과 `generation`을 싣는다. 받은 `presentationVersion`이 알고 있는 값보다 2 이상 크면 중간 변경을 놓친 것이므로 동기화 스냅샷을 다시 읽는다
 - 요소 추가도 `element.updated`로 전달한다. 모르는 요소면 `resource`의 `slideId`가 가리키는 슬라이드에 더한다. 요소 삭제는 `element.deleted`와 `tombstone`이다
+- `slide.updated`는 슬라이드 수정 응답과 같은 항목을 `payload`에 싣고 `resourceId`가 슬라이드, `resourceVersion`이 새 슬라이드 버전이다. 받는 쪽은 그 슬라이드의 배경을 `payload.background`로 바꾸고 null이면 지운다
 - `slide.created`, `slide.deleted`, `slide.order.updated`의 `payload`는 해당 응답과 같은 항목을 쓰고 바뀐 뒤의 전체 순서 `slideIds`를 싣는다. 받는 쪽은 자기 목록을 이 순서로 맞춘다
 - 변경 묶음 이벤트의 `payload`는 `changeId`와 `groupState`다
 - `presence.updated`는 일시적인 커서 표시라 SSE `id` 없이 오고 다시 받을 수 있다고 보장하지 않는다. `data`는 `PresenceUpdated` 형식으로 나를 뺀 팀원의 현재 커서 전체 목록이며, 목록이 바뀔 때만 온다. 목록에 없는 팀원의 커서는 지운다
@@ -235,6 +238,7 @@ const validateError = ajv.getSchema("api.schema.json#/$defs/ErrorResponse");
 | 슬라이드 추가 | `POST /v1/presentations/{presentationId}/slides` | `SlideCreateRequest`, `MutationResponse` | 구현 | 4단계 |
 | 슬라이드 삭제 | `DELETE /v1/slides/{slideId}` | `SlideDeleteRequest`, `MutationResponse` | 구현. 마지막 슬라이드는 지울 수 없다 | 4단계 |
 | 슬라이드 순서 변경 | `PUT /v1/presentations/{presentationId}/slide-order` | `SlideOrderRequest`, `MutationResponse` | 구현 | 4단계 |
+| 슬라이드 수정 | `PATCH /v1/slides/{slideId}` | `SlideUpdateRequest`, `MutationResponse` | 구현. 배경만 바꾼다. 세대만 비교하고 마지막 저장이 이긴다 | 4단계 |
 | AI 수정 제안 | `POST /v1/slides/{slideId}/ai-revision-jobs` | `SlideRevisionRequest`, `Job`, `SlideRevisionResult` | 구현. 슬라이드의 텍스트 요소 글만 고친 제안을 작업 결과에 담는다. 적용 전에는 문서를 바꾸지 않는다. 같은 슬라이드에 진행 중인 수정이 있으면 `REQUEST_IN_PROGRESS`다. 새 작업은 사용자마다 한 시간에 20번까지이고 넘으면 `RATE_LIMITED`와 `Retry-After`다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.aiRevision`이 false다 | 4단계 |
 | AI 수정 적용 | `POST /v1/ai-proposals/{proposalId}/apply` | `SlideRevisionApplied` | 구현. 제안 식별자는 작업 식별자다. 요청자만 적용한다. 모든 대상이 기준 버전 그대로일 때만 요소 수정 경로로 한 번에 반영하고, 하나라도 바뀌었으면 아무것도 바꾸지 않고 `VERSION_CONFLICT`다 | 4단계 |
 | 발표 대본 생성 | `POST /v1/presentations/{presentationId}/script-jobs` | `Job`, `PresentationScriptResult` | 구현. 본문 없음. 발표 전체의 슬라이드별 키워드 3개에서 6개와 전환 멘트 한 줄을 만든다. 진행 중인 작업이 있으면 그 작업을 돌려준다. 제공자가 꺼져 있으면 `SERVICE_UNAVAILABLE`이고 `featureFlags.presentationScript`가 false다 | 4단계 |

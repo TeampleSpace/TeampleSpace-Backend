@@ -138,6 +138,9 @@ public class ProjectEvents {
 		if (payload.has("elementVersion")) {
 			event.put("resourceVersion", payload.get("elementVersion").asLong());
 		}
+		else if (type.equals("slide.updated")) {
+			event.put("resourceVersion", payload.get("slideVersion").asLong());
+		}
 		if (payload.has("presentationVersion")) {
 			event.put("presentationVersion", payload.get("presentationVersion").asLong());
 		}

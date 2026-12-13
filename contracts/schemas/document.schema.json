@@ -69,6 +69,7 @@
         "generation": { "$ref": "#/$defs/Version" },
         "version": { "$ref": "#/$defs/Version" },
         "layoutId": { "type": ["string", "null"], "maxLength": 64 },
+        "background": { "$ref": "#/$defs/SlideBackground" },
         "elementIds": {
           "type": "array",
           "items": { "$ref": "#/$defs/Uuid" },
@@ -78,6 +79,47 @@
           "type": "array",
           "items": { "$ref": "#/$defs/Element" }
         }
+      }
+    },
+    "SlideBackground": {
+      "description": "슬라이드 배경. 모든 요소 아래에 그린다. 정하지 않은 슬라이드에는 항목이 없다",
+      "oneOf": [
+        { "$ref": "#/$defs/ColorBackground" },
+        { "$ref": "#/$defs/GradientBackground" },
+        { "$ref": "#/$defs/ImageBackground" }
+      ]
+    },
+    "ColorBackground": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "color"],
+      "properties": {
+        "type": { "const": "color" },
+        "color": { "$ref": "#/$defs/Color" }
+      }
+    },
+    "GradientBackground": {
+      "description": "도형의 gradient와 같은 뜻이다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "startColor", "endColor", "angle"],
+      "properties": {
+        "type": { "const": "gradient" },
+        "startColor": { "$ref": "#/$defs/Color" },
+        "endColor": { "$ref": "#/$defs/Color" },
+        "angle": { "type": "number", "minimum": 0, "maximum": 360 }
+      }
+    },
+    "ImageBackground": {
+      "description": "이 프로젝트에 올린 PNG, JPEG, WebP 파일. url은 서버가 정하고 요소 이미지와 같은 주소다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "fileObjectId", "url"],
+      "properties": {
+        "type": { "const": "image" },
+        "fileObjectId": { "$ref": "#/$defs/Uuid" },
+        "url": { "type": "string" },
+        "fit": { "description": "없으면 cover", "enum": ["cover", "contain"] }
       }
     },
     "Element": {
