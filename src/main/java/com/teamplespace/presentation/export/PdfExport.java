@@ -2,7 +2,6 @@ package com.teamplespace.presentation.export;
 
 import java.awt.Color;
 import java.awt.geom.AffineTransform;
-import java.awt.geom.PathIterator;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -109,7 +108,7 @@ final class PdfExport {
 	// 묶음 그림의 범위. 캔버스 좌표다
 	private PDRectangle canvas;
 
-	// 그림자를 그리는 동안에는 모든 색을 이 색으로 칠한다
+	// 그림자 가림막을 그리는 동안에는 모든 색을 이 색(흰색)으로 칠한다
 	private Color shadow;
 
 	private PdfExport(PDDocument pdf, Function<String, byte[]> images) {
@@ -200,12 +199,31 @@ final class PdfExport {
 		JsonNode drop = style.get("shadow");
 		group(number(style, "opacity", 1), () -> {
 			if (drop != null && !drop.isNull()) {
-				// 번짐은 그리지 않고 같은 모양을 그림자 색으로 옮겨 그린다
-				group((float) drop.get("opacity").asDouble(), () -> draw(element, color(drop.get("color")),
+				// 번짐은 그리지 않고 같은 모양을 옮겨 그림자 색으로 칠한다
+				shadow(color(drop.get("color")), (float) drop.get("opacity").asDouble(), () -> draw(element, Color.WHITE,
 						(float) drop.get("offsetX").asDouble(), (float) drop.get("offsetY").asDouble()));
 			}
 			draw(element, null, 0, 0);
 		});
+	}
+
+	// 모양을 흰색으로 그린 가림막 사이로 그림자 색을 한 겹 칠한다. 가림막 안의 글은 복사와 검색에 잡히지 않는다
+	private void shadow(Color color, float alpha, Drawing shape) throws IOException {
+		PDAppearanceStream mask = form(shape);
+		mask.getCOSObject().getCOSDictionary(COSName.GROUP).setItem(COSName.CS, COSName.DEVICERGB);
+		COSDictionary softMask = new COSDictionary();
+		softMask.setItem(COSName.TYPE, COSName.MASK);
+		softMask.setItem(COSName.S, COSName.LUMINOSITY);
+		softMask.setItem(COSName.G, mask);
+		PDExtendedGraphicsState state = new PDExtendedGraphicsState();
+		state.getCOSObject().setItem(COSName.SMASK, softMask);
+		state.setNonStrokingAlphaConstant(alpha);
+		out.saveGraphicsState();
+		out.setGraphicsStateParameters(state);
+		out.setNonStrokingColor(color);
+		out.addRect(canvas.getLowerLeftX(), canvas.getLowerLeftY(), canvas.getWidth(), canvas.getHeight());
+		out.fill();
+		out.restoreGraphicsState();
 	}
 
 	private interface Drawing {
@@ -220,6 +238,15 @@ final class PdfExport {
 			drawing.run();
 			return;
 		}
+		PDAppearanceStream form = form(drawing);
+		out.saveGraphicsState();
+		out.setGraphicsStateParameters(alpha(alpha));
+		out.drawForm(form);
+		out.restoreGraphicsState();
+	}
+
+	// 캔버스 좌표의 묶음 그림을 만든다
+	private PDAppearanceStream form(Drawing drawing) throws IOException {
 		PDAppearanceStream form = new PDAppearanceStream(pdf);
 		form.setResources(new PDResources());
 		form.setBBox(canvas);
@@ -235,10 +262,7 @@ final class PdfExport {
 		finally {
 			out = page;
 		}
-		out.saveGraphicsState();
-		out.setGraphicsStateParameters(alpha(alpha));
-		out.drawForm(form);
-		out.restoreGraphicsState();
+		return form;
 	}
 
 	private void draw(JsonNode element, Color tint, float dx, float dy) throws IOException {
@@ -794,43 +818,6 @@ final class PdfExport {
 	}
 
 	// 같은 서식이 이어지는 글자를 한 번에 쓴다. 글자로 넣어 선택과 검색이 된다
-	// 그림자 글자는 모양만 칠해 복사와 검색에 두 번 잡히지 않게 한다. 글꼴의 2차 곡선은 3차 곡선으로 옮긴다
-	private void outline(List<Glyph> glyphs, float x, float baseline, float size) throws IOException {
-		float[] p = new float[6];
-		for (Glyph glyph : glyphs) {
-			PDType0Font font = glyph.run().font().pdf;
-			byte[] code = font.encode(glyph.text());
-			AffineTransform place = new AffineTransform(1, 0, glyph.run().italic() ? ITALIC : 0, -1, x, baseline);
-			place.scale(size / 1000, size / 1000);
-			float startX = 0, startY = 0, lastX = 0, lastY = 0;
-			for (PathIterator it = font.getNormalizedPath(((code[0] & 0xFF) << 8) | (code[1] & 0xFF)).getPathIterator(place);
-					!it.isDone(); it.next()) {
-				switch (it.currentSegment(p)) {
-					case PathIterator.SEG_MOVETO -> {
-						out.moveTo(p[0], p[1]);
-						startX = lastX = p[0];
-						startY = lastY = p[1];
-					}
-					case PathIterator.SEG_LINETO -> out.lineTo(lastX = p[0], lastY = p[1]);
-					case PathIterator.SEG_QUADTO -> {
-						out.curveTo(lastX + (p[0] - lastX) * 2 / 3, lastY + (p[1] - lastY) * 2 / 3, p[2] + (p[0] - p[2]) * 2 / 3,
-								p[3] + (p[1] - p[3]) * 2 / 3, p[2], p[3]);
-						lastX = p[2];
-						lastY = p[3];
-					}
-					case PathIterator.SEG_CUBICTO -> out.curveTo(p[0], p[1], p[2], p[3], lastX = p[4], lastY = p[5]);
-					default -> {
-						out.closePath();
-						lastX = startX;
-						lastY = startY;
-					}
-				}
-			}
-			x += glyph.advance();
-		}
-		out.fill();
-	}
-
 	private void show(List<Glyph> line, float x, float baseline, TextStyle style) throws IOException {
 		for (int i = 0; i < line.size();) {
 			Run run = line.get(i).run();
@@ -842,20 +829,14 @@ final class PdfExport {
 				width += line.get(j).advance();
 			}
 			Color color = paint(run.color());
-			if (shadow != null) {
-				out.setNonStrokingColor(color);
-				outline(line.subList(i, j), x, baseline, style.size());
-			}
-			else {
-				out.beginText();
-				out.setFont(run.font().pdf, style.size());
-				out.setNonStrokingColor(color);
-				out.setCharacterSpacing(style.spacing());
-				// 뒤집힌 좌표에서 글자가 바로 서도록 글자만 다시 뒤집는다
-				out.setTextMatrix(new Matrix(1, 0, run.italic() ? ITALIC : 0, -1, x, baseline));
-				out.showText(text.toString());
-				out.endText();
-			}
+			out.beginText();
+			out.setFont(run.font().pdf, style.size());
+			out.setNonStrokingColor(color);
+			out.setCharacterSpacing(style.spacing());
+			// 뒤집힌 좌표에서 글자가 바로 서도록 글자만 다시 뒤집는다
+			out.setTextMatrix(new Matrix(1, 0, run.italic() ? ITALIC : 0, -1, x, baseline));
+			out.showText(text.toString());
+			out.endText();
 			if (run.underline()) {
 				rule(x, baseline + UNDERLINE * style.size(), width, style.size());
 			}
