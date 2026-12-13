@@ -129,7 +129,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
         "slideId": { "$ref": "#/$defs/Uuid" },
-        "type": { "enum": ["text", "shape", "image"] },
+        "type": { "description": "모르는 종류는 자리만 표시한다", "enum": ["text", "shape", "image", "table"] },
         "version": { "$ref": "#/$defs/Version" },
         "geometry": { "$ref": "#/$defs/Geometry" },
         "content": { "type": "object" },
@@ -168,6 +168,15 @@
             "properties": {
               "content": { "$ref": "#/$defs/ImageContent" },
               "style": { "$ref": "#/$defs/ImageStyle" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "table" } } },
+          "then": {
+            "properties": {
+              "content": { "$ref": "#/$defs/TableContent" },
+              "style": { "$ref": "#/$defs/TableStyle" }
             }
           }
         }
@@ -334,6 +343,60 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
+        "shadow": { "$ref": "#/$defs/Shadow" },
+        "locked": { "description": "화면에서 선택과 이동을 막는다. 서버는 저장만 하고 잠긴 요소의 수정도 받는다. 없으면 false", "type": "boolean" },
+        "groupId": { "$ref": "#/$defs/GroupId" },
+        "flipX": { "description": "좌우 뒤집기. 없으면 false", "type": "boolean" },
+        "flipY": { "description": "상하 뒤집기. 없으면 false", "type": "boolean" }
+      }
+    },
+    "TableContent": {
+      "description": "표. 병합 셀은 없다. 셀 하나를 고쳐도 content를 통째로 보내고, 같은 표를 동시에 고치면 나중 저장이 VERSION_CONFLICT다. content는 JSON으로 64KB까지라 가장 큰 표에 긴 글을 채우면 VALIDATION_FAILED다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cells"],
+      "properties": {
+        "cells": {
+          "description": "행 배열이고 각 행은 셀 배열이다. 모든 행의 셀 수가 같다",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "$ref": "#/$defs/TableCell" } }
+        },
+        "columnWidths": { "description": "열 수만큼의 상대 비율. 없으면 균등", "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 } },
+        "rowHeights": { "description": "행 수만큼의 상대 비율. 없으면 균등", "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 } },
+        "headerRow": { "description": "true이면 첫 행에 style.headerFill과 style.headerColor를 쓴다. 없으면 false", "type": "boolean" }
+      }
+    },
+    "TableCell": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "description": "줄바꿈은 개행 문자다. 500자는 글자 수(코드 포인트)로 센다", "type": "string", "maxLength": 500 },
+        "fill": { "anyOf": [{ "$ref": "#/$defs/Color" }, { "type": "null" }] },
+        "color": { "$ref": "#/$defs/Color" },
+        "bold": { "type": "boolean" },
+        "align": { "enum": ["left", "center", "right"] }
+      }
+    },
+    "TableStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fontFamily", "fontSize", "color", "borderColor", "borderWidth"],
+      "properties": {
+        "fontFamily": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fontSize": { "description": "캔버스 단위", "type": "number", "exclusiveMinimum": 0, "maximum": 400 },
+        "color": { "$ref": "#/$defs/Color" },
+        "borderColor": { "anyOf": [{ "$ref": "#/$defs/Color" }, { "type": "null" }] },
+        "borderWidth": { "type": "number", "minimum": 0 },
+        "fill": { "anyOf": [{ "$ref": "#/$defs/Color" }, { "type": "null" }] },
+        "headerFill": { "$ref": "#/$defs/Color" },
+        "headerColor": { "$ref": "#/$defs/Color" },
+        "align": { "description": "없으면 left", "enum": ["left", "center", "right"] },
+        "verticalAlign": { "description": "없으면 top", "enum": ["top", "middle", "bottom"] },
+        "lineHeight": { "description": "글자 크기에 대한 배수", "type": "number", "exclusiveMinimum": 0 },
         "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
         "shadow": { "$ref": "#/$defs/Shadow" },
         "locked": { "description": "화면에서 선택과 이동을 막는다. 서버는 저장만 하고 잠긴 요소의 수정도 받는다. 없으면 false", "type": "boolean" },

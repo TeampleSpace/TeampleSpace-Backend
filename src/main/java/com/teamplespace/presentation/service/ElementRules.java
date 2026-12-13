@@ -26,6 +26,9 @@ final class ElementRules {
 	static final int ALT_MAX = 255;
 	static final int ELEMENTS_PER_SLIDE = 200;
 	static final int RANGES_MAX = 200;
+	static final int TABLE_ROWS_MAX = 20;
+	static final int TABLE_COLUMNS_MAX = 10;
+	static final int CELL_TEXT_MAX = 500;
 	// content와 style 각각의 JSON 바이트 수
 	static final int JSON_MAX = 64 * 1024;
 
@@ -38,6 +41,15 @@ final class ElementRules {
 	private static final Set<String> RANGE_FORMATS = Set.of("bold", "italic", "underline", "strike", "color");
 
 	private static final Set<String> SHAPE_STYLE = Set.of("fill", "stroke", "strokeWidth");
+
+	private static final Set<String> TABLE_STYLE = Set.of("fontFamily", "fontSize", "color", "borderColor", "borderWidth");
+
+	private static final Set<String> TABLE_OPTIONAL = Set.of("fill", "headerFill", "headerColor", "align",
+			"verticalAlign", "lineHeight", "opacity", "shadow", "locked", "groupId", "flipX", "flipY");
+
+	private static final Set<String> ALIGN = Set.of("left", "center", "right");
+
+	private static final Set<String> VERTICAL_ALIGN = Set.of("top", "middle", "bottom");
 
 	// 모든 종류의 style에 넣을 수 있는 선택 항목. 서버는 저장만 하고 잠금이나 묶음의 짝은 보지 않는다
 	private static final Set<String> COMMON_STYLE = Set.of("opacity", "shadow", "locked", "groupId", "flipX", "flipY");
@@ -80,20 +92,32 @@ final class ElementRules {
 					}
 					require(!style.has("list") || (style.get("list").isString()
 							&& Set.of("none", "bullet", "number").contains(style.get("list").asString())));
-					require(!style.has("verticalAlign") || (style.get("verticalAlign").isString()
-							&& Set.of("top", "middle", "bottom").contains(style.get("verticalAlign").asString())));
+					require(!style.has("verticalAlign") || oneOf(style.get("verticalAlign"), VERTICAL_ALIGN));
 					require(!style.has("letterSpacing")
 							|| between(style.get("letterSpacing"), new BigDecimal("-0.2"), BigDecimal.valueOf(2)));
-					require(style.get("fontFamily").isString() && !style.get("fontFamily").asString().isEmpty()
-							&& length(style.get("fontFamily")) <= FONT_FAMILY_MAX);
-					require(positive(style.get("fontSize")) && positive(style.get("lineHeight"))
-							&& style.get("fontSize").decimalValue().compareTo(BigDecimal.valueOf(FONT_SIZE_MAX)) <= 0);
+					font(style);
+					require(positive(style.get("lineHeight")));
 					JsonNode weight = style.get("fontWeight");
 					require(weight.isIntegralNumber() && weight.asInt() >= 100 && weight.asInt() <= 900
 							&& weight.asInt() % 100 == 0);
-					require(color(style.get("color")));
-					require(style.get("align").isString()
-							&& Set.of("left", "center", "right").contains(style.get("align").asString()));
+					require(oneOf(style.get("align"), ALIGN));
+				}
+			}
+			case "table" -> {
+				if (content != null) {
+					table(content);
+				}
+				if (style != null) {
+					fields(style, TABLE_STYLE, TABLE_OPTIONAL);
+					font(style);
+					require(style.get("borderColor").isNull() || color(style.get("borderColor")));
+					require(notNegative(style.get("borderWidth")));
+					require(!style.has("fill") || style.get("fill").isNull() || color(style.get("fill")));
+					require(!style.has("headerFill") || color(style.get("headerFill")));
+					require(!style.has("headerColor") || color(style.get("headerColor")));
+					require(!style.has("align") || oneOf(style.get("align"), ALIGN));
+					require(!style.has("verticalAlign") || oneOf(style.get("verticalAlign"), VERTICAL_ALIGN));
+					require(!style.has("lineHeight") || positive(style.get("lineHeight")));
 				}
 			}
 			case "shape" -> {
@@ -134,7 +158,7 @@ final class ElementRules {
 					require(line ? !shapeStyle.has("gradient") : !(shapeStyle.has("lineStart") || shapeStyle.has("lineEnd")));
 				}
 			}
-			default -> {
+			case "image" -> {
 				if (content != null) {
 					// url과 materialId는 서버가 정한다. 받은 응답을 그대로 보내도 되고 값은 저장한 것을 쓴다
 					fields(content, Set.of("fileObjectId", "alt"), Set.of("crop", "url", "materialId"));
@@ -154,7 +178,48 @@ final class ElementRules {
 					fields(style, Set.of(), COMMON_STYLE);
 				}
 			}
+			default -> require(false);
 		}
+	}
+
+	// 표는 행마다 같은 수의 셀을 둔다. 병합 셀은 없다
+	private static void table(JsonNode content) {
+		fields(content, Set.of("cells"), Set.of("columnWidths", "rowHeights", "headerRow"));
+		JsonNode rows = content.get("cells");
+		require(rows.isArray() && !rows.isEmpty() && rows.size() <= TABLE_ROWS_MAX);
+		int columns = rows.get(0).size();
+		for (JsonNode row : rows) {
+			require(row.isArray() && !row.isEmpty() && row.size() <= TABLE_COLUMNS_MAX && row.size() == columns);
+			for (JsonNode cell : row) {
+				fields(cell, Set.of("text"), Set.of("fill", "color", "bold", "align"));
+				require(cell.get("text").isString() && length(cell.get("text")) <= CELL_TEXT_MAX);
+				require(!cell.has("fill") || cell.get("fill").isNull() || color(cell.get("fill")));
+				require(!cell.has("color") || color(cell.get("color")));
+				require(!cell.has("bold") || cell.get("bold").isBoolean());
+				require(!cell.has("align") || oneOf(cell.get("align"), ALIGN));
+			}
+		}
+		require(!content.has("columnWidths") || sizes(content.get("columnWidths"), columns));
+		require(!content.has("rowHeights") || sizes(content.get("rowHeights"), rows.size()));
+		require(!content.has("headerRow") || content.get("headerRow").isBoolean());
+	}
+
+	// 상대 비율이라 양수만 받는다
+	private static boolean sizes(JsonNode node, int count) {
+		return node.isArray() && node.size() == count && node.valueStream().allMatch(ElementRules::positive);
+	}
+
+	// 글상자와 표가 같은 글꼴 규칙을 쓴다
+	private static void font(JsonNode style) {
+		require(style.get("fontFamily").isString() && !style.get("fontFamily").asString().isEmpty()
+				&& length(style.get("fontFamily")) <= FONT_FAMILY_MAX);
+		require(positive(style.get("fontSize"))
+				&& style.get("fontSize").decimalValue().compareTo(BigDecimal.valueOf(FONT_SIZE_MAX)) <= 0);
+		require(color(style.get("color")));
+	}
+
+	private static boolean oneOf(JsonNode node, Set<String> values) {
+		return node.isString() && values.contains(node.asString());
 	}
 
 	// 슬라이드 배경. 이미지의 파일은 놓을 때 이 프로젝트의 이미지인지 따로 확인한다

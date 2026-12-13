@@ -220,6 +220,16 @@
     "valid": true
   },
   {
+    "example": "element-table.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": true
+  },
+  {
+    "example": "invalid/element-table-merged-cell.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": false
+  },
+  {
     "example": "invalid/element-text-range-without-format.json",
     "schema": "document.schema.json#/$defs/Element",
     "valid": false

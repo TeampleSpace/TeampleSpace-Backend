@@ -206,7 +206,7 @@
           "required": ["id", "type", "geometry", "content", "style"],
           "properties": {
             "id": { "description": "클라이언트가 만든 새 요소 식별자", "$ref": "#/$defs/Uuid" },
-            "type": { "description": "이미지는 이 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓는다", "enum": ["text", "shape", "image"] },
+            "type": { "description": "이미지는 이 프로젝트에 올린 PNG, JPEG, WebP 파일만 놓는다", "enum": ["text", "shape", "image", "table"] },
             "geometry": { "$ref": "document.schema.json#/$defs/Geometry" },
             "content": { "type": "object" },
             "style": { "type": "object" }

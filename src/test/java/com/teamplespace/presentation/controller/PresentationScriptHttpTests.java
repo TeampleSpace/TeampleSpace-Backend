@@ -82,6 +82,13 @@ class PresentationScriptHttpTests extends HttpIntegrationSupport {
 		String empty = presentation.get("slides").get(slideCount - 1).get("id").asString();
 		jdbc.sql("UPDATE slide_elements SET deleted_at = UTC_TIMESTAMP(6) WHERE slide_id = UUID_TO_BIN(?) AND type = 'text'")
 			.param(empty).update();
+		// 표만 있는 슬라이드도 글이 없는 슬라이드다. 표의 글은 읽지 않는다
+		owner.request("POST", "/slides/" + empty + "/elements", json.readTree("""
+				{"generation":1,"clientMutationId":"%s","element":{"id":"%s","type":"table",
+				 "geometry":{"x":80,"y":420,"width":600,"height":120,"rotation":0,"z":9},
+				 "content":{"cells":[[{"text":"표 안의 글"}]]},
+				 "style":{"fontFamily":"Pretendard","fontSize":20,"color":"#141820","borderColor":null,"borderWidth":1}}}
+				""".formatted(UUID.randomUUID(), UUID.randomUUID())), 200, UUID.randomUUID().toString());
 
 		// 만든 적이 없으면 모든 슬라이드가 비어 있고 오래됨이다
 		JsonNode before = member.get(script(id));
@@ -109,6 +116,7 @@ class PresentationScriptHttpTests extends HttpIntegrationSupport {
 		// 글이 없는 슬라이드는 묻지 않는다
 		JsonNode asked = PROVIDER_JSON.readTree(providerRequest.get().get("input").asString());
 		assertThat(asked.get("slides")).hasSize(slideCount - 1);
+		assertThat(asked.toString()).doesNotContain("표 안의 글");
 		assertThat(providerRequest.get().get("model").asString()).isEqualTo("script-test-model");
 		JsonNode done = member.get("/jobs/" + queued.get("id").asString());
 		assertThat(done.get("status").asString()).isEqualTo("succeeded");
