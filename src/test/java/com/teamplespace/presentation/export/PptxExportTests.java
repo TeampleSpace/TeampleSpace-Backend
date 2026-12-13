@@ -159,6 +159,10 @@ class PptxExportTests {
 				.isEqualTo(5400000);
 			assertThat(((XSLFTextShape) first.getNotes().getPlaceholder(Placeholder.BODY)).getText())
 				.isEqualTo("키워드: 목표, 일정\n전환: 다음은 역할입니다");
+			// 노트에는 슬라이드 그림과 본문 자리만 두고 필드가 깨진 글 묶음을 남기지 않는다
+			assertThat(first.getNotes().getPlaceholders()).extracting(XSLFTextShape::getTextType)
+				.containsExactly(Placeholder.SLIDE_IMAGE, Placeholder.BODY);
+			assertThat(first.getNotes().getXmlObject().xmlText()).doesNotContainPattern("<a:r [^>]*type=");
 			assertThat(ppt.getSlides().get(1).getNotes()).isNull();
 			// 4:1 그림을 16:9에 cover로 채우면 양옆을 잘라 내고 contain이면 위아래를 비운다
 			var cover = ((CTSlide) ppt.getSlides().get(1).getXmlObject()).getCSld().getBg().getBgPr().getBlipFill();
