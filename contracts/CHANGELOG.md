@@ -3,7 +3,20 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `91aabdb`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `18a7a9f`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-14 슬라이드 표 요소
+
+기준 커밋은 `18a7a9f`다.
+
+- 요소 종류에 `table`을 더했다. 모르는 종류는 자리만 표시하는 처리를 먼저 배포한 뒤 쓴다. `chart`는 아직 `VALIDATION_FAILED`다
+- `content`는 `TableContent`다. `cells`는 행 배열이고 각 행은 셀 배열이며 행 1에서 20, 열 1에서 10, 모든 행의 셀 수가 같다. 병합 셀은 없다
+- 셀은 `{ text, fill?, color?, bold?, align? }`이고 다른 키는 거절한다. `text`는 500자(글자 수)까지, `fill`은 색 또는 null이다
+- `columnWidths`는 열 수만큼, `rowHeights`는 행 수만큼의 양수 상대 비율이고 선택 값이다. `headerRow`가 true이면 첫 행에 `style.headerFill`과 `style.headerColor`를 쓴다
+- `style`은 `TableStyle`이다. 필수는 `fontFamily`, `fontSize`, `color`, `borderColor`(색 또는 null), `borderWidth`(0 이상), 선택은 `fill`(색 또는 null), `headerFill`, `headerColor`, `align`, `verticalAlign`, `lineHeight`와 공통 항목이다
+- 셀 하나를 고쳐도 `content`를 통째로 보낸다. 같은 표의 동시 수정은 나중 저장이 `VERSION_CONFLICT`다. `content` 64KB 상한이 같아서 가장 큰 표에 긴 글을 채우면 `VALIDATION_FAILED`다
+- AI 슬라이드 수정과 발표 대본 생성은 표의 글을 읽지 않는다
+- 예제 `element-table.json`과 잘못된 예제 `invalid/element-table-merged-cell.json`을 추가했다
 
 ## 2026-12-14 글상자 서식 구간과 문단 스타일
 
