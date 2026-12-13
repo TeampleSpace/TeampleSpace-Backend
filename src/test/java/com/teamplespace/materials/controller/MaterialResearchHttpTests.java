@@ -637,7 +637,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		assertThat(sent.path("material").path("title").asString()).isEqualTo("스택");
 	}
 
-	// 인용은 이 프로젝트에서 지우지 않은 자료의 글만 받고 글은 1000자까지다
+	// 인용은 이 프로젝트에서 지우지 않은 자료의 글만 받고 글은 3000자까지다
 	@Test
 	void quotesNeedALiveMaterialOfTheProjectAndBoundedText() throws Exception {
 		Browser owner = signup("인용 거절 소유자");
@@ -657,7 +657,7 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 					UUID.randomUUID().toString()).path("error").path("code").asString()).isEqualTo("NOT_FOUND");
 		}
 		for (Object quote : new Object[] { Map.of("materialId", material, "text", "   "),
-				Map.of("materialId", material, "text", "가".repeat(1001)), Map.of("materialId", material),
+				Map.of("materialId", material, "text", "가".repeat(3001)), Map.of("materialId", material),
 				Map.of("materialId", material, "text", "글", "start", 0), Map.of("materialId", "x", "text", "글"),
 				Map.of("materialId", material, "text", 3), "글" }) {
 			owner.request("POST", path, Map.of("topic", "주제", "quote", quote), 422, UUID.randomUUID().toString());
@@ -671,8 +671,8 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 				"quote", Map.of("materialId", material, "text", "글")), 422, UUID.randomUUID().toString());
 
 		// 길이는 코드 포인트로 센다
-		JsonNode longest = owner.post(path, Map.of("topic", "주제", "quote", Map.of("materialId", material, "text", "😀".repeat(1000))), 202);
-		assertThat(longest.path("research").path("quote").path("text").asString()).hasSize(2000);
+		JsonNode longest = owner.post(path, Map.of("topic", "주제", "quote", Map.of("materialId", material, "text", "😀".repeat(3000))), 202);
+		assertThat(longest.path("research").path("quote").path("text").asString()).hasSize(6000);
 	}
 
 	@Test
