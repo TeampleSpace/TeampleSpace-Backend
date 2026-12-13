@@ -504,7 +504,7 @@ class SlideLayoutsTests {
 				new Section("list", "정리", "", "", List.of(new Point(head, body, ""), new Point(head, body, ""))));
 	}
 
-	// 구성 항목이 두 개라 목차가 없고 핵심 문장과 수치가 비어 있는 발표
+	// 구성 항목이 하나뿐인 발표
 	private static Deck one() {
 		return new Deck("한 항목 발표", "", "focus", List.of(new Section("statement", "하나", "", "", List.of(point("요점", "짧은 설명")))),
 				new Section("list", "정리", "", "", List.of(point("끝", "마무리"), point("다음", "다음 단계"))));
@@ -525,6 +525,7 @@ class SlideLayoutsTests {
 		}
 	}
 
+	// 구성 항목이 두 개라 목차가 없고 핵심 문장과 수치가 비어 있는 발표
 	private static Deck few() {
 		return new Deck("짧은 발표", "", "focus", List.of(
 				new Section("statement", "하나", "", "", List.of(point("요점", "짧은 설명"))),
