@@ -2,6 +2,8 @@ package com.teamplespace.presentation.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.awt.Color;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,12 +14,15 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import javax.imageio.ImageIO;
+
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
+import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +51,12 @@ class PdfExportTests {
 	// 1x1 무손실 WebP
 	static final byte[] WEBP_BYTES = Base64.getDecoder().decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==");
 
+	static final UUID BROKEN = new UUID(0, 2);
+
+	static final UUID HUGE = new UUID(0, 3);
+
+	static final String MISSING_IMAGE = "이미지를불러오지못했어요";
+
 	static ObjectNode example(String name) throws Exception {
 		return (ObjectNode) JSON.readTree(Files.readString(EXAMPLES.resolve(name)));
 	}
@@ -55,11 +66,24 @@ class PdfExportTests {
 			if (id.equals(PICTURE)) {
 				return Files.readAllBytes(EXAMPLES.resolve("assets").resolve(PICTURE + ".png"));
 			}
-			return id.equals(WEBP) ? WEBP_BYTES : null;
+			if (id.equals(WEBP)) {
+				return WEBP_BYTES;
+			}
+			if (id.equals(BROKEN)) {
+				return new byte[] { (byte) 0x89, 'P', 'N', 'G', 1, 2, 3 };
+			}
+			return id.equals(HUGE) ? huge() : null;
 		}
 		catch (Exception ex) {
 			throw new IllegalStateException(ex);
 		}
+	}
+
+	// 상한을 넘는 4200만 픽셀의 정상 PNG. 상한이 없으면 그려진다
+	static byte[] huge() throws Exception {
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		ImageIO.write(new BufferedImage(7000, 6000, BufferedImage.TYPE_BYTE_BINARY), "png", out);
+		return out.toByteArray();
 	}
 
 	static ObjectNode presentation(ObjectNode... slides) throws Exception {
@@ -98,6 +122,20 @@ class PdfExportTests {
 
 	static ObjectNode at(ObjectNode element, int x, int y) {
 		((ObjectNode) element.get("geometry")).put("x", x).put("y", y);
+		return element;
+	}
+
+	static ObjectNode picture(UUID id) throws Exception {
+		ObjectNode element = (ObjectNode) example("presentation.json").get("slides").get(1).get("elements").get(4).deepCopy();
+		((ObjectNode) element.get("content")).put("fileObjectId", id.toString());
+		return element;
+	}
+
+	static ObjectNode gradient(int angle, int x, int width) throws Exception {
+		ObjectNode element = (ObjectNode) example("presentation.json").get("slides").get(0).get("elements").get(0).deepCopy();
+		((ObjectNode) element.get("geometry")).put("x", x).put("y", 0).put("width", width).put("height", 720);
+		((ObjectNode) element.get("style"))
+			.set("gradient", JSON.readTree("{\"startColor\":\"#FF0000\",\"endColor\":\"#0000FF\",\"angle\":" + angle + "}"));
 		return element;
 	}
 
@@ -167,6 +205,18 @@ class PdfExportTests {
 
 	static String squeezed(String text) {
 		return text.replaceAll("\\s+", "");
+	}
+
+	static int count(String text, String part) {
+		return text.split(part, -1).length - 1;
+	}
+
+	static int images(PDPage page) {
+		int count = 0;
+		for (COSName ignored : page.getResources().getXObjectNames()) {
+			count++;
+		}
+		return count;
 	}
 
 	static Set<String> fonts(PDDocument pdf) throws Exception {
@@ -267,16 +317,25 @@ class PdfExportTests {
 		}
 	}
 
+	// 화면의 CSS 각도처럼 0도는 아래에서 위로, 90도는 왼쪽에서 오른쪽으로 시작색이 끝색이 된다
 	@Test
-	void unreadableOrMissingImagesBecomePlaceholders() throws Exception {
-		ObjectNode missing = (ObjectNode) example("presentation.json").get("slides").get(1).get("elements").get(4).deepCopy();
-		((ObjectNode) missing.get("content")).put("fileObjectId", UUID.randomUUID().toString());
-		ObjectNode webp = missing.deepCopy();
-		((ObjectNode) webp.get("content")).put("fileObjectId", WEBP.toString());
-		JsonNode background = JSON.readTree("{\"type\":\"image\",\"fileObjectId\":\"" + WEBP + "\",\"url\":\"/x\"}");
-		try (PDDocument pdf = open(
-				export(presentation(slide(background, missing, at(webp, 40, 40)))))) {
-			assertThat(squeezed(text(pdf, 1))).contains("이미지를불러오지못했어요");
+	void gradientAnglesFollowTheScreen() throws Exception {
+		try (PDDocument pdf = open(export(presentation(slide(null, gradient(0, 0, 640), gradient(90, 640, 640)))))) {
+			BufferedImage page = new PDFRenderer(pdf).renderImage(0, 1);
+			assertThat(new Color(page.getRGB(240, 530)).getRed()).isGreaterThan(200);
+			assertThat(new Color(page.getRGB(240, 10)).getBlue()).isGreaterThan(200);
+			assertThat(new Color(page.getRGB(490, 270)).getRed()).isGreaterThan(200);
+			assertThat(new Color(page.getRGB(950, 270)).getBlue()).isGreaterThan(200);
+		}
+	}
+
+	@Test
+	void webpIsDrawnAndMissingBrokenOrHugeImagesBecomePlaceholders() throws Exception {
+		ObjectNode presentation = presentation(slide(null, at(picture(PICTURE), 0, 0), at(picture(WEBP), 640, 0),
+				at(picture(UUID.randomUUID()), 0, 360), at(picture(BROKEN), 640, 360), at(picture(HUGE), 320, 200)));
+		try (PDDocument pdf = open(export(presentation))) {
+			assertThat(images(pdf.getPage(0))).isEqualTo(2);
+			assertThat(count(squeezed(text(pdf, 1)), MISSING_IMAGE)).isEqualTo(3);
 		}
 	}
 
