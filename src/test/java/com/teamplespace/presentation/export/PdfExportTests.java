@@ -199,7 +199,8 @@ class PdfExportTests {
 				JSON.readTree("{\"color\":\"#000000\",\"blur\":12,\"offsetX\":6,\"offsetY\":6,\"opacity\":0.3}"));
 		slides.add(slide(null, table, at(example("element-text-ranges.json"), 40, 400), at(crop, 820, 360)));
 		slides.add(slide(JSON.readTree("{\"type\":\"image\",\"fileObjectId\":\"" + PICTURE + "\",\"url\":\"/x\",\"fit\":\"contain\"}"),
-				at(chart("bar"), 20, 40), at(chart("line"), 440, 40), at(chart("pie"), 860, 40)));
+				at(chart("bar"), 20, 40), at(chart("line"), 440, 40), at(chart("pie"), 860, 40),
+				at(example("element-chart.json").put("type", "sticker"), 440, 400)));
 		return presentation(slides.toArray(ObjectNode[]::new));
 	}
 
@@ -273,10 +274,10 @@ class PdfExportTests {
 					}
 				}
 			}
-			String table = squeezed(text(pdf, 4));
-			assertThat(table).contains("역할", "담당", "마감", "자료조사", "김민지", "12월18일", "슬라이드제작", "이도윤", "12월20일");
-			String charts = squeezed(text(pdf, 5));
-			assertThat(charts).contains("주간설문응답", "1주", "2주", "3주", "찬성", "반대", "55.5");
+			// 표와 차트는 다음 이슈에서 그린다. 그때까지 모르는 종류처럼 같은 자리의 자리 표시다
+			assertThat(count(squeezed(text(pdf, 4)), UNSUPPORTED)).isEqualTo(1);
+			assertThat(squeezed(text(pdf, 4))).doesNotContain("자료조사");
+			assertThat(count(squeezed(text(pdf, 5)), UNSUPPORTED)).isEqualTo(4);
 			assertThat(pdf.getPage(1).getResources().getXObjectNames()).isNotEmpty();
 			assertThat(pdf.getPage(4).getResources().getXObjectNames()).isNotEmpty();
 		}

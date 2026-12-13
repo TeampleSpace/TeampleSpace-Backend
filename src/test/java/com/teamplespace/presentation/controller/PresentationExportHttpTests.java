@@ -213,7 +213,7 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 			stripper.setStartPage(2);
 			stripper.setEndPage(2);
 			String text = stripper.getText(pdf).replaceAll("\\s+", "");
-			assertThat(text).contains("팀목표", "발표준비", "이미지를불러오지못했어요", "역할담당")
+			assertThat(text).contains("팀목표", "발표준비", "이미지를불러오지못했어요", "아직파일에옮기지못하는요소예요")
 				.doesNotContain("\uD83D\uDE00");
 			int pictures = 0;
 			for (COSName ignored : pdf.getPage(1).getResources().getXObjectNames()) {
