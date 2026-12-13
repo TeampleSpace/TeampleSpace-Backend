@@ -25,9 +25,11 @@ import org.apache.poi.sl.usermodel.VerticalAlignment;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xslf.usermodel.XSLFAutoShape;
 import org.apache.poi.xslf.usermodel.XSLFFreeformShape;
+import org.apache.poi.xslf.usermodel.XSLFNotes;
 import org.apache.poi.xslf.usermodel.XSLFPictureData;
 import org.apache.poi.xslf.usermodel.XSLFPictureShape;
 import org.apache.poi.xslf.usermodel.XSLFRelation;
+import org.apache.poi.xslf.usermodel.XSLFShape;
 import org.apache.poi.xslf.usermodel.XSLFSimpleShape;
 import org.apache.poi.xslf.usermodel.XSLFSlide;
 import org.apache.poi.xslf.usermodel.XSLFTextParagraph;
@@ -384,7 +386,15 @@ final class PptxExport {
 	}
 
 	private static void notes(XMLSlideShow ppt, XSLFSlide slide, String text) {
-		for (XSLFTextShape shape : ppt.getNotesSlide(slide).getPlaceholders()) {
+		XSLFNotes notes = ppt.getNotesSlide(slide);
+		// POI가 옮긴 머리글, 날짜, 바닥글, 쪽 번호 자리는 필드가 깨져 PowerPoint가 열지 못하므로 슬라이드 그림과 본문만 남긴다
+		for (XSLFShape shape : new ArrayList<>(notes.getShapes())) {
+			if (shape instanceof XSLFTextShape placeholder && placeholder.getTextType() != Placeholder.BODY
+					&& placeholder.getTextType() != Placeholder.SLIDE_IMAGE) {
+				notes.removeShape(placeholder);
+			}
+		}
+		for (XSLFTextShape shape : notes.getPlaceholders()) {
 			if (shape.getTextType() == Placeholder.BODY) {
 				shape.setText(text);
 				return;
