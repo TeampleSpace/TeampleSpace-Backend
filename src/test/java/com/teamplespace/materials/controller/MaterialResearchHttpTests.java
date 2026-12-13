@@ -568,6 +568,113 @@ class MaterialResearchHttpTests extends HttpIntegrationSupport {
 		assertThat(calls.get()).isZero();
 	}
 
+	// 자료에서 고른 글을 새 조사, 이어 묻기, 기존 자료 반영에 붙이면 제공자에게 자료로 가고 기록에 남는다
+	@Test
+	void quotesTravelWithEveryResearchKindAndStayInHistory() throws Exception {
+		Browser owner = signup("인용 소유자");
+		Browser member = signup("인용 팀원");
+		String project = createProject(owner, "인용 조사");
+		join(owner, member, project);
+		String path = "/projects/" + project + "/research-jobs";
+		String material = owner.post("/projects/" + project + "/materials/memo",
+				Map.of("title", "스택", "markdown", "스택은 후입선출 구조다"), 201).path("material").path("id").asString();
+
+		// 인용 없는 조사는 지금처럼 주제만 보낸다
+		JsonNode plain = member.post(path, Map.of("topic", "큐"), 202);
+		assertThat(plain.path("research").has("quote")).isFalse();
+		jobs.run(claim(plain));
+		assertThat(json.readTree(providerRequest.get().path("input").asString()).has("quote")).isFalse();
+		assertThat(providerRequest.get().path("instructions").asString()).doesNotContain("quote");
+
+		var input = Map.of("topic", "이 부분을 더 자세히", "quote", Map.of("materialId", material, "text", "  스택은 후입선출 구조다\n"));
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchJobRequest",
+				json.writeValueAsString(input))).isEmpty();
+		JsonNode first = member.post(path, input, 202);
+		assertThat(first.path("research").path("quote").path("materialId").asString()).isEqualTo(material);
+		assertThat(first.path("research").path("quote").path("text").asString()).isEqualTo("스택은 후입선출 구조다");
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/Job", json.writeValueAsString(first))).isEmpty();
+		jobs.run(claim(first));
+		JsonNode sent = json.readTree(providerRequest.get().path("input").asString());
+		assertThat(sent.path("topic").asString()).isEqualTo("이 부분을 더 자세히");
+		assertThat(sent.path("quote").asString()).isEqualTo("스택은 후입선출 구조다");
+		assertThat(providerRequest.get().path("instructions").asString()).contains("quote");
+		assertThat(owner.get(jobPath(first)).path("research").path("quote").path("text").asString())
+			.isEqualTo("스택은 후입선출 구조다");
+
+		// 이어 묻기는 의도 분류와 조사 모두에 이번 인용을, 앞선 대화에는 그 차례의 인용을 보낸다
+		var next = Map.of("topic", "예시도 찾아 줘", "followUpJobId", first.path("id").asString(),
+				"quote", Map.of("materialId", material, "text", "후입선출"));
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchJobRequest",
+				json.writeValueAsString(next))).isEmpty();
+		JsonNode second = member.post(path, next, 202);
+		assertThat(second.path("research").path("quote").path("text").asString()).isEqualTo("후입선출");
+		assertThat(second.path("research").path("followUpJobId").asString()).isEqualTo(first.path("id").asString());
+		jobs.run(claim(second));
+		JsonNode classified = json.readTree(intentRequest.get().path("input").asString());
+		assertThat(classified.path("quote").asString()).isEqualTo("후입선출");
+		assertThat(intentRequest.get().path("instructions").asString()).contains("quote");
+		sent = json.readTree(providerRequest.get().path("input").asString());
+		assertThat(sent.path("quote").asString()).isEqualTo("후입선출");
+		assertThat(sent.path("previous").get(0).path("quote").asString()).isEqualTo("스택은 후입선출 구조다");
+
+		// 인용 없이 이어 물으면 이번 인용은 없고 앞선 차례의 인용만 간다
+		JsonNode third = member.post(path, Map.of("topic", "정리해 줘", "followUpJobId", second.path("id").asString()), 202);
+		assertThat(third.path("research").has("quote")).isFalse();
+		jobs.run(claim(third));
+		assertThat(json.readTree(intentRequest.get().path("input").asString()).has("quote")).isFalse();
+		sent = json.readTree(providerRequest.get().path("input").asString());
+		assertThat(sent.has("quote")).isFalse();
+		assertThat(sent.path("previous").get(1).path("quote").asString()).isEqualTo("후입선출");
+
+		// 기존 자료에 반영하는 조사에도 붙는다
+		JsonNode append = member.post(path, Map.of("topic", "보강해 줘", "materialId", material, "operation", "append",
+				"quote", Map.of("materialId", material, "text", "후입선출 구조")), 202);
+		assertThat(append.path("research").path("operation").asString()).isEqualTo("append");
+		assertThat(append.path("research").path("quote").path("text").asString()).isEqualTo("후입선출 구조");
+		jobs.run(claim(append));
+		sent = json.readTree(providerRequest.get().path("input").asString());
+		assertThat(sent.path("quote").asString()).isEqualTo("후입선출 구조");
+		assertThat(sent.path("material").path("title").asString()).isEqualTo("스택");
+	}
+
+	// 인용은 이 프로젝트에서 지우지 않은 자료의 글만 받고 글은 1000자까지다
+	@Test
+	void quotesNeedALiveMaterialOfTheProjectAndBoundedText() throws Exception {
+		Browser owner = signup("인용 거절 소유자");
+		String project = createProject(owner, "인용 거절");
+		String other = createProject(owner, "다른 프로젝트 자료");
+		String path = "/projects/" + project + "/research-jobs";
+		String material = owner.post("/projects/" + project + "/materials/memo",
+				Map.of("title", "인용 원문", "markdown", "본문"), 201).path("material").path("id").asString();
+		String outside = owner.post("/projects/" + other + "/materials/memo",
+				Map.of("title", "남의 자료", "markdown", "본문"), 201).path("material").path("id").asString();
+		String gone = owner.post("/projects/" + project + "/materials/memo",
+				Map.of("title", "지울 자료", "markdown", "본문"), 201).path("material").path("id").asString();
+		delete(owner, gone);
+
+		for (String id : new String[] { outside, gone, UUID.randomUUID().toString() }) {
+			assertThat(owner.request("POST", path, Map.of("topic", "주제", "quote", Map.of("materialId", id, "text", "글")), 404,
+					UUID.randomUUID().toString()).path("error").path("code").asString()).isEqualTo("NOT_FOUND");
+		}
+		for (Object quote : new Object[] { Map.of("materialId", material, "text", "   "),
+				Map.of("materialId", material, "text", "가".repeat(1001)), Map.of("materialId", material),
+				Map.of("materialId", material, "text", "글", "start", 0), Map.of("materialId", "x", "text", "글"),
+				Map.of("materialId", material, "text", 3), "글" }) {
+			owner.request("POST", path, Map.of("topic", "주제", "quote", quote), 422, UUID.randomUUID().toString());
+		}
+		assertThat(ContractSchemas.validate("stage-2.schema.json#/$defs/MaterialResearchJobRequest", json.writeValueAsString(
+				Map.of("topic", "주제", "quote", Map.of("materialId", material, "text", "글", "start", 0))))).isNotEmpty();
+		// 다른 키와 함께 이어 묻거나 기존 자료 반영 조건이 틀리면 인용이 있어도 지금처럼 거절한다
+		owner.request("POST", path, Map.of("topic", "주제", "followUpJobId", UUID.randomUUID().toString(), "operation", "append",
+				"quote", Map.of("materialId", material, "text", "글")), 422, UUID.randomUUID().toString());
+		owner.request("POST", path, Map.of("topic", "주제", "materialId", material,
+				"quote", Map.of("materialId", material, "text", "글")), 422, UUID.randomUUID().toString());
+
+		// 길이는 코드 포인트로 센다
+		JsonNode longest = owner.post(path, Map.of("topic", "주제", "quote", Map.of("materialId", material, "text", "😀".repeat(1000))), 202);
+		assertThat(longest.path("research").path("quote").path("text").asString()).hasSize(2000);
+	}
+
 	@Test
 	void researchIntentSearchesAndUnreadableIntentFails() throws Exception {
 		Browser owner = signup("분류 실패 소유자");
