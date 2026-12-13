@@ -24,10 +24,23 @@ import java.util.stream.Stream;
 
 import javax.imageio.ImageIO;
 
+import org.apache.poi.sl.usermodel.AutoNumberingScheme;
+import org.apache.poi.sl.usermodel.LineDecoration.DecorationShape;
+import org.apache.poi.sl.usermodel.PictureData.PictureType;
+import org.apache.poi.sl.usermodel.Placeholder;
+import org.apache.poi.sl.usermodel.ShapeType;
+import org.apache.poi.sl.usermodel.StrokeStyle.LineDash;
+import org.apache.poi.sl.usermodel.VerticalAlignment;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xslf.usermodel.XSLFAutoShape;
+import org.apache.poi.xslf.usermodel.XSLFFreeformShape;
+import org.apache.poi.xslf.usermodel.XSLFPictureShape;
+import org.apache.poi.xslf.usermodel.XSLFSlide;
+import org.apache.poi.xslf.usermodel.XSLFTextRun;
+import org.apache.poi.xslf.usermodel.XSLFTextShape;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.openxmlformats.schemas.presentationml.x2006.main.CTSlide;
 
 import com.teamplespace.materials.service.UploadService;
 import com.teamplespace.materials.service.UploadService.StoredFile;
@@ -55,7 +68,7 @@ class PptxExportTests {
 				  {"elements":[]}]}
 				""");
 		var out = new ByteArrayOutputStream();
-		PptxExport.write(document, Map.of(), out);
+		PptxExport.write(document, Map.of(), Map.of(), out);
 		try (XMLSlideShow ppt = new XMLSlideShow(new ByteArrayInputStream(out.toByteArray()))) {
 			assertThat(ppt.getSlides()).hasSize(2);
 			var shapes = ppt.getSlides().get(0).getShapes();
@@ -69,6 +82,96 @@ class PptxExportTests {
 	}
 
 	@Test
+	void newElementsAndPropertiesAreWrittenAsEditableShapes() throws Exception {
+		JsonNode document = json.readTree("""
+				{"canvas":{"width":1280,"height":720},"slides":[
+				  {"id":"s1","background":{"type":"gradient","startColor":"#285BDD","endColor":"#E8611F","angle":180},"elements":[
+				    {"type":"text","geometry":{"x":0,"y":0,"width":400,"height":100,"rotation":0,"z":1},
+				     "content":{"text":"가나다\\n라마","ranges":[{"start":0,"end":1,"bold":true},
+				       {"start":1,"end":2,"italic":true,"color":"#FF0000"},{"start":4,"end":5,"underline":true,"strike":true}]},
+				     "style":{"fontFamily":"Pretendard","fontSize":20,"fontWeight":400,"color":"#141820","align":"left","lineHeight":1.4,
+				       "list":"number","verticalAlign":"middle","letterSpacing":0.1,"opacity":0.5,
+				       "shadow":{"color":"#000000","blur":8,"offsetX":0,"offsetY":4,"opacity":0.4}}},
+				    {"type":"shape","geometry":{"x":100,"y":100,"width":200,"height":40,"rotation":30,"z":2},"content":{"shape":"line"},
+				     "style":{"fill":null,"stroke":"#141820","strokeWidth":2,"strokeDash":"dash","lineEnd":"arrow"}},
+				    {"type":"shape","geometry":{"x":0,"y":0,"width":100,"height":100,"rotation":0,"z":3},"content":{"shape":"triangle"},
+				     "style":{"fill":"#285BDD","stroke":null,"strokeWidth":0}},
+				    {"type":"shape","geometry":{"x":0,"y":0,"width":100,"height":100,"rotation":0,"z":4},
+				     "content":{"shape":"star","points":6,"innerRatio":0.4},"style":{"fill":"#285BDD","stroke":null,"strokeWidth":0}},
+				    {"type":"shape","geometry":{"x":0,"y":0,"width":100,"height":100,"rotation":0,"z":5},"content":{"shape":"polygon"},
+				     "style":{"fill":"#285BDD","stroke":"#141820","strokeWidth":1,"strokeDash":"dot"}},
+				    {"type":"shape","geometry":{"x":0,"y":0,"width":200,"height":100,"rotation":0,"z":6},"content":{"shape":"bubble"},
+				     "style":{"fill":"#285BDD","stroke":null,"strokeWidth":0,"cornerRadius":10,"flipX":true,"opacity":0.5}},
+				    {"type":"image","geometry":{"x":0,"y":0,"width":80,"height":40,"rotation":0,"z":7},
+				     "content":{"fileObjectId":"wide","alt":"넓은 그림"},"style":{"opacity":0.5,"flipY":true}}]},
+				  {"id":"s2","background":{"type":"image","fileObjectId":"wide","url":"/x"},"elements":[]},
+				  {"id":"s3","background":{"type":"image","fileObjectId":"wide","url":"/x","fit":"contain"},"elements":[]}]}
+				""");
+		var picture = new ByteArrayOutputStream();
+		ImageIO.write(new BufferedImage(400, 100, BufferedImage.TYPE_INT_RGB), "png", picture);
+		var images = Map.of("wide", new PptxExport.Image(picture.toByteArray(), PictureType.PNG, 400, 100));
+		var out = new ByteArrayOutputStream();
+		PptxExport.write(document, images, Map.of("s1", "키워드: 목표, 일정\n전환: 다음은 역할입니다"), out);
+		try (XMLSlideShow ppt = new XMLSlideShow(new ByteArrayInputStream(out.toByteArray()))) {
+			XSLFSlide first = ppt.getSlides().get(0);
+			var shapes = first.getShapes();
+
+			XSLFTextShape box = (XSLFTextShape) shapes.get(0);
+			assertThat(box.getVerticalAlignment()).isEqualTo(VerticalAlignment.MIDDLE);
+			var runs = box.getTextParagraphs().get(0).getTextRuns();
+			assertThat(runs).extracting(XSLFTextRun::getRawText).containsExactly("가", "나", "다");
+			assertThat(runs).extracting(XSLFTextRun::isBold).containsExactly(true, false, false);
+			assertThat(runs).extracting(XSLFTextRun::isItalic).containsExactly(false, true, false);
+			// 글자와 채우기 색의 투명도는 0에서 255로 담겨 50196이 된다
+			assertThat(runs.get(1).getXmlObject().xmlText()).contains("FF0000").contains("<a:alpha val=\"50196\"/>");
+			assertThat(runs.get(0).getCharacterSpacing()).isCloseTo(1.5, org.assertj.core.data.Offset.offset(0.01));
+			var second = box.getTextParagraphs().get(1).getTextRuns();
+			assertThat(second).extracting(XSLFTextRun::getRawText).containsExactly("라", "마");
+			assertThat(second.get(0).isUnderlined()).isTrue();
+			assertThat(second.get(0).isStrikethrough()).isTrue();
+			assertThat(second.get(1).isUnderlined()).isFalse();
+			assertThat(box.getTextParagraphs().get(1).getAutoNumberingScheme()).isEqualTo(AutoNumberingScheme.arabicPeriod);
+			assertThat(box.getXmlObject().xmlText()).contains("outerShdw").contains("dist=\"38100\"").contains("dir=\"5400000\"")
+				.contains("<a:alpha val=\"20000\"/>");
+
+			XSLFAutoShape line = (XSLFAutoShape) shapes.get(1);
+			assertThat(line.getShapeType()).isEqualTo(ShapeType.LINE);
+			assertThat(line.getAnchor()).isEqualTo(new java.awt.geom.Rectangle2D.Double(75, 90, 150, 0));
+			assertThat(line.getRotation()).isEqualTo(30);
+			assertThat(line.getLineTailDecoration()).isEqualTo(DecorationShape.TRIANGLE);
+			assertThat(line.getLineHeadDecoration()).isNotEqualTo(DecorationShape.TRIANGLE);
+			assertThat(line.getLineDash()).isEqualTo(LineDash.DASH);
+			assertThat(((XSLFAutoShape) shapes.get(2)).getShapeType()).isEqualTo(ShapeType.TRIANGLE);
+			// 별은 꼭짓점 12개, 다각형은 기본 6개다
+			assertThat(shapes.get(3).getXmlObject().xmlText().split("<a:lnTo>", -1)).hasSize(12);
+			assertThat(shapes.get(4).getXmlObject().xmlText().split("<a:lnTo>", -1)).hasSize(6);
+			assertThat(((XSLFFreeformShape) shapes.get(4)).getLineDash()).isEqualTo(LineDash.SYS_DOT);
+			XSLFAutoShape bubble = (XSLFAutoShape) shapes.get(5);
+			assertThat(bubble.getShapeType()).isEqualTo(ShapeType.WEDGE_ROUND_RECT_CALLOUT);
+			assertThat(bubble.getFlipHorizontal()).isTrue();
+			assertThat(bubble.getXmlObject().xmlText()).contains("name=\"adj3\"").contains("fmla=\"val 10000\"")
+				.contains("<a:alpha val=\"50196\"/>");
+			XSLFPictureShape image = (XSLFPictureShape) shapes.get(6);
+			assertThat(image.getFlipVertical()).isTrue();
+			assertThat(image.getXmlObject().xmlText()).contains("alphaModFix amt=\"50000\"");
+
+			assertThat(((CTSlide) first.getXmlObject()).getCSld().getBg().getBgPr().getGradFill().getLin().getAng())
+				.isEqualTo(5400000);
+			assertThat(((XSLFTextShape) first.getNotes().getPlaceholder(Placeholder.BODY)).getText())
+				.isEqualTo("키워드: 목표, 일정\n전환: 다음은 역할입니다");
+			assertThat(ppt.getSlides().get(1).getNotes()).isNull();
+			// 4:1 그림을 16:9에 cover로 채우면 양옆을 잘라 내고 contain이면 위아래를 비운다
+			var cover = ((CTSlide) ppt.getSlides().get(1).getXmlObject()).getCSld().getBg().getBgPr().getBlipFill();
+			assertThat(List.of(cover.getSrcRect().getL(), cover.getSrcRect().getR())).containsExactly(27778, 27778);
+			var contain = ((CTSlide) ppt.getSlides().get(2).getXmlObject()).getCSld().getBg().getBgPr().getBlipFill();
+			assertThat(contain.isSetSrcRect()).isFalse();
+			assertThat(List.of(contain.getStretch().getFillRect().getT(), contain.getStretch().getFillRect().getB()))
+				.containsExactly(27778, 27778);
+			assertThat(ppt.getPictureData()).hasSize(1);
+		}
+	}
+
+	@Test
 	void busyServerRefusesBeforeReadingTheDocument() {
 		var export = new PresentationExport(null, null, null, 0, 1, 1);
 		assertThatThrownBy(() -> export.export(UUID.randomUUID(), UUID.randomUUID(), "pptx"))
@@ -78,11 +181,12 @@ class PptxExportTests {
 	@Test
 	void documentsWithTooManyPartsAreRefusedBeforeConversion() throws Exception {
 		JsonNode document = json.readTree("""
-				{"slides":[{"elements":[{"type":"text","content":{"text":"가\\n나\\n다"}},{"type":"shape","content":{}}]},
+				{"slides":[{"elements":[{"type":"text","content":{"text":"가\\n나\\n다","ranges":[{"start":0,"end":1,"bold":true}]}},
+				  {"type":"shape","content":{}}]},
 				  {"elements":[{"type":"image","content":{}}]}]}
 				""");
-		PresentationExport.requireParts(document, 25);
-		assertThatThrownBy(() -> PresentationExport.requireParts(document, 24))
+		PresentationExport.requireParts(document, 26);
+		assertThatThrownBy(() -> PresentationExport.requireParts(document, 25))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
 
 		// 빈 슬라이드도 한 장을 10으로 센다
