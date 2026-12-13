@@ -4,6 +4,8 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -45,6 +48,9 @@ public class DocumentCommands {
 	}
 
 	private record SlideRow(UUID presentationId, long generation, long version, boolean deleted) {
+	}
+
+	private record Origin(String type, Geometry geometry, String content, String style) {
 	}
 
 	private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'");
@@ -82,8 +88,8 @@ public class DocumentCommands {
 
 	// contracts/schemas/api.schema.json의 SlideCreateRequest
 	public Result createSlide(Actor actor, UUID presentationId, String idempotencyKey, JsonNode body) {
-		ElementPatchRequest.requireObject(body,
-				Set.of("generation", "orderVersion", "clientMutationId", "slideId", "afterSlideId", "layoutId"));
+		ElementPatchRequest.requireObject(body, Set.of("generation", "orderVersion", "clientMutationId", "slideId",
+				"afterSlideId", "layoutId", "sourceSlideId"));
 		long generation = ElementPatchRequest.version(body.get("generation"));
 		long orderVersion = ElementPatchRequest.version(body.get("orderVersion"));
 		String mutationId = mutationId(body);
@@ -92,7 +98,10 @@ public class DocumentCommands {
 		JsonNode layoutNode = body.get("layoutId");
 		ElementPatchRequest.require(layoutNode == null || layoutNode.isNull()
 				|| (layoutNode.isString() && layoutNode.asString().length() <= 64));
-		String layoutId = layoutNode == null || layoutNode.isNull() ? null : layoutNode.asString();
+		String requestedLayout = layoutNode == null || layoutNode.isNull() ? null : layoutNode.asString();
+		// 복제는 원본의 배치를 그대로 쓰므로 layoutId를 함께 받지 않는다
+		String source = body.has("sourceSlideId") ? ElementPatchRequest.uuid(body.get("sourceSlideId")).toString() : null;
+		ElementPatchRequest.require(source == null || layoutNode == null);
 		UUID projectId = projectOf("presentations", presentationId);
 
 		return run(actor, projectId, "POST", "/v1/presentations/" + presentationId + "/slides", idempotencyKey, body,
@@ -106,10 +115,27 @@ public class DocumentCommands {
 					// 없는 슬라이드 뒤에 넣을 수 없고 이미 쓰인 식별자로 만들 수 없다
 					ElementPatchRequest.require(after == null || index > 0);
 					ElementPatchRequest.require(count("slides", slideId) == 0);
+					// 원본은 이 발표의 지금 세대에 남은 슬라이드여야 하고 다른 프로젝트 슬라이드도 같은 오류다
+					Map<String, Object> origin = source == null ? null : jdbc.sql("""
+							SELECT layout_id, CAST(background AS CHAR) AS background FROM slides
+							WHERE id = UUID_TO_BIN(:id) AND presentation_id = UUID_TO_BIN(:presentation)
+							  AND generation = :generation AND deleted_at IS NULL
+							""")
+						.param("id", source)
+						.param("presentation", presentationId.toString())
+						.param("generation", generation)
+						.query()
+						.listOfRows()
+						.stream()
+						.findFirst()
+						.orElseThrow(() -> ApiException.field(ErrorCode.VALIDATION_FAILED, "sourceSlideId", "INVALID",
+								"복제할 슬라이드를 찾을 수 없어요."));
+					String layoutId = origin == null ? requestedLayout : (String) origin.get("layout_id");
+					String background = origin == null ? null : (String) origin.get("background");
 					jdbc.sql("""
-							INSERT INTO slides (id, project_id, presentation_id, generation, position, layout_id)
+							INSERT INTO slides (id, project_id, presentation_id, generation, position, layout_id, background)
 							VALUES (UUID_TO_BIN(:id), UUID_TO_BIN(:project), UUID_TO_BIN(:presentation), :generation,
-							        :position, :layout)
+							        :position, :layout, CAST(:background AS JSON))
 							""")
 						.param("id", slideId.toString())
 						.param("project", projectId.toString())
@@ -117,6 +143,7 @@ public class DocumentCommands {
 						.param("generation", generation)
 						.param("position", PARKED - 1)
 						.param("layout", layoutId)
+						.param("background", background)
 						.update();
 					order.add(index, slideId.toString());
 					renumber(document, order);
@@ -127,8 +154,17 @@ public class DocumentCommands {
 					slide.put("generation", generation);
 					slide.put("version", 1);
 					slide.put("layoutId", layoutId);
-					slide.putArray("elementIds");
-					slide.putArray("elements");
+					if (background != null) {
+						slide.set("background", json.readTree(background));
+					}
+					ArrayNode elementIds = slide.putArray("elementIds");
+					ArrayNode elements = slide.putArray("elements");
+					if (source != null) {
+						for (ObjectNode element : copyElements(projectId, source, slideId)) {
+							elementIds.add(element.get("id").asString());
+							elements.add(element);
+						}
+					}
 					ObjectNode change = json.createObjectNode();
 					change.set("resource", slide);
 					change.put("slideVersion", 1);
@@ -236,25 +272,7 @@ public class DocumentCommands {
 								"슬라이드 하나에 요소는 " + ElementRules.ELEMENTS_PER_SLIDE + "개까지 놓을 수 있어요.");
 					}
 					ElementPatchRequest.require(!type.equals("image") || placeable(content.get("fileObjectId").asString(), projectId));
-					jdbc.sql("""
-							INSERT INTO slide_elements (id, project_id, slide_id, type, x, y, width, height, rotation,
-							                            z_order, content, style)
-							VALUES (UUID_TO_BIN(:id), UUID_TO_BIN(:project), UUID_TO_BIN(:slide), :type, :x, :y, :width,
-							        :height, :rotation, :z, CAST(:content AS JSON), CAST(:style AS JSON))
-							""")
-						.param("id", elementId.toString())
-						.param("project", projectId.toString())
-						.param("slide", slideId.toString())
-						.param("type", type)
-						.param("x", geometry.x())
-						.param("y", geometry.y())
-						.param("width", geometry.width())
-						.param("height", geometry.height())
-						.param("rotation", geometry.rotation())
-						.param("z", geometry.z())
-						.param("content", json.writeValueAsString(content))
-						.param("style", json.writeValueAsString(style))
-						.update();
+					insertElement(projectId, slideId, elementId, type, geometry, content, style);
 
 					ObjectNode change = json.createObjectNode();
 					change.set("resource", ElementJson.of(json, elementId, slideId, type, 1, geometry, content, style));
@@ -352,6 +370,62 @@ public class DocumentCommands {
 			return finishSlide(projectId, document, slideId, slide.version() + 1, "slide.updated", actor, mutationId,
 					slideId, change);
 		});
+	}
+
+	// 원본의 남은 요소를 새 식별자로 옮긴다. 같은 z 안의 순서는 식별자 순이라 새 식별자를 정렬해 같은 순서로 나눠 준다
+	// 묶음은 원본 묶음마다 새 값 하나로 바꿔 복사본 안에서만 이어지게 한다
+	private List<ObjectNode> copyElements(UUID projectId, String source, UUID slideId) {
+		List<Origin> origins = jdbc.sql("""
+				SELECT type, x, y, width, height, rotation, z_order, CAST(content AS CHAR) AS content,
+				       CAST(style AS CHAR) AS style
+				FROM slide_elements WHERE slide_id = UUID_TO_BIN(?) AND deleted_at IS NULL
+				ORDER BY z_order, id
+				""")
+			.param(source)
+			.query((rs, rowNum) -> new Origin(rs.getString("type"),
+					new Geometry(rs.getBigDecimal("x"), rs.getBigDecimal("y"), rs.getBigDecimal("width"),
+							rs.getBigDecimal("height"), rs.getBigDecimal("rotation"), rs.getInt("z_order")),
+					rs.getString("content"), rs.getString("style")))
+			.list();
+		List<UUID> ids = Stream.generate(UUID::randomUUID).limit(origins.size())
+			.sorted(Comparator.comparing(UUID::toString)).toList();
+		Map<String, String> groups = new HashMap<>();
+		List<ObjectNode> copies = new ArrayList<>();
+		for (int index = 0; index < origins.size(); index++) {
+			Origin origin = origins.get(index);
+			JsonNode content = json.readTree(origin.content());
+			ObjectNode style = (ObjectNode) json.readTree(origin.style());
+			if (style.path("groupId").isString()) {
+				style.put("groupId", groups.computeIfAbsent(style.get("groupId").asString(),
+						group -> UUID.randomUUID().toString()));
+			}
+			insertElement(projectId, slideId, ids.get(index), origin.type(), origin.geometry(), content, style);
+			copies.add(ElementJson.of(json, ids.get(index), slideId, origin.type(), 1, origin.geometry(), content, style));
+		}
+		return copies;
+	}
+
+	private void insertElement(UUID projectId, UUID slideId, UUID elementId, String type, Geometry geometry,
+			JsonNode content, JsonNode style) {
+		jdbc.sql("""
+				INSERT INTO slide_elements (id, project_id, slide_id, type, x, y, width, height, rotation,
+				                            z_order, content, style)
+				VALUES (UUID_TO_BIN(:id), UUID_TO_BIN(:project), UUID_TO_BIN(:slide), :type, :x, :y, :width,
+				        :height, :rotation, :z, CAST(:content AS JSON), CAST(:style AS JSON))
+				""")
+			.param("id", elementId.toString())
+			.param("project", projectId.toString())
+			.param("slide", slideId.toString())
+			.param("type", type)
+			.param("x", geometry.x())
+			.param("y", geometry.y())
+			.param("width", geometry.width())
+			.param("height", geometry.height())
+			.param("rotation", geometry.rotation())
+			.param("z", geometry.z())
+			.param("content", json.writeValueAsString(content))
+			.param("style", json.writeValueAsString(style))
+			.update();
 	}
 
 	// 슬라이드 이미지와 배경은 이 프로젝트의 PNG, JPEG, WebP 파일만 쓰고 지운 자료의 원본은 쓰지 않는다
