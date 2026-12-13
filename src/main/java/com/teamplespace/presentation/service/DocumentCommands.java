@@ -246,7 +246,7 @@ public class DocumentCommands {
 		ElementPatchRequest.requireObject(element, Set.of("id", "type", "geometry", "content", "style"));
 		UUID elementId = ElementPatchRequest.uuid(element.get("id"));
 		String type = ElementPatchRequest.string(element.get("type"));
-		ElementPatchRequest.require(Set.of("text", "shape", "image", "table").contains(type));
+		ElementPatchRequest.require(Set.of("text", "shape", "image", "table", "chart").contains(type));
 		Geometry geometry = ElementPatchRequest.geometry(element.get("geometry"));
 		JsonNode requested = element.get("content");
 		JsonNode style = element.get("style");

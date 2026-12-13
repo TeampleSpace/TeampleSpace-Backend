@@ -29,6 +29,13 @@ final class ElementRules {
 	static final int TABLE_ROWS_MAX = 20;
 	static final int TABLE_COLUMNS_MAX = 10;
 	static final int CELL_TEXT_MAX = 500;
+	static final int CHART_CATEGORIES_MAX = 20;
+	static final int CHART_SERIES_MAX = 6;
+	static final int CHART_LABEL_MAX = 50;
+	static final int CHART_TITLE_MAX = 100;
+	static final int PALETTE_MAX = 12;
+	// 차트 값의 절댓값은 이보다 작다
+	private static final BigDecimal CHART_VALUE_LIMIT = new BigDecimal("1e12");
 	// content와 style 각각의 JSON 바이트 수
 	static final int JSON_MAX = 64 * 1024;
 
@@ -46,6 +53,9 @@ final class ElementRules {
 
 	private static final Set<String> TABLE_OPTIONAL = Set.of("fill", "headerFill", "headerColor", "align",
 			"verticalAlign", "lineHeight", "opacity", "shadow", "locked", "groupId", "flipX", "flipY");
+
+	private static final Set<String> CHART_OPTIONAL = Set.of("showLegend", "showValues", "opacity", "shadow", "locked",
+			"groupId", "flipX", "flipY");
 
 	private static final Set<String> ALIGN = Set.of("left", "center", "right");
 
@@ -178,8 +188,48 @@ final class ElementRules {
 					fields(style, Set.of(), COMMON_STYLE);
 				}
 			}
+			case "chart" -> {
+				if (content != null) {
+					chart(content);
+				}
+				if (style != null) {
+					fields(style, Set.of("fontFamily", "fontSize", "color", "palette"), CHART_OPTIONAL);
+					font(style);
+					JsonNode palette = style.get("palette");
+					require(palette.isArray() && !palette.isEmpty() && palette.size() <= PALETTE_MAX
+							&& palette.valueStream().allMatch(ElementRules::color));
+					require(!style.has("showLegend") || style.get("showLegend").isBoolean());
+					require(!style.has("showValues") || style.get("showValues").isBoolean());
+				}
+			}
 			default -> require(false);
 		}
+	}
+
+	// 계열마다 항목 수만큼 값을 둔다. 원 차트는 첫 계열만 그리므로 그 값만 0 이상이어야 한다
+	private static void chart(JsonNode content) {
+		fields(content, Set.of("kind", "categories", "series"), Set.of("title"));
+		require(oneOf(content.get("kind"), Set.of("bar", "line", "pie")));
+		JsonNode categories = content.get("categories");
+		require(categories.isArray() && !categories.isEmpty() && categories.size() <= CHART_CATEGORIES_MAX);
+		for (JsonNode category : categories) {
+			require(category.isString() && !category.asString().isEmpty() && length(category) <= CHART_LABEL_MAX);
+		}
+		JsonNode series = content.get("series");
+		require(series.isArray() && !series.isEmpty() && series.size() <= CHART_SERIES_MAX);
+		for (JsonNode one : series) {
+			fields(one, Set.of("name", "values"), Set.of());
+			require(one.get("name").isString() && length(one.get("name")) <= CHART_LABEL_MAX);
+			JsonNode values = one.get("values");
+			require(values.isArray() && values.size() == categories.size());
+			for (JsonNode value : values) {
+				require(value.isNumber() && Double.isFinite(value.doubleValue())
+						&& value.decimalValue().abs().compareTo(CHART_VALUE_LIMIT) < 0);
+			}
+		}
+		require(!content.get("kind").asString().equals("pie")
+				|| series.get(0).get("values").valueStream().allMatch(ElementRules::notNegative));
+		require(!content.has("title") || (content.get("title").isString() && length(content.get("title")) <= CHART_TITLE_MAX));
 	}
 
 	// 표는 행마다 같은 수의 셀을 둔다. 병합 셀은 없다
@@ -209,7 +259,7 @@ final class ElementRules {
 		return node.isArray() && node.size() == count && node.valueStream().allMatch(ElementRules::positive);
 	}
 
-	// 글상자와 표가 같은 글꼴 규칙을 쓴다
+	// 글상자, 표, 차트가 같은 글꼴 규칙을 쓴다
 	private static void font(JsonNode style) {
 		require(style.get("fontFamily").isString() && !style.get("fontFamily").asString().isEmpty()
 				&& length(style.get("fontFamily")) <= FONT_FAMILY_MAX);
