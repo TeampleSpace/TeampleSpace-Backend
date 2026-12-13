@@ -77,8 +77,11 @@ public final class PdfExport {
 	// 400부터 900까지 100마다 한 파일이다
 	private static final String[] WEIGHTS = { "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black" };
 
-	// ponytail: 긴 변이 이보다 큰 PNG와 WebP는 줄여서 담는다. 메모리 상한이고 인쇄 품질이 모자라면 올린다
-	private static final int IMAGE_SIDE_MAX = 4096;
+	// 풀어서 담는 PNG와 WebP의 픽셀 상한. 운영 힙 4GB를 기준으로 정했고 상한 근처 PNG 하나를 줄여 담는 데 0.3초쯤 걸린다
+	static final long IMAGE_PIXELS_MAX = 40_000_000;
+
+	// ponytail: 풀어서 담는 이미지는 긴 변을 슬라이드 폭의 두 배로 줄여 읽는다. 인쇄 품질이 모자라면 올린다
+	private static final int IMAGE_SIDE_MAX = 2560;
 
 	private static final Color MISSING_FILL = new Color(0xF2F4F7);
 
@@ -254,6 +257,9 @@ public final class PdfExport {
 			return;
 		}
 		Color fill = paint(color(style.get("fill")));
+		// 화면의 SVG처럼 상자 밖으로 나간 테두리 절반은 가린다
+		out.addRect(x, y, w, h);
+		out.clip();
 		JsonNode gradient = style.get("gradient");
 		if (gradient != null && !gradient.isNull()) {
 			fill = shadow;
@@ -497,7 +503,7 @@ public final class PdfExport {
 		return pictures.computeIfAbsent(id, key -> Optional.ofNullable(load(images.apply(key)))).orElse(null);
 	}
 
-	// 없거나 읽지 못하는 파일은 null로 돌려 자리 표시로 그린다
+	// 없거나 읽지 못하거나 너무 큰 파일은 null로 돌려 자리 표시로 그린다
 	private PDImageXObject load(byte[] bytes) {
 		if (bytes == null) {
 			return null;
@@ -515,6 +521,7 @@ public final class PdfExport {
 		}
 	}
 
+	// 가로와 세로를 먼저 읽어 상한을 넘으면 풀지 않는다. 움직이는 이미지는 첫 장면만 읽는다
 	private static BufferedImage read(byte[] bytes) throws IOException {
 		try (ImageInputStream stream = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
 			Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
@@ -524,7 +531,12 @@ public final class PdfExport {
 			ImageReader reader = readers.next();
 			try {
 				reader.setInput(stream);
-				int step = Math.max(1, Math.ceilDiv(Math.max(reader.getWidth(0), reader.getHeight(0)), IMAGE_SIDE_MAX));
+				int width = reader.getWidth(0);
+				int height = reader.getHeight(0);
+				if ((long) width * height > IMAGE_PIXELS_MAX) {
+					return null;
+				}
+				int step = Math.max(1, Math.ceilDiv(Math.max(width, height), IMAGE_SIDE_MAX));
 				ImageReadParam parameters = reader.getDefaultReadParam();
 				parameters.setSourceSubsampling(step, step, 0, 0);
 				return reader.read(0, parameters);
