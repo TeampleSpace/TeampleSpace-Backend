@@ -3,7 +3,7 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `1bfc0a5`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `74d770e`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-14 자료 댓글의 글 위치와 해결
 
@@ -14,6 +14,28 @@
 - 해결 `PATCH /v1/materials/{materialId}/comments/{commentId}`를 더했다. 본문은 `{ resolved }`이고 응답은 댓글이다. 자료에 쓸 수 있는 팀원이면 누구나 해결하고 다시 연다. 해결한 댓글에 `resolvedAt`, `resolvedBy`(`userId`, `name`)가 담기고 해결되지 않은 댓글에는 항목이 없다. 같은 상태로 다시 보내면 그대로 돌려준다. 지운 댓글과 다른 자료의 댓글은 `NOT_FOUND`(404)다
 - 이벤트 종류 `material.comment.updated`를 더했다. 해결하거나 다시 열 때만 남고 payload는 `materialId`, `commentId`다
 - 스키마 `MaterialCommentAnchor`, `MaterialCommentUpdateRequest`를 추가하고 `MaterialComment`, `MaterialCommentRequest`, `EventType`을 고쳤다. 예제 `material-comment-anchored.json`, `material-comment-request-anchor.json`, `material-comment-request-anchor-invalid.json`, `material-comment-update-request.json`을 추가했다
+
+## 2026-12-14 슬라이드 요소 공통 속성
+
+기준 커밋은 `e907b50`다.
+
+- 글상자, 도형, 이미지의 `style`에 선택 항목 `opacity`, `shadow`, `locked`, `groupId`, `flipX`, `flipY`를 넣을 수 있다. 정의는 `document.schema.json`의 `TextStyle`, `ShapeStyle`, `ImageStyle`, `Shadow`, `GroupId`에 있다
+- `opacity`는 0에서 1이다. `shadow`는 `color`, `blur`(0에서 100), `offsetX`와 `offsetY`(각각 -100에서 100, 캔버스 단위), `opacity`(0에서 1)를 모두 담는다. `locked`, `flipX`, `flipY`는 boolean이고 `groupId`는 소문자 UUID다
+- 이미지의 `style`은 지금까지 빈 객체만 받았고 이제 공통 항목만 받는다
+- 서버는 저장만 한다. 잠긴 요소의 수정을 거절하지 않고 같은 `groupId`의 짝을 보지 않는다. 범위를 벗어난 값과 모르는 키는 추가와 수정 모두 `VALIDATION_FAILED`다
+- `content`와 `style`은 각각 JSON으로 64KB까지다. 넘으면 추가와 수정 모두 `VALIDATION_FAILED`다
+- 없는 항목은 응답에도 넣지 않는다. 기존 문서의 응답과 `schemaVersion` 1은 그대로다. 글만 바꾸는 AI 슬라이드 수정은 `style`을 그대로 둔다
+- 예제 `element-shape-common-style.json`과 잘못된 예제 `invalid/element-shadow-out-of-range.json`을 추가했다
+
+## 2026-12-14 조사 요청의 인용
+
+기준 커밋은 `3e3b682`다.
+
+- 조사 요청 `POST /v1/projects/{projectId}/research-jobs`에 `quote`(선택) `{ materialId, text }`를 받는다. 새 조사, 이어 묻기(`followUpJobId`), 기존 자료 반영(`materialId`, `operation`) 모두에 붙일 수 있다. 인용 없는 요청은 그대로다
+- `text`는 앞뒤 공백을 뺀 1자 이상 3000자 이하이고 그 밖이나 `quote`에 다른 키가 있으면 `VALIDATION_FAILED`(422)다. `materialId`가 다른 프로젝트 자료, 지운 자료, 없는 자료이면 `NOT_FOUND`(404)다. 글이 자료에 실제로 있는지는 확인하지 않는다
+- 작업 목록과 상세의 `research.quote`에 `{ materialId, text }`가 담긴다. 인용 없는 조사에는 항목이 없다
+- 조사 답변은 인용 글을 근거로 삼고, 이어 묻는 조사에는 앞선 차례의 인용도 함께 간다
+- 스키마 `ResearchQuote`를 추가하고 `MaterialResearchJobRequest`와 `Job.research`에 `quote`를 더했다. 예제 `material-research-quote-request.json`, `material-research-quote-request-invalid.json`, `job-research-quoted.json`을 추가했다
 
 ## 2026-12-12 결제 수단 변경
 

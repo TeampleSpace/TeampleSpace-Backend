@@ -205,6 +205,16 @@
     "valid": false
   },
   {
+    "example": "invalid/element-shadow-out-of-range.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": false
+  },
+  {
+    "example": "element-shape-common-style.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": true
+  },
+  {
     "example": "invalid/element-patch-without-patch.json",
     "schema": "api.schema.json#/$defs/ElementPatchRequest",
     "valid": false
@@ -692,6 +702,21 @@
   {
     "example": "material-research-save-result.json",
     "schema": "stage-2.schema.json#/$defs/MaterialResearchResult",
+    "valid": true
+  },
+  {
+    "example": "material-research-quote-request.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialResearchJobRequest",
+    "valid": true
+  },
+  {
+    "example": "material-research-quote-request-invalid.json",
+    "schema": "stage-2.schema.json#/$defs/MaterialResearchJobRequest",
+    "valid": false
+  },
+  {
+    "example": "job-research-quoted.json",
+    "schema": "api.schema.json#/$defs/Job",
     "valid": true
   },
   {
