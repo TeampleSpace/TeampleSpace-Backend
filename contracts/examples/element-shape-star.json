@@ -1,0 +1,31 @@
+{
+  "id": "0193a000-0000-7000-8000-00000000e012",
+  "slideId": "0193a000-0000-7000-8000-0000000000a2",
+  "type": "shape",
+  "version": 1,
+  "geometry": {
+    "x": 720,
+    "y": 160,
+    "width": 240,
+    "height": 240,
+    "rotation": 0,
+    "z": 6
+  },
+  "content": {
+    "shape": "star",
+    "points": 6,
+    "innerRatio": 0.4
+  },
+  "style": {
+    "fill": "#FFC857",
+    "stroke": "#E8611F",
+    "strokeWidth": 2,
+    "strokeDash": "dot",
+    "gradient": {
+      "startColor": "#FFC857",
+      "endColor": "#E8611F",
+      "angle": 180
+    }
+  },
+  "sourceRefs": []
+}

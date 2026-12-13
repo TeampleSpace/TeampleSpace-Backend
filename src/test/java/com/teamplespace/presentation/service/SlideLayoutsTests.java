@@ -389,7 +389,7 @@ class SlideLayoutsTests {
 		List<Element> texts = new ArrayList<>();
 		for (int index = 0; index < elements.size(); index++) {
 			Element element = elements.get(index);
-			ElementRules.check(element.type(), element.content(), element.style(), null);
+			ElementRules.check(element.type(), element.content(), element.style(), null, null);
 			if (!element.type().equals("text")) {
 				continue;
 			}

@@ -250,7 +250,7 @@ public class PresentationGeneration implements JobHandler {
 		try {
 			List<Slide> slides = SlideLayouts.buildSlides(json, deck, theme(design, deck.style(), template), slideSources);
 			slides.forEach(slide -> slide.elements()
-				.forEach(element -> ElementRules.check(element.type(), element.content(), element.style(), null)));
+				.forEach(element -> ElementRules.check(element.type(), element.content(), element.style(), null, null)));
 			// 내용 슬라이드는 표지와 목차 뒤, 마무리 앞에 있다
 			int first = slides.size() - 1 - deck.slides().size();
 			for (int index = 0; index < deck.slides().size(); index++) {
