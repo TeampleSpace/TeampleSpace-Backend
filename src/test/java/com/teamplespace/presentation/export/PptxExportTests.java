@@ -135,14 +135,18 @@ class PptxExportTests {
 		assertThat(kept.getRGB(12, 4) >>> 24).isEqualTo(255);
 
 		// 투명한 부분이 없는 WebP는 JPEG로 바꾸고 색은 그대로다. 알파 채널이 있어도 모두 불투명하면 JPEG다
-		for (String hex : List.of(OPAQUE_LOSSLESS_WEBP, OPAQUE_LOSSY_WEBP)) {
+		for (String hex : List.of(OPAQUE_LOSSLESS_WEBP, OPAQUE_LOSSY_WEBP, LOSSY_64_WEBP)) {
 			PptxExport.Image jpeg = PresentationExport.read(file("o.webp", HexFormat.of().parseHex(hex), "image/webp"));
 			assertThat(jpeg.type().name()).isEqualTo("JPEG");
 			BufferedImage back = ImageIO.read(new ByteArrayInputStream(jpeg.bytes()));
-			assertThat(near(back.getRGB(3, 3), 0xDC2828)).isTrue();
-			assertThat(near(back.getRGB(12, 4), 0x28B43C)).isTrue();
-			assertThat(near(back.getRGB(4, 12), 0x2846DC)).isTrue();
-			assertThat(near(back.getRGB(12, 12), 0xF0C81E)).isTrue();
+			int left = back.getWidth() / 4;
+			int right = back.getWidth() * 3 / 4;
+			int top = back.getHeight() / 4;
+			int bottom = back.getHeight() * 3 / 4;
+			assertThat(near(back.getRGB(left, top), 0xDC2828)).isTrue();
+			assertThat(near(back.getRGB(right, top), 0x28B43C)).isTrue();
+			assertThat(near(back.getRGB(left, bottom), 0x2846DC)).isTrue();
+			assertThat(near(back.getRGB(right, bottom), 0xF0C81E)).isTrue();
 		}
 
 		// 머리에 적힌 크기가 상한을 넘으면 풀지 않는다
@@ -182,6 +186,11 @@ class PptxExportTests {
 
 	private static final String OPAQUE_LOSSY_WEBP = "524946464a00000057454250565038203e000000f001009d012a1000100000c01225a00274ba01f8"
 			+ "00044c0000fee353fffb99bffe0cdffff6eddfffa9c7e9ddfdbe1ffef903ffef74ff35db8bfdca000000";
+
+	// 같은 네 칸을 64x64 손실 WebP로 담았다. 3.12.0 판은 이 파일의 빨강과 파랑을 틀리게 풀었다
+	private static final String LOSSY_64_WEBP = "524946468800000057454250565038207c0000005007009d012a400040003e31148842a22121180cfc"
+			+ "00200304a0870018df31bfc83f003542b917e007ebb7fb1e70cd59ec07eb0677d83cfd0387c2ccaa8dddcfabdd2000fe3c20"
+			+ "42d7a49df6c317695abf6a88521034bc62c4583d50016d0726e0fb59b357e0799461bb4c5e7345e21462a71267792f6a0001e6c000";
 
 	// 같은 그림에서 왼쪽 위 한 점만 반투명하다
 	private static final String HALF_ALPHA_WEBP = "524946464e000000574542505650384c410000002f0fc003102740a46d33ff70aaa6e3f882040284"
