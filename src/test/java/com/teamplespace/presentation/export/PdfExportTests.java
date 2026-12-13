@@ -336,6 +336,26 @@ class PdfExportTests {
 	}
 
 	// 화면의 CSS 각도처럼 0도는 아래에서 위로, 90도는 왼쪽에서 오른쪽으로 시작색이 끝색이 된다
+	// 그림자 글자는 그려지지만 복사와 검색에는 한 번만 잡힌다
+	@Test
+	void textShadowIsDrawnButExtractedOnce() throws Exception {
+		ObjectNode element = at(text("그림자 글", 700, 400), 100, 100);
+		((ObjectNode) element.get("style")).put("color", "#FFFFFF").set("shadow",
+				JSON.readTree("{\"color\":\"#000000\",\"blur\":0,\"offsetX\":20,\"offsetY\":20,\"opacity\":1}"));
+		try (PDDocument pdf = open(export(presentation(slide(null, element))))) {
+			assertThat(count(squeezed(text(pdf, 1)), "그림자글")).isEqualTo(1);
+			// 흰 글자라 어두운 점은 그림자에서만 나온다
+			BufferedImage page = new PDFRenderer(pdf).renderImage(0, 1);
+			int dark = 0;
+			for (int y = 0; y < page.getHeight(); y++) {
+				for (int x = 0; x < page.getWidth(); x++) {
+					dark += new Color(page.getRGB(x, y)).getRed() < 200 ? 1 : 0;
+				}
+			}
+			assertThat(dark).isGreaterThan(50);
+		}
+	}
+
 	@Test
 	void gradientAnglesFollowTheScreen() throws Exception {
 		try (PDDocument pdf = open(export(presentation(slide(null, gradient(0, 0, 640), gradient(90, 640, 640)))))) {
