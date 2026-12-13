@@ -46,16 +46,18 @@ class PdfExportTests {
 
 	static final UUID PICTURE = UUID.fromString("0193a000-0000-7000-8000-0000000000c1");
 
-	static final UUID WEBP = UUID.fromString("0193a000-0000-7000-8000-0000000000c2");
-
-	// 1x1 무손실 WebP
-	static final byte[] WEBP_BYTES = Base64.getDecoder().decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==");
+	static final UUID WEBP = new UUID(0, 1);
 
 	static final UUID BROKEN = new UUID(0, 2);
 
 	static final UUID HUGE = new UUID(0, 3);
 
+	// 1x1 무손실 WebP
+	static final byte[] WEBP_BYTES = Base64.getDecoder().decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==");
+
 	static final String MISSING_IMAGE = "이미지를불러오지못했어요";
+
+	static final String UNSUPPORTED = "아직PDF로내보내지않는요소예요";
 
 	static ObjectNode example(String name) throws Exception {
 		return (ObjectNode) JSON.readTree(Files.readString(EXAMPLES.resolve(name)));
@@ -97,12 +99,9 @@ class PdfExportTests {
 		return presentation;
 	}
 
-	static ObjectNode slide(JsonNode background, ObjectNode... elements) {
+	static ObjectNode slide(ObjectNode... elements) {
 		ObjectNode slide = JSON.createObjectNode();
 		slide.put("id", UUID.randomUUID().toString());
-		if (background != null) {
-			slide.set("background", background);
-		}
 		ArrayNode list = slide.putArray("elements");
 		for (ObjectNode element : elements) {
 			element.put("slideId", slide.get("id").asString());
@@ -111,12 +110,22 @@ class PdfExportTests {
 		return slide;
 	}
 
-	static ObjectNode text(String text, int weight, float width) throws Exception {
-		ObjectNode element = example("element-text-ranges.json");
-		((ObjectNode) element.get("content")).put("text", text).remove("ranges");
-		ObjectNode style = (ObjectNode) element.get("style");
-		style.put("fontWeight", weight).put("list", "none").put("letterSpacing", 0);
-		((ObjectNode) element.get("geometry")).put("width", width);
+	static ObjectNode element(int slide, int index) throws Exception {
+		return (ObjectNode) example("presentation.json").get("slides").get(slide).get("elements").get(index).deepCopy();
+	}
+
+	// 문서 예제의 제목 글상자를 바탕으로 글과 굵기, 폭을 바꾼다
+	static ObjectNode text(String text, int weight, int width) throws Exception {
+		ObjectNode element = element(1, 0);
+		((ObjectNode) element.get("content")).put("text", text);
+		((ObjectNode) element.get("style")).put("fontWeight", weight).put("fontSize", 28);
+		((ObjectNode) element.get("geometry")).put("width", width).put("height", 120);
+		return element;
+	}
+
+	static ObjectNode picture(UUID id) throws Exception {
+		ObjectNode element = element(1, 4);
+		((ObjectNode) element.get("content")).put("fileObjectId", id.toString());
 		return element;
 	}
 
@@ -125,65 +134,12 @@ class PdfExportTests {
 		return element;
 	}
 
-	static ObjectNode picture(UUID id) throws Exception {
-		ObjectNode element = (ObjectNode) example("presentation.json").get("slides").get(1).get("elements").get(4).deepCopy();
-		((ObjectNode) element.get("content")).put("fileObjectId", id.toString());
-		return element;
-	}
-
 	static ObjectNode gradient(int angle, int x, int width) throws Exception {
-		ObjectNode element = (ObjectNode) example("presentation.json").get("slides").get(0).get("elements").get(0).deepCopy();
+		ObjectNode element = element(0, 0);
 		((ObjectNode) element.get("geometry")).put("x", x).put("y", 0).put("width", width).put("height", 720);
 		((ObjectNode) element.get("style"))
 			.set("gradient", JSON.readTree("{\"startColor\":\"#FF0000\",\"endColor\":\"#0000FF\",\"angle\":" + angle + "}"));
 		return element;
-	}
-
-	static ObjectNode shape(String kind) throws Exception {
-		ObjectNode element = example("element-shape-star.json");
-		ObjectNode content = ((ObjectNode) element.get("content")).put("shape", kind);
-		if (!kind.equals("star")) {
-			content.remove(List.of("points", "innerRatio"));
-		}
-		((ObjectNode) element.get("geometry")).put("width", 200).put("height", 140).put("rotation", 15);
-		((ObjectNode) element.get("style")).put("cornerRadius", 24).put("flipX", true);
-		return element;
-	}
-
-	static ObjectNode chart(String kind) throws Exception {
-		ObjectNode element = example("element-chart.json");
-		((ObjectNode) element.get("content")).put("kind", kind);
-		((ObjectNode) element.get("geometry")).put("width", 380).put("height", 300);
-		((ObjectNode) element.get("style")).put("showValues", true);
-		if (kind.equals("pie")) {
-			((ArrayNode) element.get("content").get("series").get(1).get("values")).set(2, 0);
-			((ArrayNode) element.get("content").get("series").get(0).get("values")).set(2, 20);
-		}
-		return element;
-	}
-
-	// 문서 예제의 두 장 뒤에 모든 요소 종류와 배경 세 가지를 담은 장을 더한다
-	static ObjectNode everything() throws Exception {
-		ObjectNode base = example("presentation.json");
-		List<ObjectNode> slides = new ArrayList<>();
-		base.get("slides").forEach(slide -> slides.add((ObjectNode) slide));
-		slides.get(0).set(
-				"background", JSON.readTree("{\"type\":\"gradient\",\"startColor\":\"#285BDD\",\"endColor\":\"#141820\",\"angle\":135}"));
-		ObjectNode crop = (ObjectNode) slides.get(1).get("elements").get(4).deepCopy();
-		((ObjectNode) crop.get("style")).put("flipY", true).put("opacity", 0.6);
-		slides.add(slide(JSON.readTree("{\"type\":\"color\",\"color\":\"#F4F6FA\"}"),
-				at(example("element-shape-common-style.json"), 40, 40),
-				at(example("element-shape-line-arrow.json"), 420, 60),
-				at(example("element-shape-star.json"), 900, 40),
-				at(shape("ellipse"), 40, 300), at(shape("triangle"), 280, 300), at(shape("polygon"), 520, 300),
-				at(shape("bubble"), 760, 300), at(shape("rect"), 1000, 300), at(shape("line"), 40, 560)));
-		ObjectNode table = at(example("element-table.json"), 40, 40);
-		((ObjectNode) table.get("style")).set("shadow",
-				JSON.readTree("{\"color\":\"#000000\",\"blur\":12,\"offsetX\":6,\"offsetY\":6,\"opacity\":0.3}"));
-		slides.add(slide(null, table, at(example("element-text-ranges.json"), 40, 400), at(crop, 820, 360)));
-		slides.add(slide(JSON.readTree("{\"type\":\"image\",\"fileObjectId\":\"" + PICTURE + "\",\"url\":\"/x\",\"fit\":\"contain\"}"),
-				at(chart("bar"), 20, 40), at(chart("line"), 440, 40), at(chart("pie"), 860, 40)));
-		return presentation(slides.toArray(ObjectNode[]::new));
 	}
 
 	static byte[] export(ObjectNode presentation) throws Exception {
@@ -235,33 +191,26 @@ class PdfExportTests {
 	}
 
 	@Test
-	void everyElementKindBecomesPagesWithEmbeddedFontsAndText() throws Exception {
-		ObjectNode presentation = everything();
+	void sharedExampleBecomesPagesWithEmbeddedFontsAndText() throws Exception {
+		ObjectNode presentation = example("presentation.json");
 		try (PDDocument pdf = open(export(presentation))) {
-			assertThat(pdf.getNumberOfPages()).isEqualTo(5);
+			assertThat(pdf.getNumberOfPages()).isEqualTo(2);
 			for (PDPage page : pdf.getPages()) {
 				assertThat(page.getMediaBox().getWidth()).isEqualTo(960f);
 				assertThat(page.getMediaBox().getHeight()).isEqualTo(540f);
 			}
-			assertThat(fonts(pdf)).contains("Pretendard-Regular", "Pretendard-Bold");
-
+			assertThat(fonts(pdf)).containsExactlyInAnyOrder("Pretendard-Regular", "Pretendard-Medium", "Pretendard-Bold");
 			// 글상자의 글은 개행과 줄바꿈 자리만 빼고 그대로 꺼낼 수 있다
-			JsonNode slides = presentation.get("slides");
-			for (int i = 0; i < slides.size(); i++) {
-				String page = squeezed(text(pdf, i + 1)).replace("\u2022", "");
-				for (JsonNode element : slides.get(i).get("elements")) {
+			for (int i = 0; i < 2; i++) {
+				String page = squeezed(text(pdf, i + 1));
+				for (JsonNode element : presentation.get("slides").get(i).get("elements")) {
 					if (element.get("type").asString().equals("text")) {
-						String expected = element.get("content").get("text").asString().replace("\uD83D\uDE00", "");
-						assertThat(page).contains(squeezed(expected));
+						assertThat(page).contains(squeezed(element.get("content").get("text").asString()));
 					}
 				}
+				assertThat(page).doesNotContain(MISSING_IMAGE, UNSUPPORTED);
 			}
-			String table = squeezed(text(pdf, 4));
-			assertThat(table).contains("역할", "담당", "마감", "자료조사", "김민지", "12월18일", "슬라이드제작", "이도윤", "12월20일");
-			String charts = squeezed(text(pdf, 5));
-			assertThat(charts).contains("주간설문응답", "1주", "2주", "3주", "찬성", "반대", "55.5");
-			assertThat(pdf.getPage(1).getResources().getXObjectNames()).isNotEmpty();
-			assertThat(pdf.getPage(4).getResources().getXObjectNames()).isNotEmpty();
+			assertThat(images(pdf.getPage(1))).isEqualTo(1);
 		}
 	}
 
@@ -271,7 +220,7 @@ class PdfExportTests {
 			assertThat(pdf.getNumberOfPages()).isEqualTo(1);
 			assertThat(text(pdf, 1)).isBlank();
 		}
-		try (PDDocument pdf = open(export(presentation(slide(null), slide(null))))) {
+		try (PDDocument pdf = open(export(presentation(slide(), slide())))) {
 			assertThat(pdf.getNumberOfPages()).isEqualTo(2);
 			assertThat(text(pdf, 2)).isBlank();
 		}
@@ -279,10 +228,10 @@ class PdfExportTests {
 
 	@Test
 	void glyphsMissingFromTheFontAreSkipped() throws Exception {
-		ObjectNode element = text("가나 \uD83D\uDE00 漢字 \u2713 다라\u0007 끝", 400, 800);
-		try (PDDocument pdf = open(export(presentation(slide(null, element))))) {
+		ObjectNode element = text("가나 😀 漢字 ✓ 다라\u0007 끝", 400, 800);
+		try (PDDocument pdf = open(export(presentation(slide(element))))) {
 			String page = squeezed(text(pdf, 1));
-			assertThat(page).contains("가나", "다라", "끝").doesNotContain("\uD83D\uDE00", "漢");
+			assertThat(page).contains("가나", "다라", "끝").doesNotContain("😀", "漢");
 		}
 	}
 
@@ -290,7 +239,7 @@ class PdfExportTests {
 	void linesBreakAtSpacesAndOnlyLongWordsBreakByCharacter() throws Exception {
 		ObjectNode words = at(text("가나다 라마바", 400, 100), 40, 40);
 		ObjectNode longWord = at(text("가나다라마바사아자차카타파하", 400, 100), 40, 300);
-		try (PDDocument pdf = open(export(presentation(slide(null, words), slide(null, longWord))))) {
+		try (PDDocument pdf = open(export(presentation(slide(words), slide(longWord))))) {
 			assertThat(text(pdf, 1).strip().split("\\R")).containsExactly("가나다", "라마바");
 			String[] pieces = text(pdf, 2).strip().split("\\R");
 			assertThat(pieces).hasSizeGreaterThan(1);
@@ -302,16 +251,12 @@ class PdfExportTests {
 	void weightsPickTheNearestFileAndOtherFamiliesUsePretendard() throws Exception {
 		List<ObjectNode> elements = new ArrayList<>();
 		int y = 0;
-		for (int weight : List.of(100, 300, 500, 600, 800, 900)) {
+		for (int weight : List.of(100, 300, 500, 600, 700, 800, 900)) {
 			ObjectNode element = at(text("굵기 " + weight, weight, 400), 40, y += 60);
 			((ObjectNode) element.get("style")).put("fontFamily", "Noto Serif KR");
 			elements.add(element);
 		}
-		ObjectNode bold = at(text("굵게 보통", 400, 400), 40, y + 60);
-		((ObjectNode) bold.get("content")).set("ranges", JSON.readTree("[{\"start\":0,\"end\":2,\"bold\":true}]"));
-		elements.add(bold);
-		try (PDDocument pdf = open(
-				export(presentation(slide(null, elements.toArray(ObjectNode[]::new)))))) {
+		try (PDDocument pdf = open(export(presentation(slide(elements.toArray(ObjectNode[]::new)))))) {
 			assertThat(fonts(pdf)).containsExactlyInAnyOrder("Pretendard-Regular", "Pretendard-Medium",
 					"Pretendard-SemiBold", "Pretendard-Bold", "Pretendard-ExtraBold", "Pretendard-Black");
 		}
@@ -320,7 +265,7 @@ class PdfExportTests {
 	// 화면의 CSS 각도처럼 0도는 아래에서 위로, 90도는 왼쪽에서 오른쪽으로 시작색이 끝색이 된다
 	@Test
 	void gradientAnglesFollowTheScreen() throws Exception {
-		try (PDDocument pdf = open(export(presentation(slide(null, gradient(0, 0, 640), gradient(90, 640, 640)))))) {
+		try (PDDocument pdf = open(export(presentation(slide(gradient(0, 0, 640), gradient(90, 640, 640)))))) {
 			BufferedImage page = new PDFRenderer(pdf).renderImage(0, 1);
 			assertThat(new Color(page.getRGB(240, 530)).getRed()).isGreaterThan(200);
 			assertThat(new Color(page.getRGB(240, 10)).getBlue()).isGreaterThan(200);
@@ -331,11 +276,27 @@ class PdfExportTests {
 
 	@Test
 	void webpIsDrawnAndMissingBrokenOrHugeImagesBecomePlaceholders() throws Exception {
-		ObjectNode presentation = presentation(slide(null, at(picture(PICTURE), 0, 0), at(picture(WEBP), 640, 0),
+		ObjectNode presentation = presentation(slide(at(picture(PICTURE), 0, 0), at(picture(WEBP), 640, 0),
 				at(picture(UUID.randomUUID()), 0, 360), at(picture(BROKEN), 640, 360), at(picture(HUGE), 320, 200)));
 		try (PDDocument pdf = open(export(presentation))) {
 			assertThat(images(pdf.getPage(0))).isEqualTo(2);
 			assertThat(count(squeezed(text(pdf, 1)), MISSING_IMAGE)).isEqualTo(3);
+		}
+	}
+
+	// 편집기 고도화로 더해진 요소와 속성은 아직 그리지 않지만 변환은 실패하지 않는다
+	@Test
+	void laterElementsAndPropertiesBecomePlaceholdersOrAreIgnored() throws Exception {
+		ObjectNode unknown = example("element-chart.json").put("type", "sticker");
+		ObjectNode slide = slide(at(example("element-table.json"), 0, 0), at(example("element-chart.json"), 0, 300),
+				at(example("element-shape-line-arrow.json"), 800, 40), at(example("element-shape-star.json"), 900, 200),
+				at(unknown, 800, 500), at(example("element-shape-common-style.json"), 400, 400),
+				at(example("element-text-ranges.json"), 400, 560));
+		slide.set("background", JSON.readTree("{\"type\":\"color\",\"color\":\"#000000\"}"));
+		try (PDDocument pdf = open(export(presentation(slide)))) {
+			String page = squeezed(text(pdf, 1));
+			assertThat(count(page, UNSUPPORTED)).isEqualTo(5);
+			assertThat(page).contains("팀목표", "발표준비");
 		}
 	}
 
