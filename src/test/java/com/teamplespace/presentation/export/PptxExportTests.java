@@ -2,6 +2,8 @@ package com.teamplespace.presentation.export;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -13,7 +15,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -24,6 +29,7 @@ import org.apache.poi.xslf.usermodel.XSLFAutoShape;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.teamplespace.materials.service.UploadService;
 import com.teamplespace.materials.service.UploadService.StoredFile;
 import com.teamplespace.platform.error.ApiException;
 import com.teamplespace.platform.error.ErrorCode;
@@ -64,7 +70,7 @@ class PptxExportTests {
 
 	@Test
 	void busyServerRefusesBeforeReadingTheDocument() {
-		var export = new PresentationExport(null, null, null, 0, 1);
+		var export = new PresentationExport(null, null, null, 0, 1, 1);
 		assertThatThrownBy(() -> export.export(UUID.randomUUID(), UUID.randomUUID(), "pptx"))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.RATE_LIMITED));
 	}
@@ -128,9 +134,30 @@ class PptxExportTests {
 		try (var input = ImageIO.createImageInputStream(new ByteArrayInputStream(huge))) {
 			var reader = ImageIO.getImageReaders(input).next();
 			reader.setInput(input);
-			assertThat((long) reader.getWidth(0) * reader.getHeight(0)).isGreaterThan(PresentationExport.PIXELS_MAX);
+			assertThat((long) reader.getWidth(0) * reader.getHeight(0)).isGreaterThan(PresentationExport.WEBP_PIXELS_MAX);
 		}
 		assertThat(PresentationExport.read(file("e.webp", huge, "image/webp"))).isNull();
+	}
+
+	@Test
+	void webpPastTheDecodeBudgetBecomesPlaceholders() throws Exception {
+		var picture = new ByteArrayOutputStream();
+		ImageIO.write(new BufferedImage(4, 3, BufferedImage.TYPE_INT_RGB), "png", picture);
+		byte[] dot = HexFormat.of().parseHex("524946461a000000574542505650384c0d0000002f00000010071011118888fe0700");
+		UUID actor = UUID.randomUUID();
+		UUID project = UUID.randomUUID();
+		UUID webp = UUID.randomUUID();
+		UUID png = UUID.randomUUID();
+		UploadService uploads = mock(UploadService.class);
+		when(uploads.image(actor, project, webp)).thenReturn(file("w.webp", dot, "image/webp"));
+		when(uploads.image(actor, project, png)).thenReturn(file("p.png", picture.toByteArray(), "image/png"));
+		Set<String> ids = new LinkedHashSet<>(List.of(webp.toString(), png.toString()));
+
+		// 예산이 0이면 WebP는 풀지 않고 자리 표시로 두고 다른 형식은 그대로 넣는다
+		assertThat(new PresentationExport(null, uploads, null, 1, 1 << 20, 0).images(actor, project, ids))
+			.containsOnlyKeys(png.toString());
+		assertThat(new PresentationExport(null, uploads, null, 1, 1 << 20, 10_000).images(actor, project, ids))
+			.containsOnlyKeys(webp.toString(), png.toString());
 	}
 
 	private StoredFile file(String name, byte[] bytes, String mime) throws IOException {
