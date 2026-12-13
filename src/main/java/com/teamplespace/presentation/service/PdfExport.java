@@ -1,18 +1,24 @@
 package com.teamplespace.presentation.service;
 
 import java.awt.Color;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.DoubleUnaryOperator;
 import java.util.function.Function;
 
 import javax.imageio.ImageIO;
@@ -41,12 +47,12 @@ import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.pdmodel.graphics.shading.PDShading;
 import org.apache.pdfbox.pdmodel.graphics.shading.PDShadingType2;
+import org.apache.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState;
 import org.apache.pdfbox.util.Matrix;
 
 import tools.jackson.databind.JsonNode;
 
 // 발표 문서를 모양이 고정된 PDF로 만든다. 캔버스 1px을 0.75pt로 보고 문서 좌표에 직접 그린다
-// 편집기 고도화 전 문서 형식(글상자, 사각형과 원, 이미지)을 그리고 그 밖의 요소 종류는 같은 자리에 자리 표시를 둔다. 모르는 속성은 무시한다
 public final class PdfExport {
 
 	private static final float PT_PER_PX = 0.75f;
@@ -54,29 +60,31 @@ public final class PdfExport {
 	// 원과 둥근 모서리를 베지어 곡선으로 그릴 때 쓰는 값
 	private static final float CURVE = 0.5522848f;
 
-	// Pretendard의 hhea 높이를 글자 크기에 대한 비율로 옮겼다
+	// Pretendard의 hhea 높이와 밑줄, 취소선 위치를 글자 크기에 대한 비율로 옮겼다
 	private static final float ASCENT = 1950 / 2048f;
 
 	private static final float DESCENT = 494 / 2048f;
 
+	private static final float UNDERLINE = 258 / 2048f;
+
+	private static final float STRIKE = 652 / 2048f;
+
+	private static final float RULE = 139 / 2048f;
+
+	// 기울임 글꼴이 없어 글자를 14도쯤 기울여 근사한다
+	private static final float ITALIC = 0.25f;
+
 	// 400부터 900까지 100마다 한 파일이다
 	private static final String[] WEIGHTS = { "Regular", "Medium", "SemiBold", "Bold", "ExtraBold", "Black" };
 
-	// 풀어서 담는 PNG와 WebP의 픽셀 상한. 운영 힙 4GB를 기준으로 정했고 상한 근처 PNG 하나를 줄여 담는 데 0.3초쯤 걸린다
-	static final long IMAGE_PIXELS_MAX = 40_000_000;
+	// ponytail: 긴 변이 이보다 큰 PNG와 WebP는 줄여서 담는다. 메모리 상한이고 인쇄 품질이 모자라면 올린다
+	private static final int IMAGE_SIDE_MAX = 4096;
 
-	// ponytail: 풀어서 담는 이미지는 긴 변을 슬라이드 폭의 두 배로 줄여 읽는다. 인쇄 품질이 모자라면 올린다
-	private static final int IMAGE_SIDE_MAX = 2560;
+	private static final Color MISSING_FILL = new Color(0xF2F4F7);
 
-	static final String MISSING_IMAGE = "이미지를 불러오지 못했어요";
+	private static final Color MISSING_LINE = new Color(0xC4CAD3);
 
-	static final String UNSUPPORTED = "아직 PDF로 내보내지 않는 요소예요";
-
-	private static final Color PLACEHOLDER_FILL = new Color(0xF2F4F7);
-
-	private static final Color PLACEHOLDER_LINE = new Color(0xC4CAD3);
-
-	private static final Color PLACEHOLDER_TEXT = new Color(0x6B7280);
+	private static final Color MISSING_TEXT = new Color(0x6B7280);
 
 	private final PDDocument pdf;
 
@@ -86,7 +94,14 @@ public final class PdfExport {
 
 	private final Map<UUID, Optional<PDImageXObject>> pictures = new HashMap<>();
 
+	private final Map<Float, PDExtendedGraphicsState> alphas = new HashMap<>();
+
+	private final DecimalFormat numbers = new DecimalFormat("#,##0.##", DecimalFormatSymbols.getInstance(Locale.ROOT));
+
 	private PDPageContentStream out;
+
+	// 그림자를 그리는 동안에는 모든 색을 이 색으로 칠한다
+	private Color shadow;
 
 	private PdfExport(PDDocument pdf, Function<UUID, byte[]> images) {
 		this.pdf = pdf;
@@ -120,6 +135,7 @@ public final class PdfExport {
 				out = stream;
 				// 원점을 왼쪽 위로 옮기고 아래쪽을 양수로 두어 캔버스 좌표를 그대로 쓴다
 				out.transform(new Matrix(PT_PER_PX, 0, 0, -PT_PER_PX, 0, height * PT_PER_PX));
+				background(slide.get("background"), width, height);
 				for (JsonNode element : slide.get("elements")) {
 					if (!element.hasNonNull("deletedAt")) {
 						element(element);
@@ -129,63 +145,137 @@ public final class PdfExport {
 		}
 	}
 
+	private void background(JsonNode background, float width, float height) throws IOException {
+		if (background == null || background.isNull()) {
+			return;
+		}
+		switch (background.get("type").asString()) {
+			case "color" -> {
+				out.setNonStrokingColor(color(background.get("color")));
+				out.addRect(0, 0, width, height);
+				out.fill();
+			}
+			case "gradient" -> {
+				out.saveGraphicsState();
+				out.addRect(0, 0, width, height);
+				out.clip();
+				out.shadingFill(shading(background, 0, 0, width, height));
+				out.restoreGraphicsState();
+			}
+			case "image" -> {
+				PDImageXObject picture = picture(background.get("fileObjectId"));
+				if (picture == null) {
+					return;
+				}
+				boolean contain = string(background, "fit", "cover").equals("contain");
+				float scaleX = width / picture.getWidth();
+				float scaleY = height / picture.getHeight();
+				float scale = contain ? Math.min(scaleX, scaleY) : Math.max(scaleX, scaleY);
+				float drawnWidth = picture.getWidth() * scale;
+				float drawnHeight = picture.getHeight() * scale;
+				out.saveGraphicsState();
+				out.addRect(0, 0, width, height);
+				out.clip();
+				place(picture, (width - drawnWidth) / 2, (height - drawnHeight) / 2, drawnWidth, drawnHeight);
+				out.restoreGraphicsState();
+			}
+			default -> {
+			}
+		}
+	}
+
 	private void element(JsonNode element) throws IOException {
+		JsonNode style = element.get("style");
+		float opacity = number(style, "opacity", 1);
+		JsonNode drop = style.get("shadow");
+		if (drop != null && !drop.isNull()) {
+			// 번짐은 그리지 않고 같은 모양을 그림자 색으로 옮겨 그린다
+			draw(element, opacity * (float) drop.get("opacity").asDouble(), color(drop.get("color")),
+					(float) drop.get("offsetX").asDouble(), (float) drop.get("offsetY").asDouble());
+		}
+		draw(element, opacity, null, 0, 0);
+	}
+
+	private void draw(JsonNode element, float opacity, Color tint, float dx, float dy) throws IOException {
 		JsonNode geometry = element.get("geometry");
 		JsonNode content = element.get("content");
+		JsonNode style = element.get("style");
 		float x = (float) geometry.get("x").asDouble();
 		float y = (float) geometry.get("y").asDouble();
 		float w = (float) geometry.get("width").asDouble();
 		float h = (float) geometry.get("height").asDouble();
+		// 요소 가운데를 기준으로 뒤집고 돌린다. 그림자 거리는 돌린 방향을 따르고 뒤집기는 따르지 않는다
+		AffineTransform transform = AffineTransform.getTranslateInstance(x + w / 2, y + h / 2);
+		transform.rotate(Math.toRadians(geometry.get("rotation").asDouble()));
+		transform.translate(dx, dy);
+		transform.scale(flag(style, "flipX", false) ? -1 : 1, flag(style, "flipY", false) ? -1 : 1);
+		transform.translate(-(x + w / 2), -(y + h / 2));
 		out.saveGraphicsState();
-		// 요소 가운데를 기준으로 시계 방향으로 돌린다
-		out.transform(Matrix.getRotateInstance(Math.toRadians(geometry.get("rotation").asDouble()), x + w / 2, y + h / 2));
-		out.transform(Matrix.getTranslateInstance(-(x + w / 2), -(y + h / 2)));
-		switch (element.get("type").asString()) {
-			case "text" -> textBox(x, y, w, content.get("text").asString(), TextStyle.of(element.get("style")));
-			case "shape" -> {
-				String kind = content.get("shape").asString();
-				if (kind.equals("rect") || kind.equals("ellipse")) {
-					shape(kind, element.get("style"), x, y, w, h);
-				}
-				else {
-					placeholder(x, y, w, h, UNSUPPORTED);
-				}
-			}
-			case "image" -> image(content, x, y, w, h);
-			default -> placeholder(x, y, w, h, UNSUPPORTED);
+		out.transform(new Matrix(transform));
+		if (opacity < 1) {
+			out.setGraphicsStateParameters(alpha(opacity));
 		}
+		shadow = tint;
+		switch (element.get("type").asString()) {
+			case "text" -> textBox(x, y, w, h, content.get("text").asString(), content.get("ranges"), TextStyle.of(style));
+			case "shape" -> shape(content, style, x, y, w, h);
+			case "image" -> image(content, x, y, w, h);
+			case "table" -> table(content, style, x, y, w, h);
+			case "chart" -> chart(content, style, x, y, w, h);
+			// 모르는 종류는 그리지 않는다
+			default -> {
+			}
+		}
+		shadow = null;
 		out.restoreGraphicsState();
+	}
+
+	private PDExtendedGraphicsState alpha(float opacity) {
+		return alphas.computeIfAbsent(opacity, value -> {
+			PDExtendedGraphicsState state = new PDExtendedGraphicsState();
+			state.setStrokingAlphaConstant(value);
+			state.setNonStrokingAlphaConstant(value);
+			return state;
+		});
+	}
+
+	private Color paint(Color color) {
+		return color == null || shadow == null ? color : shadow;
 	}
 
 	// 도형
 
-	private void shape(String kind, JsonNode style, float x, float y, float w, float h) throws IOException {
+	private void shape(JsonNode content, JsonNode style, float x, float y, float w, float h) throws IOException {
+		String kind = content.get("shape").asString();
 		float width = (float) style.get("strokeWidth").asDouble();
-		Color stroke = width > 0 ? color(style.get("stroke")) : null;
-		Color fill = color(style.get("fill"));
-		// 화면의 SVG처럼 상자 밖으로 나간 테두리 절반은 가린다
-		out.addRect(x, y, w, h);
-		out.clip();
+		Color stroke = width > 0 ? paint(color(style.get("stroke"))) : null;
+		if (kind.equals("line")) {
+			line(style, stroke, width, x, y + h / 2, x + w);
+			return;
+		}
+		Color fill = paint(color(style.get("fill")));
 		JsonNode gradient = style.get("gradient");
 		if (gradient != null && !gradient.isNull()) {
-			// 화면처럼 그라데이션이 있으면 채우기 색 대신 쓴다
-			fill = null;
-			out.saveGraphicsState();
-			outline(kind, style, x, y, w, h);
-			out.clip();
-			out.shadingFill(shading(gradient, x, y, w, h));
-			out.restoreGraphicsState();
+			fill = shadow;
+			if (shadow == null) {
+				out.saveGraphicsState();
+				outline(kind, content, style, x, y, w, h);
+				out.clip();
+				out.shadingFill(shading(gradient, x, y, w, h));
+				out.restoreGraphicsState();
+			}
 		}
 		if (fill == null && stroke == null) {
 			return;
 		}
-		outline(kind, style, x, y, w, h);
+		outline(kind, content, style, x, y, w, h);
 		if (fill != null) {
 			out.setNonStrokingColor(fill);
 		}
 		if (stroke != null) {
 			out.setStrokingColor(stroke);
 			out.setLineWidth(width);
+			dash(style, width);
 		}
 		if (fill != null && stroke != null) {
 			out.fillAndStroke();
@@ -198,19 +288,31 @@ public final class PdfExport {
 		}
 	}
 
-	private void outline(String kind, JsonNode style, float x, float y, float w, float h) throws IOException {
-		if (kind.equals("ellipse")) {
-			rounded(x, y, w, h, w / 2, h / 2);
-			return;
+	private void outline(String kind, JsonNode content, JsonNode style, float x, float y, float w, float h)
+			throws IOException {
+		float radius = number(style, "cornerRadius", 0);
+		switch (kind) {
+			case "ellipse" -> rounded(x, y, w, h, w / 2, h / 2, 0);
+			case "triangle" -> polygon(x, y, w, h, new double[] { 0.5, 0, 1, 1, 0, 1 });
+			case "star" -> polygon(x, y, w, h, around((int) number(content, "points", 5), number(content, "innerRatio", 0.5f)));
+			case "polygon" -> polygon(x, y, w, h, around((int) number(content, "sides", 6), 1));
+			case "bubble" -> {
+				// ponytail: 꼬리 높이와 위치는 화면 규칙이 정해지면 맞춘다
+				float tail = h * 0.2f;
+				float r = Math.min(radius, Math.min(w / 2, (h - tail) / 2));
+				rounded(x, y, w, h, r, r, tail);
+			}
+			default -> {
+				float r = Math.min(radius, Math.min(w / 2, h / 2));
+				rounded(x, y, w, h, r, r, 0);
+			}
 		}
-		float radius = Math.min(number(style, "cornerRadius", 0), Math.min(w / 2, h / 2));
-		rounded(x, y, w, h, radius, radius);
 	}
 
-	// 모서리 반지름이 변의 절반이면 타원이 된다
-	private void rounded(float x, float y, float w, float h, float rx, float ry) throws IOException {
+	// 모서리 반지름이 변의 절반이면 타원이 된다. tail이 있으면 아래 왼쪽에 말풍선 꼬리를 붙인다
+	private void rounded(float x, float y, float w, float h, float rx, float ry, float tail) throws IOException {
 		float right = x + w;
-		float bottom = y + h;
+		float bottom = y + h - tail;
 		float cx = rx * CURVE;
 		float cy = ry * CURVE;
 		out.moveTo(x + rx, y);
@@ -218,6 +320,12 @@ public final class PdfExport {
 		out.curveTo(right - rx + cx, y, right, y + ry - cy, right, y + ry);
 		out.lineTo(right, bottom - ry);
 		out.curveTo(right, bottom - ry + cy, right - rx + cx, bottom, right - rx, bottom);
+		if (tail > 0) {
+			float start = x + Math.max(rx, w * 0.15f);
+			out.lineTo(Math.min(right - rx, start + w * 0.2f), bottom);
+			out.lineTo(start, y + h);
+			out.lineTo(start, bottom);
+		}
 		out.lineTo(x + rx, bottom);
 		out.curveTo(x + rx - cx, bottom, x, bottom - ry + cy, x, bottom - ry);
 		out.lineTo(x, y + ry);
@@ -225,7 +333,80 @@ public final class PdfExport {
 		out.closePath();
 	}
 
-	// 화면 SlideRenderer의 gradientLine과 같은 선이다. CSS 각도라 0도는 위쪽이고 상자 네 꼭짓점이 양 끝 색 안에 든다
+	// 0과 1 사이 비율로 적은 꼭짓점을 상자에 옮긴다
+	private void polygon(float x, float y, float w, float h, double[] points) throws IOException {
+		out.moveTo(x + (float) points[0] * w, y + (float) points[1] * h);
+		for (int i = 2; i < points.length; i += 2) {
+			out.lineTo(x + (float) points[i] * w, y + (float) points[i + 1] * h);
+		}
+		out.closePath();
+	}
+
+	// 첫 꼭짓점이 위인 정다각형이나 별을 만들고 상자에 꽉 차게 늘인다. inner가 1보다 작으면 별이다
+	private static double[] around(int count, float inner) {
+		int corners = inner < 1 ? count * 2 : count;
+		double[] points = new double[corners * 2];
+		for (int i = 0; i < corners; i++) {
+			double angle = -Math.PI / 2 + i * 2 * Math.PI / corners;
+			double radius = i % 2 == 1 && inner < 1 ? inner : 1;
+			points[i * 2] = radius * Math.cos(angle);
+			points[i * 2 + 1] = radius * Math.sin(angle);
+		}
+		for (int axis = 0; axis < 2; axis++) {
+			double min = Double.MAX_VALUE;
+			double max = -Double.MAX_VALUE;
+			for (int i = axis; i < points.length; i += 2) {
+				min = Math.min(min, points[i]);
+				max = Math.max(max, points[i]);
+			}
+			for (int i = axis; i < points.length; i += 2) {
+				points[i] = (points[i] - min) / (max - min);
+			}
+		}
+		return points;
+	}
+
+	// 선은 상자 왼쪽 가운데에서 오른쪽 가운데로 긋는다. 화살표는 선 굵기에 맞춘 삼각형이다
+	private void line(JsonNode style, Color stroke, float width, float from, float y, float to) throws IOException {
+		if (stroke == null) {
+			return;
+		}
+		float head = Math.max(width * 3, 6);
+		boolean start = string(style, "lineStart", "none").equals("arrow");
+		boolean end = string(style, "lineEnd", "none").equals("arrow");
+		out.setStrokingColor(stroke);
+		out.setLineWidth(width);
+		dash(style, width);
+		out.moveTo(start ? from + head * 0.8f : from, y);
+		out.lineTo(end ? to - head * 0.8f : to, y);
+		out.stroke();
+		out.setNonStrokingColor(stroke);
+		if (start) {
+			arrow(from, y, head);
+		}
+		if (end) {
+			arrow(to, y, -head);
+		}
+	}
+
+	private void arrow(float tip, float y, float head) throws IOException {
+		out.moveTo(tip, y);
+		out.lineTo(tip + head, y - Math.abs(head) / 2);
+		out.lineTo(tip + head, y + Math.abs(head) / 2);
+		out.closePath();
+		out.fill();
+	}
+
+	private void dash(JsonNode style, float width) throws IOException {
+		switch (string(style, "strokeDash", "solid")) {
+			case "dash" -> out.setLineDashPattern(new float[] { width * 3, width * 2 }, 0);
+			case "dot" -> out.setLineDashPattern(new float[] { width, width }, 0);
+			default -> {
+			}
+		}
+	}
+
+	// 화면의 CSS linear-gradient와 같은 각도로 상자 네 꼭짓점을 덮는 선을 구한다
 	private static PDShadingType2 shading(JsonNode gradient, float x, float y, float w, float h) {
 		double radians = Math.toRadians(gradient.get("angle").asDouble());
 		float dx = (float) Math.sin(radians);
@@ -266,9 +447,15 @@ public final class PdfExport {
 	// 이미지
 
 	private void image(JsonNode content, float x, float y, float w, float h) throws IOException {
+		if (shadow != null) {
+			out.setNonStrokingColor(shadow);
+			out.addRect(x, y, w, h);
+			out.fill();
+			return;
+		}
 		PDImageXObject picture = picture(content.get("fileObjectId"));
 		if (picture == null) {
-			placeholder(x, y, w, h, MISSING_IMAGE);
+			missing(x, y, w, h);
 			return;
 		}
 		JsonNode crop = content.get("crop");
@@ -281,26 +468,28 @@ public final class PdfExport {
 		out.saveGraphicsState();
 		out.addRect(x, y, w, h);
 		out.clip();
-		// 뒤집힌 좌표에서 이미지가 바로 서도록 위아래를 다시 뒤집어 그린다
-		out.drawImage(picture, new Matrix(fullWidth, 0, 0, -fullHeight, x - cropX * fullWidth,
-				y - cropY * fullHeight + fullHeight));
+		place(picture, x - cropX * fullWidth, y - cropY * fullHeight, fullWidth, fullHeight);
 		out.restoreGraphicsState();
 	}
 
-	// 화면처럼 점선 상자 가운데에 안내 문구를 그린다
-	private void placeholder(float x, float y, float w, float h, String text) throws IOException {
+	// 뒤집힌 좌표에서 이미지가 바로 서도록 위아래를 다시 뒤집어 그린다
+	private void place(PDImageXObject picture, float x, float y, float w, float h) throws IOException {
+		out.drawImage(picture, new Matrix(w, 0, 0, -h, x, y + h));
+	}
+
+	// 화면처럼 점선 상자에 안내 문구를 그린다
+	private void missing(float x, float y, float w, float h) throws IOException {
 		out.saveGraphicsState();
-		out.setNonStrokingColor(PLACEHOLDER_FILL);
+		out.setNonStrokingColor(MISSING_FILL);
 		out.addRect(x, y, w, h);
 		out.fill();
-		out.setStrokingColor(PLACEHOLDER_LINE);
+		out.setStrokingColor(MISSING_LINE);
 		out.setLineWidth(1);
 		out.setLineDashPattern(new float[] { 4, 3 }, 0);
 		out.addRect(x + 0.5f, y + 0.5f, w - 1, h - 1);
 		out.stroke();
 		out.restoreGraphicsState();
-		TextStyle style = new TextStyle(14, 400, PLACEHOLDER_TEXT, "center", 1.4f);
-		textBox(x, y + (h - style.lineHeight() * style.size()) / 2, w, text, style);
+		textBox(x, y, w, h, "이미지를 불러오지 못했어요", null, label(14, 400, MISSING_TEXT, "center"));
 	}
 
 	private PDImageXObject picture(JsonNode fileObjectId) {
@@ -308,7 +497,7 @@ public final class PdfExport {
 		return pictures.computeIfAbsent(id, key -> Optional.ofNullable(load(images.apply(key)))).orElse(null);
 	}
 
-	// 없거나 읽지 못하거나 너무 큰 파일은 null로 돌려 자리 표시로 그린다
+	// 없거나 읽지 못하는 파일은 null로 돌려 자리 표시로 그린다
 	private PDImageXObject load(byte[] bytes) {
 		if (bytes == null) {
 			return null;
@@ -326,7 +515,6 @@ public final class PdfExport {
 		}
 	}
 
-	// 가로와 세로를 먼저 읽어 상한을 넘으면 풀지 않는다. 움직이는 이미지는 첫 장면만 읽는다
 	private static BufferedImage read(byte[] bytes) throws IOException {
 		try (ImageInputStream stream = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
 			Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
@@ -336,12 +524,7 @@ public final class PdfExport {
 			ImageReader reader = readers.next();
 			try {
 				reader.setInput(stream);
-				int width = reader.getWidth(0);
-				int height = reader.getHeight(0);
-				if ((long) width * height > IMAGE_PIXELS_MAX) {
-					return null;
-				}
-				int step = Math.max(1, Math.ceilDiv(Math.max(width, height), IMAGE_SIDE_MAX));
+				int step = Math.max(1, Math.ceilDiv(Math.max(reader.getWidth(0), reader.getHeight(0)), IMAGE_SIDE_MAX));
 				ImageReadParam parameters = reader.getDefaultReadParam();
 				parameters.setSourceSubsampling(step, step, 0, 0);
 				return reader.read(0, parameters);
@@ -352,18 +535,326 @@ public final class PdfExport {
 		}
 	}
 
-	// 글
+	// 표
 
-	private record TextStyle(float size, int weight, Color color, String align, float lineHeight) {
-
-		static TextStyle of(JsonNode style) {
-			return new TextStyle((float) style.get("fontSize").asDouble(), style.get("fontWeight").asInt(),
-					PdfExport.color(style.get("color")), style.get("align").asString(),
-					(float) style.get("lineHeight").asDouble());
+	private void table(JsonNode content, JsonNode style, float x, float y, float w, float h) throws IOException {
+		JsonNode cells = content.get("cells");
+		float[] columns = edges(content.get("columnWidths"), cells.get(0).size(), x, w);
+		float[] rows = edges(content.get("rowHeights"), cells.size(), y, h);
+		boolean header = flag(content, "headerRow", false);
+		float size = (float) style.get("fontSize").asDouble();
+		// ponytail: 칸 안쪽 여백은 화면 규칙이 정해지면 맞춘다
+		float padding = size * 0.4f;
+		for (int r = 0; r < cells.size(); r++) {
+			boolean head = header && r == 0;
+			for (int c = 0; c < cells.get(r).size(); c++) {
+				JsonNode cell = cells.get(r).get(c);
+				Color fill = cell.has("fill") ? color(cell.get("fill"))
+						: head && style.hasNonNull("headerFill") ? color(style.get("headerFill")) : color(style.get("fill"));
+				Color ink = cell.hasNonNull("color") ? color(cell.get("color"))
+						: head && style.hasNonNull("headerColor") ? color(style.get("headerColor")) : color(style.get("color"));
+				float left = columns[c];
+				float top = rows[r];
+				float width = columns[c + 1] - left;
+				float height = rows[r + 1] - top;
+				out.saveGraphicsState();
+				if (paint(fill) != null) {
+					out.setNonStrokingColor(paint(fill));
+					out.addRect(left, top, width, height);
+					out.fill();
+				}
+				// 칸을 넘는 글은 가린다
+				out.addRect(left, top, width, height);
+				out.clip();
+				TextStyle text = new TextStyle(size, flag(cell, "bold", false) ? 700 : 400, ink,
+						string(cell, "align", string(style, "align", "left")), number(style, "lineHeight", 1.2f), false, false,
+						false, "none", string(style, "verticalAlign", "top"), 0);
+				textBox(left + padding, top + padding, width - padding * 2, height - padding * 2, cell.get("text").asString(),
+						null, text);
+				out.restoreGraphicsState();
+			}
+		}
+		Color border = paint(color(style.get("borderColor")));
+		float borderWidth = number(style, "borderWidth", 0);
+		if (border != null && borderWidth > 0) {
+			out.setStrokingColor(border);
+			out.setLineWidth(borderWidth);
+			for (float edge : columns) {
+				out.moveTo(edge, y);
+				out.lineTo(edge, y + h);
+			}
+			for (float edge : rows) {
+				out.moveTo(x, edge);
+				out.lineTo(x + w, edge);
+			}
+			out.stroke();
 		}
 	}
 
-	private record Glyph(String text, float advance) {
+	// 상대 비율을 쌓아 칸 경계 좌표로 바꾼다. 없으면 균등이다
+	private static float[] edges(JsonNode ratios, int count, float start, float length) {
+		boolean given = ratios != null && ratios.isArray() && ratios.size() == count;
+		double total = 0;
+		for (int i = 0; i < count; i++) {
+			total += given ? ratios.get(i).asDouble() : 1;
+		}
+		float[] edges = new float[count + 1];
+		double sum = 0;
+		edges[0] = start;
+		for (int i = 0; i < count; i++) {
+			sum += given ? ratios.get(i).asDouble() : 1;
+			edges[i + 1] = start + (float) (sum / total * length);
+		}
+		return edges;
+	}
+
+	// 차트. ponytail: 여백, 눈금, 값과 범례 위치는 화면 규칙이 정해지면 맞춘다
+
+	private void chart(JsonNode content, JsonNode style, float x, float y, float w, float h) throws IOException {
+		float size = (float) style.get("fontSize").asDouble();
+		Color ink = color(style.get("color"));
+		JsonNode palette = style.get("palette");
+		JsonNode series = content.get("series");
+		boolean pie = content.get("kind").asString().equals("pie");
+		boolean values = flag(style, "showValues", false);
+		float top = y;
+		float bottom = y + h;
+		String title = string(content, "title", "");
+		if (!title.isEmpty()) {
+			textBox(x, top, w, size * 1.6f, title, null, label(size * 1.2f, 700, ink, "center"));
+			top += size * 2;
+		}
+		if (flag(style, "showLegend", true)) {
+			List<String> names = new ArrayList<>();
+			(pie ? content.get("categories") : series).forEach(item -> names.add(pie ? item.asString() : item.get("name").asString()));
+			bottom = legend(names, palette, x, w, bottom, label(size, 400, ink, "left")) - size * 0.5f;
+		}
+		if (pie) {
+			pie(series.get(0).get("values"), palette, x, top, w, bottom - top, size, ink, values);
+		}
+		else {
+			axes(content.get("kind").asString().equals("line"), content.get("categories"), series, palette, x, top, w,
+					bottom - top, size, ink, values);
+		}
+	}
+
+	// 범례를 가운데 맞춘 줄로 아래에 놓고 범례 윗변을 돌려준다
+	private float legend(List<String> names, JsonNode palette, float x, float w, float bottom, TextStyle text)
+			throws IOException {
+		float swatch = text.size() * 0.75f;
+		float gap = text.size() * 0.4f;
+		float rowHeight = text.size() * 1.4f;
+		float[] widths = new float[names.size()];
+		List<List<Integer>> rows = new ArrayList<>();
+		List<Float> rowWidths = new ArrayList<>();
+		for (int i = 0; i < names.size(); i++) {
+			widths[i] = swatch + gap + width(glyphs(names.get(i), 0, null, text));
+			float used = rows.isEmpty() ? Float.MAX_VALUE : rowWidths.getLast() + gap * 3 + widths[i];
+			if (used > w) {
+				rows.add(new ArrayList<>());
+				rowWidths.add(widths[i]);
+			}
+			else {
+				rowWidths.set(rowWidths.size() - 1, used);
+			}
+			rows.getLast().add(i);
+		}
+		float top = bottom - rows.size() * rowHeight;
+		for (int r = 0; r < rows.size(); r++) {
+			float left = x + (w - rowWidths.get(r)) / 2;
+			float rowTop = top + r * rowHeight;
+			for (int i : rows.get(r)) {
+				out.setNonStrokingColor(paint(color(palette.get(i % palette.size()))));
+				out.addRect(left, rowTop + (rowHeight - swatch) / 2, swatch, swatch);
+				out.fill();
+				textBox(left + swatch + gap, rowTop, widths[i] - swatch - gap + 1, rowHeight, names.get(i), null, text);
+				left += widths[i] + gap * 3;
+			}
+		}
+		return top;
+	}
+
+	private void axes(boolean line, JsonNode categories, JsonNode series, JsonNode palette, float x, float y, float w,
+			float h, float size, Color ink, boolean values) throws IOException {
+		double min = 0;
+		double max = 0;
+		for (JsonNode item : series) {
+			for (JsonNode value : item.get("values")) {
+				min = Math.min(min, value.asDouble());
+				max = Math.max(max, value.asDouble());
+			}
+		}
+		double step = step(max - min);
+		double low = Math.floor(min / step) * step;
+		double high = Math.max(Math.ceil(max / step) * step, low + step);
+		int ticks = (int) Math.round((high - low) / step);
+		TextStyle axis = label(size, 400, ink, "right");
+		float labels = 0;
+		for (int i = 0; i <= ticks; i++) {
+			labels = Math.max(labels, width(glyphs(numbers.format(low + i * step), 0, null, axis)));
+		}
+		float left = x + labels + size * 0.5f;
+		float right = x + w;
+		float plotTop = y + size * 0.7f;
+		float plotBottom = y + h - size * 1.7f;
+		DoubleUnaryOperator at = value -> plotBottom - (value - low) / (high - low) * (plotBottom - plotTop);
+		out.setStrokingColor(paint(mix(ink, 0.85f)));
+		out.setLineWidth(1);
+		for (int i = 0; i <= ticks; i++) {
+			float tick = (float) at.applyAsDouble(low + i * step);
+			out.moveTo(left, tick);
+			out.lineTo(right, tick);
+		}
+		out.stroke();
+		for (int i = 0; i <= ticks; i++) {
+			float tick = (float) at.applyAsDouble(low + i * step);
+			textBox(x, tick - size * 0.7f, labels, size * 1.4f, numbers.format(low + i * step), null, axis);
+		}
+		float zero = (float) at.applyAsDouble(0);
+		out.setStrokingColor(paint(mix(ink, 0.5f)));
+		out.moveTo(left, zero);
+		out.lineTo(right, zero);
+		out.stroke();
+		float slot = (right - left) / categories.size();
+		TextStyle centered = label(size, 400, ink, "center");
+		for (int i = 0; i < categories.size(); i++) {
+			textBox(left + i * slot, plotBottom + size * 0.3f, slot, size * 1.4f, categories.get(i).asString(), null, centered);
+		}
+		TextStyle small = label(size * 0.85f, 400, ink, "center");
+		float group = slot * 0.7f;
+		float bar = group / series.size();
+		float marker = Math.max(3, size * 0.18f);
+		for (int s = 0; s < series.size(); s++) {
+			JsonNode list = series.get(s).get("values");
+			Color color = paint(color(palette.get(s % palette.size())));
+			out.setNonStrokingColor(color);
+			out.setStrokingColor(color);
+			out.setLineWidth(Math.max(2, size * 0.12f));
+			for (int i = 0; i < list.size(); i++) {
+				double value = list.get(i).asDouble();
+				float point = (float) at.applyAsDouble(value);
+				float center = line ? left + (i + 0.5f) * slot : left + i * slot + (slot - group) / 2 + (s + 0.5f) * bar;
+				if (line) {
+					if (i == 0) {
+						out.moveTo(center, point);
+					}
+					else {
+						out.lineTo(center, point);
+					}
+				}
+				else {
+					out.addRect(center - bar / 2, Math.min(point, zero), bar, Math.abs(point - zero));
+					out.fill();
+				}
+			}
+			if (line) {
+				out.stroke();
+				for (int i = 0; i < list.size(); i++) {
+					float point = (float) at.applyAsDouble(list.get(i).asDouble());
+					rounded(left + (i + 0.5f) * slot - marker, point - marker, marker * 2, marker * 2, marker, marker, 0);
+					out.fill();
+				}
+			}
+			for (int i = 0; values && i < list.size(); i++) {
+				double value = list.get(i).asDouble();
+				float point = (float) at.applyAsDouble(value);
+				float center = line ? left + (i + 0.5f) * slot : left + i * slot + (slot - group) / 2 + (s + 0.5f) * bar;
+				float labelTop = value < 0 && !line ? point + size * 0.1f : point - size * 1.3f;
+				textBox(center - slot / 2, labelTop, slot, size * 1.2f, numbers.format(value), null, small);
+			}
+		}
+	}
+
+	// 눈금 간격을 1, 2, 5에 10의 거듭제곱을 곱한 값에서 네 칸 남짓이 되게 고른다
+	private static double step(double range) {
+		if (range <= 0) {
+			return 1;
+		}
+		double raw = range / 4;
+		double magnitude = Math.pow(10, Math.floor(Math.log10(raw)));
+		double unit = raw / magnitude;
+		return (unit <= 1 ? 1 : unit <= 2 ? 2 : unit <= 5 ? 5 : 10) * magnitude;
+	}
+
+	// 첫 계열만 위에서 시계 방향으로 그린다. 합이 0이면 빈 원이다
+	private void pie(JsonNode list, JsonNode palette, float x, float y, float w, float h, float size, Color ink,
+			boolean values) throws IOException {
+		float radius = Math.max(1, Math.min(w, h) / 2);
+		float cx = x + w / 2;
+		float cy = y + h / 2;
+		double total = 0;
+		for (JsonNode value : list) {
+			total += Math.max(0, value.asDouble());
+		}
+		if (total <= 0) {
+			out.setStrokingColor(paint(mix(ink, 0.7f)));
+			out.setLineWidth(1);
+			rounded(cx - radius, cy - radius, radius * 2, radius * 2, radius, radius, 0);
+			out.stroke();
+			return;
+		}
+		double angle = -Math.PI / 2;
+		TextStyle small = label(size * 0.85f, 400, ink, "center");
+		for (int i = 0; i < list.size(); i++) {
+			double sweep = Math.max(0, list.get(i).asDouble()) / total * 2 * Math.PI;
+			if (sweep <= 0) {
+				continue;
+			}
+			out.setNonStrokingColor(paint(color(palette.get(i % palette.size()))));
+			out.moveTo(cx, cy);
+			out.lineTo(cx + radius * (float) Math.cos(angle), cy + radius * (float) Math.sin(angle));
+			arc(cx, cy, radius, angle, angle + sweep);
+			out.closePath();
+			out.fill();
+			if (values) {
+				double middle = angle + sweep / 2;
+				float labelX = cx + radius * 0.65f * (float) Math.cos(middle);
+				float labelY = cy + radius * 0.65f * (float) Math.sin(middle);
+				textBox(labelX - radius / 2, labelY - size * 0.6f, radius, size * 1.2f, numbers.format(list.get(i).asDouble()),
+						null, small);
+			}
+			angle += sweep;
+		}
+	}
+
+	// 지금 점에서 이어 원호를 90도 이하 베지어 곡선으로 나눠 그린다
+	private void arc(float cx, float cy, float r, double from, double to) throws IOException {
+		int parts = Math.max(1, (int) Math.ceil((to - from) / (Math.PI / 2) - 1e-9));
+		double step = (to - from) / parts;
+		double k = 4.0 / 3 * Math.tan(step / 4);
+		for (int i = 0; i < parts; i++) {
+			double a = from + i * step;
+			double b = a + step;
+			out.curveTo(cx + r * (float) (Math.cos(a) - k * Math.sin(a)), cy + r * (float) (Math.sin(a) + k * Math.cos(a)),
+					cx + r * (float) (Math.cos(b) + k * Math.sin(b)), cy + r * (float) (Math.sin(b) - k * Math.cos(b)),
+					cx + r * (float) Math.cos(b), cy + r * (float) Math.sin(b));
+		}
+	}
+
+	// 글
+
+	private record TextStyle(float size, int weight, Color color, String align, float lineHeight, boolean italic,
+			boolean underline, boolean strike, String list, String verticalAlign, float spacing) {
+
+		static TextStyle of(JsonNode style) {
+			float size = (float) style.get("fontSize").asDouble();
+			return new TextStyle(size, style.get("fontWeight").asInt(), PdfExport.color(style.get("color")),
+					style.get("align").asString(), (float) style.get("lineHeight").asDouble(), flag(style, "italic", false),
+					flag(style, "underline", false), flag(style, "strike", false), string(style, "list", "none"),
+					string(style, "verticalAlign", "top"), number(style, "letterSpacing", 0) * size);
+		}
+	}
+
+	// 차트와 자리 표시처럼 서식 구간이 없는 짧은 글
+	private static TextStyle label(float size, int weight, Color color, String align) {
+		return new TextStyle(size, weight, color, align, 1.3f, false, false, false, "none", "middle", 0);
+	}
+
+	// 같은 서식으로 이어 쓰는 글자 묶음의 서식
+	private record Run(Font font, Color color, boolean italic, boolean underline, boolean strike) {
+	}
+
+	private record Glyph(String text, Run run, float advance) {
 
 		boolean space() {
 			return text.equals(" ");
@@ -396,15 +887,14 @@ public final class PdfExport {
 		}
 	}
 
-	// 글꼴을 고르는 유일한 자리. 지금은 글꼴 이름과 상관없이 Pretendard에서 가장 가까운 굵기를 쓴다
 	private Font font(int weight) throws IOException {
-		// 100에서 400은 Regular이고 그 위는 100마다 다음 파일이다
+		// 100에서 400은 Regular이고 그 위는 가장 가까운 굵기 파일이다
 		int index = Math.clamp(weight / 100 - 4, 0, WEIGHTS.length - 1);
 		if (fonts[index] == null) {
 			try (InputStream in = PdfExport.class.getResourceAsStream("/fonts/Pretendard-" + WEIGHTS[index] + ".ttf")) {
 				TrueTypeFont font = new TTFParser().parse(new RandomAccessReadBuffer(in));
 				pdf.registerTrueTypeFontForClosing(font);
-				// ponytail: 합자 표를 빼고 담는다. PDFBox가 글을 쓸 때마다 합자 규칙을 다시 만들어 30장에 1분이 걸렸다
+				// ponytail: 합자 표를 빼고 담는다. PDFBox가 글을 쓸 때마다 합자 규칙을 다시 만들어 30장에 1분이 걸렸다. 합자 차이는 화면과 거의 없다
 				font.getTableMap().remove("GSUB");
 				// 쓰인 글자만 PDF에 담는다
 				fonts[index] = new Font(PDType0Font.load(pdf, font, true));
@@ -413,39 +903,81 @@ public final class PdfExport {
 		return fonts[index];
 	}
 
-	// 글상자를 위에서부터 그린다. 글자로 넣어 선택과 검색이 된다
-	private void textBox(float x, float y, float w, String text, TextStyle style) throws IOException {
-		Font font = font(style.weight());
+	// 글상자 하나를 그린다. 표 칸과 차트 글자도 같은 규칙으로 그린다
+	private void textBox(float x, float y, float w, float h, String text, JsonNode ranges, TextStyle style)
+			throws IOException {
+		// 서식 구간은 UTF-16 위치라 글자 위치마다 구간을 적어 둔다
+		JsonNode[] at = new JsonNode[text.length()];
+		if (ranges != null && ranges.isArray()) {
+			for (JsonNode range : ranges) {
+				int start = Math.min(range.get("start").asInt(), text.length());
+				Arrays.fill(at, start, Math.max(start, Math.min(range.get("end").asInt(), text.length())), range);
+			}
+		}
+		String[] paragraphs = text.split("\n", -1);
+		boolean list = !style.list().equals("none");
+		// 목록 표시는 왼쪽에 두고 글은 들여 쓴다
+		float indent = list ? Math.max(style.size() * 1.5f,
+				width(glyphs(marker(style.list(), paragraphs.length - 1), 0, null, style)) + style.size() * 0.5f) : 0;
+		List<List<Glyph>> lines = new ArrayList<>();
+		List<String> markers = new ArrayList<>();
+		int offset = 0;
+		for (int p = 0; p < paragraphs.length; p++) {
+			List<List<Glyph>> wrapped = wrap(glyphs(paragraphs[p], offset, at, style), w - indent);
+			for (int i = 0; i < wrapped.size(); i++) {
+				lines.add(wrapped.get(i));
+				markers.add(list && i == 0 ? marker(style.list(), p) : null);
+			}
+			offset += paragraphs[p].length() + 1;
+		}
 		float lineHeight = style.lineHeight() * style.size();
+		float top = y + switch (style.verticalAlign()) {
+			case "middle" -> (h - lines.size() * lineHeight) / 2;
+			case "bottom" -> h - lines.size() * lineHeight;
+			default -> 0;
+		};
 		// 줄 높이에서 글자 높이를 뺀 나머지를 위아래로 반씩 나눈다
 		float baseline = (lineHeight - (ASCENT + DESCENT) * style.size()) / 2 + ASCENT * style.size();
-		int row = 0;
-		for (String paragraph : text.split("\n", -1)) {
-			for (List<Glyph> line : wrap(glyphs(paragraph, font, style.size()), w)) {
-				int end = line.size();
-				while (end > 0 && line.get(end - 1).space()) {
-					end--;
-				}
-				line = line.subList(0, end);
-				float free = w - width(line);
-				float left = x + switch (style.align()) {
-					case "center" -> free / 2;
-					case "right" -> free;
-					default -> 0;
-				};
-				show(line, font, left, y + row++ * lineHeight + baseline, style);
+		for (int i = 0; i < lines.size(); i++) {
+			float base = top + i * lineHeight + baseline;
+			if (markers.get(i) != null) {
+				show(glyphs(markers.get(i), 0, null, style), x, base, style);
 			}
+			List<Glyph> line = lines.get(i);
+			int end = line.size();
+			while (end > 0 && line.get(end - 1).space()) {
+				end--;
+			}
+			line = line.subList(0, end);
+			float free = w - indent - width(line);
+			float left = x + indent + switch (style.align()) {
+				case "center" -> free / 2;
+				case "right" -> free;
+				default -> 0;
+			};
+			show(line, left, base, style);
 		}
 	}
 
-	// 글꼴에 없는 글자는 건너뛴다
-	private static List<Glyph> glyphs(String text, Font font, float size) {
+	private static String marker(String list, int index) {
+		return list.equals("number") ? (index + 1) + "." : "\u2022";
+	}
+
+	// 글자마다 서식과 폭을 정한다. 글꼴에 없는 글자는 건너뛴다
+	private List<Glyph> glyphs(String text, int offset, JsonNode[] at, TextStyle style) throws IOException {
 		List<Glyph> glyphs = new ArrayList<>();
 		for (int i = 0; i < text.length();) {
 			int codePoint = text.codePointAt(i);
-			float width = font.width(codePoint);
+			JsonNode range = at == null ? null : at[offset + i];
+			boolean bold = range != null && flag(range, "bold", false);
+			Color color = range != null && range.hasNonNull("color") ? color(range.get("color")) : style.color();
+			Run run = new Run(font(bold ? Math.max(style.weight(), 700) : style.weight()), color,
+					style.italic() || range != null && flag(range, "italic", false),
+					style.underline() || range != null && flag(range, "underline", false),
+					style.strike() || range != null && flag(range, "strike", false));
+			float width = run.font().width(codePoint);
 			if (!Float.isNaN(width)) {
-				glyphs.add(new Glyph(Character.toString(codePoint), width / 1000 * size));
+				glyphs.add(new Glyph(Character.toString(codePoint), run, width / 1000 * style.size() + style.spacing()));
 			}
 			i += Character.charCount(codePoint);
 		}
@@ -505,19 +1037,40 @@ public final class PdfExport {
 		return width;
 	}
 
-	private void show(List<Glyph> line, Font font, float x, float baseline, TextStyle style) throws IOException {
-		if (line.isEmpty()) {
-			return;
+	// 같은 서식이 이어지는 글자를 한 번에 쓴다. 글자로 넣어 선택과 검색이 된다
+	private void show(List<Glyph> line, float x, float baseline, TextStyle style) throws IOException {
+		for (int i = 0; i < line.size();) {
+			Run run = line.get(i).run();
+			StringBuilder text = new StringBuilder();
+			float width = 0;
+			int j = i;
+			for (; j < line.size() && line.get(j).run().equals(run); j++) {
+				text.append(line.get(j).text());
+				width += line.get(j).advance();
+			}
+			Color color = paint(run.color());
+			out.beginText();
+			out.setFont(run.font().pdf, style.size());
+			out.setNonStrokingColor(color);
+			out.setCharacterSpacing(style.spacing());
+			// 뒤집힌 좌표에서 글자가 바로 서도록 글자만 다시 뒤집는다
+			out.setTextMatrix(new Matrix(1, 0, run.italic() ? ITALIC : 0, -1, x, baseline));
+			out.showText(text.toString());
+			out.endText();
+			if (run.underline()) {
+				rule(x, baseline + UNDERLINE * style.size(), width, style.size());
+			}
+			if (run.strike()) {
+				rule(x, baseline - STRIKE * style.size(), width, style.size());
+			}
+			x += width;
+			i = j;
 		}
-		StringBuilder text = new StringBuilder();
-		line.forEach(glyph -> text.append(glyph.text()));
-		out.beginText();
-		out.setFont(font.pdf, style.size());
-		out.setNonStrokingColor(style.color());
-		// 뒤집힌 좌표에서 글자가 바로 서도록 글자만 다시 뒤집는다
-		out.setTextMatrix(new Matrix(1, 0, 0, -1, x, baseline));
-		out.showText(text.toString());
-		out.endText();
+	}
+
+	private void rule(float x, float y, float width, float size) throws IOException {
+		out.addRect(x, y - RULE * size / 2, width, RULE * size);
+		out.fill();
 	}
 
 	// 값 읽기
@@ -526,8 +1079,22 @@ public final class PdfExport {
 		return node == null || node.isNull() ? null : Color.decode(node.asString());
 	}
 
+	private static Color mix(Color color, float white) {
+		return new Color(Math.round(color.getRed() + (255 - color.getRed()) * white),
+				Math.round(color.getGreen() + (255 - color.getGreen()) * white),
+				Math.round(color.getBlue() + (255 - color.getBlue()) * white));
+	}
+
+	private static boolean flag(JsonNode node, String field, boolean fallback) {
+		return node.hasNonNull(field) ? node.get(field).asBoolean() : fallback;
+	}
+
 	private static float number(JsonNode node, String field, float fallback) {
 		return node.hasNonNull(field) ? (float) node.get(field).asDouble() : fallback;
+	}
+
+	private static String string(JsonNode node, String field, String fallback) {
+		return node.hasNonNull(field) ? node.get(field).asString() : fallback;
 	}
 
 }
