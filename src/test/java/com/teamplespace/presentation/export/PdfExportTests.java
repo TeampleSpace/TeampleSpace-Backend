@@ -459,6 +459,55 @@ class PdfExportTests {
 		}
 	}
 
+	// 그리기 규칙: 가운데 정렬 목록의 표식은 글과 함께 움직이고 글상자는 뒤집지 않는다. 점선은 4w와 3w, 화살촉은 선 길이의 절반까지이고 몸통은 밑변에서 끝난다. 그림자 거리는 슬라이드 기준이다
+	@Test
+	void drawingRulesMatchTheScreen() throws Exception {
+		ObjectNode centered = at(text("가나", 400, 700), 100, 100);
+		((ObjectNode) centered.get("style")).put("align", "center").put("list", "bullet").put("verticalAlign", "top");
+		ObjectNode flipped = at(text("가나", 400, 700), 100, 400);
+		((ObjectNode) flipped.get("style")).put("flipX", true).put("verticalAlign", "top");
+		ObjectNode dashed = line(100, 400, "dash", "none");
+		ObjectNode arrow = line(600, 40, "solid", "arrow");
+		ObjectNode rect = at(shape("rect"), 900, 100);
+		((ObjectNode) rect.get("geometry")).put("width", 200).put("height", 100).put("rotation", 90);
+		((ObjectNode) rect.get("style")).put("fill", "#FFFFFF").put("strokeWidth", 0).remove(List.of("gradient", "flipX"));
+		((ObjectNode) rect.get("style")).set("shadow",
+				JSON.readTree("{\"color\":\"#000000\",\"blur\":0,\"offsetX\":40,\"offsetY\":0,\"opacity\":1}"));
+		try (PDDocument pdf = open(export(presentation(slide(null, centered, flipped, dashed, arrow, rect))))) {
+			BufferedImage page = new PDFRenderer(pdf).renderImage(0, 1);
+			assertThat(dark(page, 100, 100, 150, 220)).isZero();
+			assertThat(dark(page, 380, 100, 440, 220)).isPositive();
+			assertThat(dark(page, 100, 400, 200, 520)).isPositive();
+			assertThat(dark(page, 700, 400, 800, 520)).isZero();
+			assertThat(pixel(page, 120, 600).getRed()).isLessThan(60);
+			assertThat(pixel(page, 155, 600).getRed()).isGreaterThan(230);
+			assertThat(pixel(page, 190, 600).getRed()).isLessThan(60);
+			assertThat(pixel(page, 615, 610).getRed()).isGreaterThan(230);
+			assertThat(pixel(page, 624, 603).getRed()).isLessThan(60);
+			assertThat(pixel(page, 1070, 150).getRed()).isLessThan(60);
+			assertThat(pixel(page, 1000, 270).getRed()).isGreaterThan(230);
+		}
+	}
+
+	static ObjectNode line(int x, int width, String dash, String end) throws Exception {
+		ObjectNode line = at(shape("line"), x, 550);
+		((ObjectNode) line.get("geometry")).put("width", width).put("height", 100).put("rotation", 0);
+		((ObjectNode) line.get("style")).put("stroke", "#0000FF").put("strokeWidth", 10).put("strokeDash", dash).put("lineEnd", end)
+			.remove(List.of("gradient", "flipX"));
+		return line;
+	}
+
+	// 캔버스 좌표의 사각형 안에서 어두운 점의 수를 센다
+	static int dark(BufferedImage page, int left, int top, int right, int bottom) {
+		int dark = 0;
+		for (int y = Math.round(top * 0.75f); y < Math.round(bottom * 0.75f); y++) {
+			for (int x = Math.round(left * 0.75f); x < Math.round(right * 0.75f); x++) {
+				dark += new Color(page.getRGB(x, y)).getRed() < 128 ? 1 : 0;
+			}
+		}
+		return dark;
+	}
+
 	// 그림자 글자는 그려지지만 복사와 검색에는 한 번만 잡힌다
 	@Test
 	void textShadowIsDrawnButExtractedOnce() throws Exception {
