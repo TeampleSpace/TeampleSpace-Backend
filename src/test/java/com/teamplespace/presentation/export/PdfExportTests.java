@@ -57,7 +57,7 @@ class PdfExportTests {
 
 	static final String MISSING_IMAGE = "이미지를불러오지못했어요";
 
-	static final String UNSUPPORTED = "아직PDF로내보내지않는요소예요";
+	static final String UNSUPPORTED = "아직파일에옮기지못하는요소예요";
 
 	static ObjectNode example(String name) throws Exception {
 		return (ObjectNode) JSON.readTree(Files.readString(EXAMPLES.resolve(name)));
