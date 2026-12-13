@@ -203,6 +203,7 @@ public class PresentationExport {
 
 	// 글상자는 줄과 서식 구간마다, 글자 100자마다 1을 더한다. 별과 다각형은 꼭짓점마다 XML이 붙어 4와 3으로 센다
 	// 그림자와 도형의 그라데이션은 각각 1을 더한다. 표는 칸마다, 칸 글자 100자마다 1을 더한다
+	// 차트는 10과 값의 수를 더한다
 	private static long weight(JsonNode element) {
 		JsonNode content = element.get("content");
 		JsonNode style = element.path("style");
@@ -228,6 +229,8 @@ public class PresentationExport {
 				}
 				yield weight + cells + characters / 100;
 			}
+			// 차트는 차트 파일과 값을 담은 표 파일이 따로 붙어 10을 더하고 값마다 1을 더한다
+			case "chart" -> weight + 10 + (long) content.path("categories").size() * Math.max(1, content.path("series").size());
 			default -> weight;
 		};
 	}

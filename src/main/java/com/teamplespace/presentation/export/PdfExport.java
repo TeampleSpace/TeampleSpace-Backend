@@ -336,11 +336,11 @@ final class PdfExport {
 		float y = (float) geometry.get("y").asDouble();
 		float w = (float) geometry.get("width").asDouble();
 		float h = (float) geometry.get("height").asDouble();
-		// 요소 가운데를 기준으로 뒤집고 돌린다. 그림자 거리는 돌린 방향을 따르고 뒤집기는 따르지 않는다
-		AffineTransform transform = AffineTransform.getTranslateInstance(x + w / 2, y + h / 2);
+		// 요소 가운데를 기준으로 뒤집고 돌린다. 그림자 거리는 슬라이드 기준이고 글상자는 뒤집지 않는다
+		AffineTransform transform = AffineTransform.getTranslateInstance(x + w / 2 + dx, y + h / 2 + dy);
 		transform.rotate(Math.toRadians(geometry.get("rotation").asDouble()));
-		transform.translate(dx, dy);
-		transform.scale(flag(style, "flipX", false) ? -1 : 1, flag(style, "flipY", false) ? -1 : 1);
+		boolean text = element.get("type").asString().equals("text");
+		transform.scale(!text && flag(style, "flipX", false) ? -1 : 1, !text && flag(style, "flipY", false) ? -1 : 1);
 		transform.translate(-(x + w / 2), -(y + h / 2));
 		out.saveGraphicsState();
 		out.transform(new Matrix(transform));
@@ -433,8 +433,8 @@ final class PdfExport {
 			case "star" -> polygon(ix, iy, iw, ih, around((int) number(content, "points", 5), number(content, "innerRatio", 0.5f)));
 			case "polygon" -> polygon(ix, iy, iw, ih, around((int) number(content, "sides", 6), 1));
 			case "bubble" -> {
-				// 몸통이 위 80%, 꼬리가 아래 20%다. 반경은 너비의 1/6과 몸통 높이의 절반까지다
-				float r = Math.max(0, Math.min(radius, Math.min(w / 6, h * 0.4f)) - line / 2);
+				// 몸통이 위 80%, 꼬리가 아래 20%다. 외곽선 반경은 들인 상자 너비의 1/6과 들인 몸통 높이의 절반까지다
+				float r = Math.min(Math.max(0, radius - line / 2), Math.min(iw / 6, ih * 0.4f));
 				rounded(ix, iy, iw, ih, r, r, ih * 0.2f);
 			}
 			default -> {
@@ -456,7 +456,7 @@ final class PdfExport {
 		out.lineTo(right, bottom - ry);
 		out.curveTo(right, bottom - ry + cy, right - rx + cx, bottom, right - rx, bottom);
 		if (tail > 0) {
-			// 꼬리 밑변은 너비의 1/6에서 5/12 사이다. ponytail: 꼬리 끝의 가로 위치는 도형 화면 규칙이 정해지면 맞춘다
+			// 꼬리 밑변은 너비의 1/6에서 5/12 사이이고 꼬리 끝은 밑변 왼쪽 끝의 바로 아래다
 			float start = x + w / 6;
 			out.lineTo(x + w * 5 / 12, bottom);
 			out.lineTo(start, y + h);
@@ -502,20 +502,25 @@ final class PdfExport {
 		return points;
 	}
 
-	// 선은 상자 왼쪽 가운데에서 오른쪽 가운데로 긋는다. 화살표는 선 굵기에 맞춘 삼각형이다
+	// 선은 상자 왼쪽 가운데에서 오른쪽 가운데로 굵기 그대로 긋는다. 화살촉은 굵기의 3배이고 선 길이의 절반까지다
 	private void line(JsonNode style, Color stroke, float width, float from, float y, float to) throws IOException {
 		if (stroke == null) {
 			return;
 		}
-		float head = Math.max(width * 3, 6);
+		float head = Math.min(Math.max(width, 2) * 3, (to - from) / 2);
 		boolean start = string(style, "lineStart", "none").equals("arrow");
 		boolean end = string(style, "lineEnd", "none").equals("arrow");
-		out.setStrokingColor(stroke);
-		out.setLineWidth(width);
-		dash(style, width);
-		out.moveTo(start ? from + head * 0.8f : from, y);
-		out.lineTo(end ? to - head * 0.8f : to, y);
-		out.stroke();
+		// 몸통은 화살촉 밑변에서 끝난다
+		float bodyFrom = start ? from + head : from;
+		float bodyTo = end ? to - head : to;
+		if (bodyTo > bodyFrom) {
+			out.setStrokingColor(stroke);
+			out.setLineWidth(width);
+			dash(style, width);
+			out.moveTo(bodyFrom, y);
+			out.lineTo(bodyTo, y);
+			out.stroke();
+		}
 		out.setNonStrokingColor(stroke);
 		if (start) {
 			arrow(from, y, head);
@@ -533,9 +538,11 @@ final class PdfExport {
 		out.fill();
 	}
 
+	// 선 끝은 butt다. dash는 선 4w와 틈 3w, dot은 선 1w와 틈 1w다
 	private void dash(JsonNode style, float width) throws IOException {
+		out.setLineCapStyle(0);
 		switch (string(style, "strokeDash", "solid")) {
-			case "dash" -> out.setLineDashPattern(new float[] { width * 3, width * 2 }, 0);
+			case "dash" -> out.setLineDashPattern(new float[] { width * 4, width * 3 }, 0);
 			case "dot" -> out.setLineDashPattern(new float[] { width, width }, 0);
 			default -> {
 			}
@@ -1203,9 +1210,9 @@ final class PdfExport {
 		}
 		String[] paragraphs = text.split("\n", -1);
 		boolean list = !style.list().equals("none");
-		// 목록 표시는 왼쪽에 두고 글은 들여 쓴다
-		float indent = list ? Math.max(style.size() * 1.5f,
-				width(glyphs(marker(style.list(), paragraphs.length - 1), 0, null, style)) + style.size() * 0.5f) : 0;
+		// 들여쓰기는 글자 크기의 1.5배이고 번호 목록은 항목이 10개 이상이면 2배, 100개 이상이면 2.5배다
+		boolean numbered = style.list().equals("number");
+		float indent = !list ? 0 : style.size() * (!numbered || paragraphs.length < 10 ? 1.5f : paragraphs.length < 100 ? 2 : 2.5f);
 		List<List<Glyph>> lines = new ArrayList<>();
 		List<String> markers = new ArrayList<>();
 		int offset = 0;
@@ -1230,9 +1237,6 @@ final class PdfExport {
 		float baseline = (lineHeight - (primary.ascent + primary.descent) * style.size()) / 2 + primary.ascent * style.size();
 		for (int i = 0; i < lines.size(); i++) {
 			float base = top + i * lineHeight + baseline;
-			if (markers.get(i) != null) {
-				show(glyphs(markers.get(i), 0, null, style), x, base, style, primary);
-			}
 			List<Glyph> line = lines.get(i);
 			int end = line.size();
 			while (end > 0 && line.get(end - 1).space()) {
@@ -1245,6 +1249,10 @@ final class PdfExport {
 				case "right" -> free;
 				default -> 0;
 			};
+			// 표식은 첫 줄 글이 시작하는 자리에서 들여쓰기만큼 왼쪽에 두어 글과 함께 움직인다
+			if (markers.get(i) != null) {
+				show(glyphs(markers.get(i), 0, null, style), left - indent, base, style, primary);
+			}
 			show(line, left, base, style, primary);
 		}
 	}

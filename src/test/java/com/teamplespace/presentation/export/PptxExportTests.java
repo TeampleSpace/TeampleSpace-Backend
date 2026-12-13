@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -26,10 +27,13 @@ import javax.imageio.ImageIO;
 
 import org.apache.poi.sl.usermodel.AutoNumberingScheme;
 import org.apache.poi.sl.usermodel.LineDecoration.DecorationShape;
+import org.apache.poi.sl.usermodel.LineDecoration.DecorationSize;
 import org.apache.poi.sl.usermodel.PictureData.PictureType;
 import org.apache.poi.sl.usermodel.Placeholder;
 import org.apache.poi.sl.usermodel.ShapeType;
+import org.apache.poi.sl.usermodel.StrokeStyle.LineCap;
 import org.apache.poi.sl.usermodel.StrokeStyle.LineDash;
+import org.apache.poi.sl.usermodel.TextParagraph.TextAlign;
 import org.apache.poi.sl.usermodel.VerticalAlignment;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
 import org.apache.poi.xslf.usermodel.XSLFAutoShape;
@@ -37,6 +41,7 @@ import org.apache.poi.xslf.usermodel.XSLFConnectorShape;
 import org.apache.poi.xslf.usermodel.XSLFFreeformShape;
 import org.apache.poi.xslf.usermodel.XSLFPictureShape;
 import org.apache.poi.xslf.usermodel.XSLFSlide;
+import org.apache.poi.xslf.usermodel.XSLFTable;
 import org.apache.poi.xslf.usermodel.XSLFTextRun;
 import org.apache.poi.xslf.usermodel.XSLFTextShape;
 import org.junit.jupiter.api.Test;
@@ -154,8 +159,10 @@ class PptxExportTests {
 			XSLFAutoShape bubble = (XSLFAutoShape) shapes.get(5);
 			assertThat(bubble.getShapeType()).isEqualTo(ShapeType.WEDGE_ROUND_RECT_CALLOUT);
 			assertThat(bubble.getFlipHorizontal()).isTrue();
-			assertThat(bubble.getXmlObject().xmlText()).contains("name=\"adj1\"").contains("fmla=\"val -20833\"")
-				.contains("name=\"adj2\"").contains("fmla=\"val 62500\"").contains("name=\"adj3\"").contains("fmla=\"val 10000\"")
+			// 몸통은 위 80%이고 꼬리 끝은 너비의 1/6, 아랫변이다. 반경 10은 몸통 높이 80의 12.5%다
+			assertThat(bubble.getAnchor()).isEqualTo(new Rectangle2D.Double(0, 0, 150, 60));
+			assertThat(bubble.getXmlObject().xmlText()).contains("name=\"adj1\"").contains("fmla=\"val -33333\"")
+				.contains("name=\"adj2\"").contains("fmla=\"val 75000\"").contains("name=\"adj3\"").contains("fmla=\"val 12500\"")
 				.contains("<a:alpha val=\"50196\"/>");
 			XSLFPictureShape image = (XSLFPictureShape) shapes.get(6);
 			assertThat(image.getFlipVertical()).isTrue();
@@ -178,6 +185,79 @@ class PptxExportTests {
 			assertThat(List.of(contain.getStretch().getFillRect().getT(), contain.getStretch().getFillRect().getB()))
 				.containsExactly(27778, 27778);
 			assertThat(ppt.getPictureData()).hasSize(1);
+		}
+	}
+
+	// 표와 차트는 고칠 수 있는 표와 차트가 된다. 테두리는 상자 안쪽에 보이고 서식 구간은 줄과 목록 항목, 이모지 쌍을 걸쳐도 맞게 나뉜다
+	@Test
+	void tablesChartsAndDrawingRulesFollowTheScreen() throws Exception {
+		JsonNode document = json.readTree("""
+				{"canvas":{"width":1280,"height":720},"slides":[{"id":"s1","elements":[
+				  {"type":"text","geometry":{"x":0,"y":0,"width":400,"height":100,"rotation":0,"z":1},
+				   "content":{"text":"가\\uD83D\\uDE00나\\n다","ranges":[{"start":2,"end":4,"bold":true}]},
+				   "style":{"fontFamily":"Pretendard","fontSize":20,"fontWeight":400,"color":"#141820","align":"left","lineHeight":1.4,
+				     "list":"none","verticalAlign":"top"}},
+				  {"type":"text","geometry":{"x":0,"y":0,"width":400,"height":400,"rotation":0,"z":2},
+				   "content":{"text":"1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10","ranges":[{"start":0,"end":3,"bold":true}]},
+				   "style":{"fontFamily":"Pretendard","fontSize":20,"fontWeight":400,"color":"#141820","align":"left","lineHeight":1.4,
+				     "list":"number","verticalAlign":"top"}},
+				  {"type":"shape","geometry":{"x":0,"y":0,"width":200,"height":100,"rotation":0,"z":3},"content":{"shape":"rect"},
+				   "style":{"fill":"#285BDD","stroke":"#141820","strokeWidth":10,"strokeDash":"dash","cornerRadius":20}},
+				  {"type":"shape","geometry":{"x":0,"y":0,"width":200,"height":40,"rotation":0,"z":4},"content":{"shape":"line"},
+				   "style":{"fill":null,"stroke":"#141820","strokeWidth":10,"lineStart":"arrow"}},
+				  {"type":"table","geometry":{"x":0,"y":0,"width":402,"height":202,"rotation":0,"z":5},
+				   "content":{"cells":[[{"text":"역할"},{"text":"담당"}],[{"text":"조사"},{"text":"김","fill":null,"align":"right"}]],
+				     "columnWidths":[3,1],"rowHeights":[1,1],"headerRow":true},
+				   "style":{"fontFamily":"Pretendard","fontSize":20,"color":"#141820","borderColor":"#D5DAE1","borderWidth":2,
+				     "fill":"#FFFFFF","headerFill":"#285BDD","headerColor":"#FFFFFF","align":"left","verticalAlign":"middle"}},
+				  {"type":"chart","geometry":{"x":0,"y":0,"width":400,"height":300,"rotation":0,"z":6},
+				   "content":{"kind":"bar","title":"응답","categories":["1주","2주"],
+				     "series":[{"name":"찬성","values":[1,2]},{"name":"반대","values":[3,-1]}]},
+				   "style":{"fontFamily":"Pretendard","fontSize":18,"color":"#141820","palette":["#285BDD","#E8611F"],
+				     "showLegend":true,"showValues":true}},
+				  {"type":"chart","geometry":{"x":0,"y":0,"width":400,"height":300,"rotation":0,"z":7},
+				   "content":{"kind":"pie","categories":["가","나"],"series":[{"name":"","values":[1,3]}]},
+				   "style":{"fontFamily":"Pretendard","fontSize":18,"color":"#141820","palette":["#285BDD","#E8611F"],
+				     "showLegend":false,"showValues":true}}]}]}
+				""");
+		var out = new ByteArrayOutputStream();
+		PptxExport.write(document, Map.of(), Map.of(), out);
+		try (XMLSlideShow ppt = new XMLSlideShow(new ByteArrayInputStream(out.toByteArray()))) {
+			var shapes = ppt.getSlides().get(0).getShapes();
+			// 이모지 쌍 가운데의 경계는 쌍 뒤로 옮긴다
+			var emoji = ((XSLFTextShape) shapes.get(0)).getTextParagraphs().get(0).getTextRuns();
+			assertThat(emoji).extracting(XSLFTextRun::getRawText).containsExactly("가\uD83D\uDE00", "나");
+			assertThat(emoji).extracting(XSLFTextRun::isBold).containsExactly(false, true);
+			// 구간은 목록 두 항목에 걸쳐 이어지고 번호가 10개면 들여쓰기는 글자 크기의 2배다
+			var items = ((XSLFTextShape) shapes.get(1)).getTextParagraphs();
+			assertThat(items.subList(0, 3)).extracting(item -> item.getTextRuns().get(0).isBold()).containsExactly(true, true, false);
+			assertThat(items.get(0).getLeftMargin()).isEqualTo(30);
+			// 테두리 10은 상자를 5씩 들여 긋고 외곽선 반경은 20에서 5를 뺀 15다
+			XSLFAutoShape rect = (XSLFAutoShape) shapes.get(2);
+			assertThat(rect.getAnchor()).isEqualTo(new Rectangle2D.Double(3.75, 3.75, 142.5, 67.5));
+			assertThat(rect.getLineWidth()).isEqualTo(7.5);
+			assertThat(rect.getLineCap()).isEqualTo(LineCap.FLAT);
+			assertThat(rect.getXmlObject().xmlText()).contains("fmla=\"val 16667\"");
+			// 선은 굵기를 줄이지 않고 화살촉은 중간 크기다
+			XSLFConnectorShape line = (XSLFConnectorShape) shapes.get(3);
+			assertThat(line.getLineWidth()).isEqualTo(7.5);
+			assertThat(line.getLineHeadWidth()).isEqualTo(DecorationSize.MEDIUM);
+			// 표는 테두리 2의 절반만큼 들이고 열은 3대1이다. 머리글 행은 굵게, 셀 여백은 좌우 12, 상하 8이다
+			XSLFTable table = (XSLFTable) shapes.get(4);
+			assertThat(table.getAnchor()).isEqualTo(new Rectangle2D.Double(0.75, 0.75, 300, 150));
+			assertThat(table.getColumnWidth(0)).isEqualTo(225);
+			assertThat(table.getCell(0, 0).getTextParagraphs().get(0).getTextRuns().get(0).isBold()).isTrue();
+			assertThat(table.getCell(1, 0).getTextParagraphs().get(0).getTextRuns().get(0).isBold()).isFalse();
+			assertThat(table.getCell(1, 0).getXmlObject().xmlText()).contains("marL=\"114300\"").contains("marT=\"76200\"");
+			assertThat(table.getCell(1, 1).getFillColor()).isNull();
+			assertThat(table.getCell(1, 1).getTextParagraphs().get(0).getTextAlign()).isEqualTo(TextAlign.RIGHT);
+			// 차트는 계열마다 값이 들어가고 원은 퍼센트를 적는다
+			assertThat(ppt.getCharts()).hasSize(2);
+			String bar = ppt.getCharts().get(0).getCTChartSpace().xmlText();
+			assertThat(bar).contains("<c:barChart>").contains("<c:gapWidth val=\"43\"/>").contains("찬성").contains("반대");
+			assertThat(ppt.getCharts().get(0).getChartSeries().get(0).getSeriesCount()).isEqualTo(2);
+			String pie = ppt.getCharts().get(1).getCTChartSpace().xmlText();
+			assertThat(pie).contains("<c:pieChart>").contains("<c:showPercent val=\"true\"/>").doesNotContain("<c:legend>");
 		}
 	}
 
@@ -212,6 +292,14 @@ class PptxExportTests {
 				""".formatted("가".repeat(150), "나".repeat(99)));
 		PresentationExport.requireParts(table, Set.of(), 17);
 		assertThatThrownBy(() -> PresentationExport.requireParts(table, Set.of(), 16))
+			.isInstanceOf(ApiException.class);
+
+		// 차트는 1에 10과 항목 3개 곱하기 계열 2개를 더한다
+		JsonNode chart = json.readTree("""
+				{"slides":[{"elements":[{"type":"chart","content":{"categories":["a","b","c"],"series":[{"values":[1,2,3]},{"values":[4,5,6]}]}}]}]}
+				""");
+		PresentationExport.requireParts(chart, Set.of(), 27);
+		assertThatThrownBy(() -> PresentationExport.requireParts(chart, Set.of(), 26))
 			.isInstanceOf(ApiException.class);
 
 		// 빈 슬라이드도 한 장을 10으로 센다

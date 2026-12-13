@@ -139,7 +139,7 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 			XSLFAutoShape rect = (XSLFAutoShape) shapes.get(1);
 			assertThat(rect.getShapeType().name()).isEqualTo("ROUND_RECT");
 			assertThat(rect.getFlipHorizontal()).isTrue();
-			assertThat(rect.getXmlObject().xmlText()).contains("fmla=\"val 8000\"").contains("<a:lin ang=\"0\"")
+			assertThat(rect.getXmlObject().xmlText()).contains("fmla=\"val 7432\"").contains("<a:lin ang=\"0\"")
 				.contains("prstDash val=\"dash\"");
 			XSLFAutoShape ellipse = (XSLFAutoShape) shapes.get(2);
 			assertThat(ellipse.getShapeType().name()).isEqualTo("ELLIPSE");
@@ -161,9 +161,10 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 			assertThat(shapes.get(6)).isInstanceOf(org.apache.poi.xslf.usermodel.XSLFConnectorShape.class);
 			assertThat(((org.apache.poi.xslf.usermodel.XSLFSimpleShape) shapes.get(6)).getShapeType().name()).isEqualTo("LINE");
 			assertThat(shapes.get(7)).isInstanceOf(org.apache.poi.xslf.usermodel.XSLFFreeformShape.class);
-			for (int index = 8; index < 10; index++) {
-				assertThat(((XSLFAutoShape) shapes.get(index)).getText()).isEqualTo("아직 파일에 옮기지 못하는 요소예요");
-			}
+			// 표와 차트는 PowerPoint의 표와 차트다
+			assertThat(shapes.get(8)).isInstanceOf(org.apache.poi.xslf.usermodel.XSLFTable.class);
+			assertThat(shapes.get(9)).isInstanceOf(org.apache.poi.xslf.usermodel.XSLFGraphicFrame.class);
+			assertThat(ppt.getCharts()).hasSize(1);
 			assertThat(shapes.get(9).getAnchor()).isEqualTo(new java.awt.geom.Rectangle2D.Double(247.5, 274.5, 210, 112.5));
 			assertThat(ppt.getPictureData()).hasSize(2);
 			assertThat(((CTSlide) ppt.getSlides().get(0).getXmlObject()).getCSld().getBg().getBgPr().getSolidFill()
