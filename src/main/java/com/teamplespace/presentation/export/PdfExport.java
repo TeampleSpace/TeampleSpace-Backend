@@ -1,4 +1,4 @@
-package com.teamplespace.presentation.service;
+package com.teamplespace.presentation.export;
 
 import java.awt.Color;
 import java.awt.image.BufferedImage;
@@ -47,7 +47,7 @@ import tools.jackson.databind.JsonNode;
 
 // 발표 문서를 모양이 고정된 PDF로 만든다. 캔버스 1px을 0.75pt로 보고 문서 좌표에 직접 그린다
 // 편집기 고도화 전 문서 형식(글상자, 사각형과 원, 이미지)을 그리고 그 밖의 요소 종류는 같은 자리에 자리 표시를 둔다. 모르는 속성은 무시한다
-public final class PdfExport {
+final class PdfExport {
 
 	private static final float PT_PER_PX = 0.75f;
 
@@ -100,7 +100,7 @@ public final class PdfExport {
 
 	// images는 파일 식별자로 원본 바이트를 돌려주고 없으면 null을 돌려준다
 	// 모든 쪽을 다 그린 뒤에 output에 쓰기 시작하므로 그리다 실패하면 output은 비어 있다
-	public static void write(JsonNode presentation, Function<UUID, byte[]> images, OutputStream output)
+	static void write(JsonNode presentation, Function<UUID, byte[]> images, OutputStream output)
 			throws IOException {
 		// 큰 이미지가 힙에 쌓이지 않게 PDF 조각을 임시 파일에 둔다
 		try (PDDocument pdf = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
