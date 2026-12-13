@@ -203,6 +203,9 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 		jdbc.sql("UPDATE file_objects SET state = 'deleted' WHERE id = UUID_TO_BIN(?)").param(gone).update();
 		add(owner, slide, "table", "{\"cells\":[[{\"text\":\"역할\"},{\"text\":\"담당\"}]]}", "{\"fontFamily\":\"Pretendard\","
 				+ "\"fontSize\":20,\"color\":\"#141820\",\"borderColor\":\"#D5DAE1\",\"borderWidth\":1}");
+		// 슬라이드 배경 이미지도 요소 이미지와 같은 경로로 찾아 그린다
+		background(owner, start.get("slideIds").get(0).asString(), "{\"type\":\"image\",\"fileObjectId\":\""
+				+ image(owner, project, "image/png", picture(30, 30)) + "\",\"fit\":\"cover\"}");
 		JsonNode document = presentation(member, project);
 
 		HttpResponse<byte[]> response = member.raw("GET", "/v1/presentations/" + document.get("id").asString()
@@ -234,6 +237,11 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 			String text = stripper.getText(pdf).replaceAll("\\s+", "");
 			assertThat(text).contains("팀목표", "발표준비", "이미지를불러오지못했어요", "아직파일에옮기지못하는요소예요")
 				.doesNotContain("\uD83D\uDE00");
+			int backgrounds = 0;
+			for (COSName name : pdf.getPage(0).getResources().getXObjectNames()) {
+				backgrounds += pdf.getPage(0).getResources().getXObject(name) instanceof PDImageXObject ? 1 : 0;
+			}
+			assertThat(backgrounds).isEqualTo(1);
 			// 투명한 글상자는 묶음 그림이 되어 이미지만 센다
 			int pictures = 0;
 			for (COSName name : pdf.getPage(1).getResources().getXObjectNames()) {
