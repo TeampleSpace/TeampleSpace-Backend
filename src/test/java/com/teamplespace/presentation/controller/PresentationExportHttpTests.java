@@ -190,6 +190,31 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 		assertThat(error(member, path + "?format=pptx", 403)).isEqualTo("ACCESS_DENIED");
 	}
 
+	@Test
+	void convertedWebpImagesCountTowardTheImageCap() throws Exception {
+		Browser owner = signup("내보내기 WebP 소유자");
+		String project = createProject(owner, "WebP 발표");
+		JsonNode start = presentation(owner, project);
+		String slide = start.get("slideIds").get(0).asString();
+		// 원본은 208바이트지만 PNG로 바꾸면 각각 15KB를 넘는다
+		for (int copy = 0; copy < 2; copy++) {
+			String webp = image(owner, project, "image/webp", HexFormat.of().parseHex(CLEAR_WEBP));
+			add(owner, slide, "image", "{\"fileObjectId\":\"" + webp + "\",\"alt\":\"단색\"}", "{}");
+		}
+		String path = "/presentations/" + presentation(owner, project).get("id").asString() + "/export?format=pptx";
+		JsonNode tooLarge = owner.request("GET", path, null, 422);
+		assertThat(tooLarge.get("error").get("code").asString()).isEqualTo("VALIDATION_FAILED");
+		assertThat(tooLarge.get("error").get("fieldErrors").get(0).get("field").asString()).isEqualTo("images");
+		assertThat(tooLarge.get("error").get("fieldErrors").get(0).get("code").asString()).isEqualTo("TOO_LARGE");
+	}
+
+	// 2000x2000 투명한 무손실 WebP. 일반 인코더로 만들었다
+	private static final String CLEAR_WEBP = "52494646c8000000574542505650384cbc0000002fcfc7f31107101111101224fe7f6f22a2ff19fff9cf7ffef39ffffce73f"
+			+ "fff9cf7ffef39ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef3"
+			+ "9ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef39ffffce73fff"
+			+ "f9cf7ffef39ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef39ffffce73ffff9cf7ffef39f"
+			+ "fffce73ffff93f06";
+
 	private String error(Browser browser, String path, int status) throws Exception {
 		return browser.request("GET", path, null, status).get("error").get("code").asString();
 	}

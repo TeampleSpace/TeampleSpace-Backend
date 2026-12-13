@@ -75,8 +75,14 @@ class PptxExportTests {
 				{"slides":[{"elements":[{"type":"text","content":{"text":"가\\n나\\n다"}},{"type":"shape","content":{}}]},
 				  {"elements":[{"type":"image","content":{}}]}]}
 				""");
-		PresentationExport.requireParts(document, 5);
-		assertThatThrownBy(() -> PresentationExport.requireParts(document, 4))
+		PresentationExport.requireParts(document, 25);
+		assertThatThrownBy(() -> PresentationExport.requireParts(document, 24))
+			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+
+		// 빈 슬라이드도 한 장을 10으로 센다
+		JsonNode empty = json.readTree("{\"slides\":[" + String.join(",", java.util.Collections.nCopies(8, "{\"elements\":[]}")) + "]}");
+		PresentationExport.requireParts(empty, 80);
+		assertThatThrownBy(() -> PresentationExport.requireParts(empty, 79))
 			.isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
 	}
 
