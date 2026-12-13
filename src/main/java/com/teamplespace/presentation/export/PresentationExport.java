@@ -45,8 +45,8 @@ public class PresentationExport {
 	private static final Map<String, String> TYPES = Map.of("pptx",
 			"application/vnd.openxmlformats-officedocument.presentationml.presentation");
 
-	// 풀어야 하는 이미지의 픽셀 수 상한. PDF와 같은 값이다
-	static final long PIXELS_MAX = 40_000_000L;
+	// 풀어야 하는 이미지는 WebP뿐이다. 푸는 도중에는 멈출 수 없어 한 장의 시간을 픽셀 수로 막는다. 4K 화면 크기까지 받는다
+	static final long WEBP_PIXELS_MAX = 4096L * 2048;
 
 	// PowerPoint가 그대로 받는 형식은 풀지 않고 원본을 넣는다. WebP는 풀어서 PNG로 바꾼다
 	private static final Map<String, PictureType> PICTURES = Map.of("image/png", PictureType.PNG, "image/jpeg",
@@ -64,6 +64,9 @@ public class PresentationExport {
 	// 한 번의 내보내기가 쓰는 이미지 파일 크기의 합
 	private final long imagesMaxBytes;
 
+	// 한 번의 내보내기에서 WebP를 풀어 PNG로 바꾸는 시간의 합. 넘으면 남은 WebP는 자리 표시가 된다
+	private final long webpNanos;
+
 	// 슬라이드 수에 상한이 없어 슬라이드와 요소, 글 줄 수로 변환 메모리를 막는다. 한 개에 5KB쯤 쓴다
 	static final int PARTS_MAX = 50_000;
 
@@ -72,12 +75,14 @@ public class PresentationExport {
 
 	public PresentationExport(PresentationSnapshots snapshots, UploadService uploads, JdbcClient jdbc,
 			@Value("${teamplespace.export.max-running:2}") int maxRunning,
-			@Value("${teamplespace.export.images-max-bytes:104857600}") long imagesMaxBytes) {
+			@Value("${teamplespace.export.images-max-bytes:104857600}") long imagesMaxBytes,
+			@Value("${teamplespace.export.webp-millis:10000}") long webpMillis) {
 		this.snapshots = snapshots;
 		this.uploads = uploads;
 		this.jdbc = jdbc;
 		this.running = new Semaphore(maxRunning);
 		this.imagesMaxBytes = imagesMaxBytes;
+		this.webpNanos = webpMillis * 1_000_000;
 	}
 
 	public static boolean supports(String format) {
@@ -214,17 +219,27 @@ public class PresentationExport {
 
 	// 이 프로젝트의 이미지만 이미지 받기와 같은 규칙으로 읽는다. 지웠거나 읽지 못한 파일은 빠지고 자리 표시가 된다
 	// WebP를 PNG로 바꾸면 원본보다 커질 수 있어 메모리에 든 바이트도 같은 상한으로 센다
-	private Map<String, PptxExport.Image> images(UUID actor, UUID projectId, Set<String> ids) {
+	Map<String, PptxExport.Image> images(UUID actor, UUID projectId, Set<String> ids) {
 		Map<String, PptxExport.Image> images = new HashMap<>();
 		long total = 0;
+		long webpSpent = 0;
 		for (String id : ids) {
-			PptxExport.Image image;
+			UploadService.StoredFile file;
 			try {
-				image = read(uploads.image(actor, projectId, UUID.fromString(id)));
+				file = uploads.image(actor, projectId, UUID.fromString(id));
 			}
 			catch (ApiException | IllegalArgumentException missing) {
 				// 자리 표시로 둔다
 				continue;
+			}
+			boolean webp = "image/webp".equals(file.mimeType());
+			if (webp && webpSpent >= webpNanos) {
+				continue;
+			}
+			long started = System.nanoTime();
+			PptxExport.Image image = read(file);
+			if (webp) {
+				webpSpent += System.nanoTime() - started;
 			}
 			if (image == null) {
 				continue;
@@ -259,7 +274,7 @@ public class PresentationExport {
 					if (!webp) {
 						return pixels > 0 ? new PptxExport.Image(bytes, type) : null;
 					}
-					if (pixels <= 0 || pixels > PIXELS_MAX) {
+					if (pixels <= 0 || pixels > WEBP_PIXELS_MAX) {
 						return null;
 					}
 					// 움직이는 WebP는 첫 장면만 들어간다
