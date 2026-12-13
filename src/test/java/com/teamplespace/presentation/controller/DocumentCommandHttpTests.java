@@ -17,6 +17,8 @@ import java.util.stream.Stream;
 
 import javax.imageio.ImageIO;
 
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
 
@@ -394,6 +396,162 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		swap.put("clientMutationId", UUID.randomUUID().toString());
 		((ObjectNode) swap.get("patch").get("content")).put("fileObjectId", UUID.randomUUID().toString());
 		owner.request("PATCH", path + "/" + element.get("id").asString(), swap, 422, UUID.randomUUID().toString());
+	}
+
+	// 배경은 세대만 확인하고 마지막 저장이 이긴다. 정하지 않은 슬라이드에는 항목이 없다
+	@Test
+	void slideBackgroundsAreSetAndClearedWithGenerationCheck() throws Exception {
+		Browser owner = signup("배경 소유자");
+		Browser member = signup("배경 팀원");
+		Browser stranger = signup("배경 외부인");
+		String project = createProject(owner, "슬라이드 배경");
+		String other = createProject(stranger, "다른 배경");
+		join(owner, member, project);
+		JsonNode start = presentation(owner, project);
+		String cursor = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("eventCursor").asString();
+		JsonNode target = start.get("slides").get(1);
+		String slideId = target.get("id").asString();
+		String path = "/slides/" + slideId;
+		String png = image(owner, project, "image/png", picture("png"));
+		String gif = image(owner, project, "image/gif", picture("gif"));
+		String foreign = image(stranger, other, "image/png", picture("png"));
+		String pdf = document(owner, project);
+
+		ObjectNode color = background(1, json.readTree("{\"type\":\"color\",\"color\":\"#FFFFFF\"}"));
+		assertValid("SlideUpdateRequest", color);
+		String key = UUID.randomUUID().toString();
+		JsonNode painted = member.request("PATCH", path, color, 200, key);
+		assertValid("MutationResponse", painted);
+		assertThat(painted.get("background")).isEqualTo(color.get("patch").get("background"));
+		assertThat(painted.get("slideVersion").asLong()).isEqualTo(target.get("version").asLong() + 1);
+		assertThat(painted.get("presentationVersion").asLong()).isEqualTo(start.get("version").asLong() + 1);
+		assertThat(member.request("PATCH", path, color, 200, key)).isEqualTo(painted);
+		member.request("PATCH", path, background(1, json.nullNode()), 409, key);
+		JsonNode snapshot = presentation(owner, project);
+		assertThat(ContractSchemas.validate("document.schema.json#/$defs/Presentation", snapshot.toString())).isEmpty();
+		assertThat(snapshot.get("slides").get(1).get("background")).isEqualTo(painted.get("background"));
+		assertThat(snapshot.get("slides").get(0).has("background")).isFalse();
+		assertThat(snapshot.get("orderVersion")).isEqualTo(start.get("orderVersion"));
+
+		JsonNode gradient = json.readTree("{\"type\":\"gradient\",\"startColor\":\"#112233\",\"endColor\":\"#445566\",\"angle\":45}");
+		assertThat(owner.request("PATCH", path, background(1, gradient), 200, UUID.randomUUID().toString()).get("background"))
+			.isEqualTo(gradient);
+		// 이미지는 서버가 주소를 붙이고 fit은 보낸 때만 담긴다
+		String url = "/v1/projects/" + project + "/images/" + png;
+		JsonNode fitted = owner.request("PATCH", path,
+				background(1, json.readTree("{\"type\":\"image\",\"fileObjectId\":\"%s\",\"fit\":\"contain\"}".formatted(png))), 200,
+				UUID.randomUUID().toString()).get("background");
+		assertThat(fitted.get("url").asString()).isEqualTo(url);
+		assertThat(fitted.get("fit").asString()).isEqualTo("contain");
+		ObjectNode plain = background(1, json.readTree("{\"type\":\"image\",\"fileObjectId\":\"%s\"}".formatted(png)));
+		JsonNode cover = owner.request("PATCH", path, plain, 200, UUID.randomUUID().toString());
+		assertThat(cover.get("background").has("fit")).isFalse();
+		assertThat(cover.get("background").get("url").asString()).isEqualTo(url);
+		// 같은 값을 다시 저장해도 요소 수정처럼 버전을 올리고 알린다
+		plain.put("clientMutationId", UUID.randomUUID().toString());
+		JsonNode again = owner.request("PATCH", path, plain, 200, UUID.randomUUID().toString());
+		assertThat(again.get("slideVersion").asLong()).isEqualTo(cover.get("slideVersion").asLong() + 1);
+		assertThat(presentation(owner, project).get("slides").get(1).get("background")).isEqualTo(cover.get("background"));
+
+		// 형식이 틀리거나 놓을 수 없는 파일은 거절한다
+		List<String> wrong = new ArrayList<>(List.of("{\"type\":\"pattern\"}", "{\"type\":\"color\"}",
+				"{\"type\":\"color\",\"color\":\"white\"}", "{\"type\":\"color\",\"color\":\"#FFFFFF\",\"opacity\":1}",
+				"{\"color\":\"#FFFFFF\"}", "{\"type\":\"gradient\",\"startColor\":\"#112233\",\"endColor\":\"#445566\"}",
+				"{\"type\":\"gradient\",\"startColor\":\"#112233\",\"endColor\":\"#445566\",\"angle\":361}",
+				"{\"type\":\"gradient\",\"startColor\":\"#112233\",\"endColor\":\"#445566\",\"angle\":-1}",
+				"{\"type\":\"image\",\"fileObjectId\":\"%s\",\"url\":\"%s\"}".formatted(png, url),
+				"{\"type\":\"image\",\"fileObjectId\":\"%s\",\"fit\":\"stretch\"}".formatted(png),
+				"{\"type\":\"image\",\"fileObjectId\":\"그림\"}", "{\"type\":\"image\"}", "\"#FFFFFF\"", "[]"));
+		for (String file : List.of(gif, foreign, pdf, UUID.randomUUID().toString())) {
+			wrong.add("{\"type\":\"image\",\"fileObjectId\":\"%s\"}".formatted(file));
+		}
+		for (String value : wrong) {
+			owner.request("PATCH", path, background(1, json.readTree(value)), 422, UUID.randomUUID().toString());
+		}
+		assertThat(ContractSchemas.validate("api.schema.json#/$defs/SlideUpdateRequest",
+				background(1, json.readTree(wrong.get(8))).toString())).isNotEmpty();
+		ObjectNode empty = background(1, json.nullNode());
+		((ObjectNode) empty.get("patch")).remove("background");
+		ObjectNode extra = background(1, json.nullNode());
+		((ObjectNode) extra.get("patch")).put("layoutId", "content");
+		ObjectNode versioned = background(1, json.nullNode());
+		versioned.put("baseVersion", 1);
+		ObjectNode bare = background(1, json.nullNode());
+		bare.remove("patch");
+		for (ObjectNode body : List.of(empty, extra, versioned, bare)) {
+			owner.request("PATCH", path, body, 422, UUID.randomUUID().toString());
+		}
+		owner.request("PATCH", path, plain, 400, null);
+		JsonNode conflict = owner.request("PATCH", path, background(2, json.nullNode()), 409, UUID.randomUUID().toString());
+		assertThat(conflict.get("error").get("currentVersions").get("slideVersion").asLong())
+			.isEqualTo(again.get("slideVersion").asLong());
+
+		// null은 배경을 지우고 스냅샷에서 항목이 빠진다
+		JsonNode cleared = member.request("PATCH", path, background(1, json.nullNode()), 200, UUID.randomUUID().toString());
+		assertValid("MutationResponse", cleared);
+		assertThat(cleared.get("background").isNull()).isTrue();
+		assertThat(presentation(owner, project).get("slides").get(1).has("background")).isFalse();
+
+		// 다른 팀원은 같은 변경을 slide.updated 이벤트로 받는다
+		List<Map<String, String>> received = messages(member.lines("/projects/" + project + "/events",
+				Map.of("Last-Event-ID", cursor)), cleared.get("eventId").asString())
+			.stream().filter(message -> message.get("event").equals("slide.updated")).toList();
+		assertThat(received).hasSize(6);
+		for (Map<String, String> message : received) {
+			assertThat(ContractSchemas.validate("api.schema.json#/$defs/Event", message.get("data"))).isEmpty();
+		}
+		JsonNode last = json.readTree(received.get(5).get("data"));
+		assertThat(last.get("resourceId").asString()).isEqualTo(slideId);
+		assertThat(last.get("resourceVersion").asLong()).isEqualTo(cleared.get("slideVersion").asLong());
+		assertThat(last.get("presentationVersion").asLong()).isEqualTo(cleared.get("presentationVersion").asLong());
+		assertThat(last.get("payload").get("background").isNull()).isTrue();
+		assertThat(last.get("payload").get("slideVersion")).isEqualTo(cleared.get("slideVersion"));
+
+		// 팀원이 아니거나 제거된 팀원, 다른 프로젝트의 슬라이드는 바꿀 수 없다
+		String otherSlide = presentation(stranger, other).get("slideIds").get(0).asString();
+		owner.request("PATCH", "/slides/" + otherSlide, color, 404, UUID.randomUUID().toString());
+		owner.request("PATCH", "/slides/" + UUID.randomUUID(), color, 404, UUID.randomUUID().toString());
+		stranger.request("PATCH", path, color, 404, UUID.randomUUID().toString());
+		removeMember(owner, project, member.userId);
+		member.request("PATCH", path, color, 403, UUID.randomUUID().toString());
+		JsonNode current = presentation(owner, project);
+		assertThat(current.get("slides").get(1).has("background")).isFalse();
+
+		// 지운 슬라이드와 지난 세대의 슬라이드는 버전 충돌이다
+		String removed = current.get("slideIds").get(2).asString();
+		owner.request("DELETE", "/slides/" + removed, command(current), 200, UUID.randomUUID().toString());
+		owner.request("PATCH", "/slides/" + removed, color, 409, UUID.randomUUID().toString());
+		jdbc.sql("UPDATE presentations SET generation = generation + 1 WHERE id = UUID_TO_BIN(?)")
+			.param(current.get("id").asString()).update();
+		owner.request("PATCH", path, color, 409, UUID.randomUUID().toString());
+		owner.request("PATCH", path, background(2, json.nullNode()), 409, UUID.randomUUID().toString());
+	}
+
+	private ObjectNode background(long generation, JsonNode value) {
+		ObjectNode body = json.createObjectNode();
+		body.put("generation", generation);
+		body.put("clientMutationId", UUID.randomUUID().toString());
+		body.putObject("patch").set("background", value);
+		return body;
+	}
+
+	// 자료로 올린 PDF 원본 파일의 식별자
+	private String document(Browser browser, String project) throws Exception {
+		byte[] bytes;
+		try (PDDocument pdf = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+			pdf.addPage(new PDPage());
+			pdf.save(out);
+			bytes = out.toByteArray();
+		}
+		var body = Map.<String, Object>of("kind", "material_pdf", "fileName", "자료.pdf", "mimeType", "application/pdf",
+				"sizeBytes", bytes.length,
+				"checksumSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+		JsonNode ticket = browser.request("POST", "/projects/" + project + "/uploads", body, 201);
+		browser.raw("PUT", ticket.path("uploadUrl").asString(), bytes, Map.of("Content-Type", "application/pdf"));
+		String material = browser.post("/projects/" + project + "/materials/file",
+				Map.of("uploadId", ticket.path("uploadId").asString()), 201).path("material").path("id").asString();
+		return jdbc.sql("SELECT BIN_TO_UUID(source_file_id) FROM materials WHERE id = UUID_TO_BIN(?)").param(material)
+			.query(String.class).single();
 	}
 
 	// 공통 속성은 글상자, 도형, 이미지 모두 저장되고 스냅샷과 이벤트에 그대로 나온다
