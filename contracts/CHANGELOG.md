@@ -10,7 +10,7 @@
 기준 커밋은 `d36568a`다.
 
 - 조사 요청 `POST /v1/projects/{projectId}/research-jobs`에 `quote`(선택) `{ materialId, text }`를 받는다. 새 조사, 이어 묻기(`followUpJobId`), 기존 자료 반영(`materialId`, `operation`) 모두에 붙일 수 있다. 인용 없는 요청은 그대로다
-- `text`는 앞뒤 공백을 뺀 1자 이상 1000자 이하이고 그 밖이나 `quote`에 다른 키가 있으면 `VALIDATION_FAILED`(422)다. `materialId`가 다른 프로젝트 자료, 지운 자료, 없는 자료이면 `NOT_FOUND`(404)다. 글이 자료에 실제로 있는지는 확인하지 않는다
+- `text`는 앞뒤 공백을 뺀 1자 이상 3000자 이하이고 그 밖이나 `quote`에 다른 키가 있으면 `VALIDATION_FAILED`(422)다. `materialId`가 다른 프로젝트 자료, 지운 자료, 없는 자료이면 `NOT_FOUND`(404)다. 글이 자료에 실제로 있는지는 확인하지 않는다
 - 작업 목록과 상세의 `research.quote`에 `{ materialId, text }`가 담긴다. 인용 없는 조사에는 항목이 없다
 - 조사 답변은 인용 글을 근거로 삼고, 이어 묻는 조사에는 앞선 차례의 인용도 함께 간다
 - 스키마 `ResearchQuote`를 추가하고 `MaterialResearchJobRequest`와 `Job.research`에 `quote`를 더했다. 예제 `material-research-quote-request.json`, `material-research-quote-request-invalid.json`, `job-research-quoted.json`을 추가했다

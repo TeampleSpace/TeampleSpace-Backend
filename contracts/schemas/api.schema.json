@@ -608,7 +608,7 @@
       "required": ["materialId", "text"],
       "properties": {
         "materialId": { "$ref": "#/$defs/Uuid", "description": "글이 나온 자료" },
-        "text": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "앞뒤 공백을 걷은 인용 글" }
+        "text": { "type": "string", "minLength": 1, "maxLength": 3000, "description": "앞뒤 공백을 걷은 인용 글" }
       }
     },
     "Job": {
