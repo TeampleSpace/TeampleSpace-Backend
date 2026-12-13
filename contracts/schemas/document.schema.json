@@ -404,7 +404,7 @@
         "headerFill": { "$ref": "#/$defs/Color" },
         "headerColor": { "$ref": "#/$defs/Color" },
         "align": { "description": "없으면 left", "enum": ["left", "center", "right"] },
-        "verticalAlign": { "description": "없으면 top", "enum": ["top", "middle", "bottom"] },
+        "verticalAlign": { "description": "없으면 middle", "enum": ["top", "middle", "bottom"] },
         "lineHeight": { "description": "글자 크기에 대한 배수", "type": "number", "exclusiveMinimum": 0 },
         "opacity": { "description": "요소 투명도. 없으면 1", "type": "number", "minimum": 0, "maximum": 1 },
         "shadow": { "$ref": "#/$defs/Shadow" },
