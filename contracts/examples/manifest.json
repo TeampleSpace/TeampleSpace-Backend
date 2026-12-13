@@ -215,6 +215,16 @@
     "valid": true
   },
   {
+    "example": "element-text-ranges.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": true
+  },
+  {
+    "example": "invalid/element-text-range-without-format.json",
+    "schema": "document.schema.json#/$defs/Element",
+    "valid": false
+  },
+  {
     "example": "element-shape-line-arrow.json",
     "schema": "document.schema.json#/$defs/Element",
     "valid": true

@@ -3,7 +3,7 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `b94e716`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `91aabdb`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
 ## 2026-12-14 슬라이드 복제
 
@@ -14,6 +14,17 @@
 - 새 슬라이드의 `slideId`는 지금처럼 클라이언트가 만들고 복사한 요소의 식별자는 서버가 만든다. 요소는 버전 1에서 시작하고 위치와 크기, 회전, 쌓임 순서(같은 `z` 안의 순서 포함), 내용, 스타일, `sourceRefs`, 이미지의 `fileObjectId`, `url`, `materialId`가 그대로다. `style.groupId`는 원본 묶음마다 새 값 하나로 바뀐다
 - 응답과 `slide.created` 이벤트의 `resource`에 복사된 요소와 배경이 모두 담긴다. 변경 이력에는 남지 않는다
 - 스키마 `SlideCreateRequest`에 `sourceSlideId`와 `layoutId`를 함께 받지 않는 조건을 더했다. 예제 `slide-duplicate-request.json`, `invalid/slide-duplicate-request-with-layout.json`, `slide-duplicate-response.json`을 추가했다
+
+## 2026-12-14 글상자 서식 구간과 문단 스타일
+
+기준 커밋은 `d98ef17`다.
+
+- 글상자 `content.ranges`를 선택으로 받는다. 구간은 `{ start, end, bold?, italic?, underline?, strike?, color? }`이고 서식 키가 하나 이상 있어야 하며 200개까지다. 정의는 `document.schema.json`의 `TextContent`, `TextRange`에 있다
+- `start`, `end`는 `text`의 UTF-16 코드 단위 위치(JS 문자열 인덱스)다. 0 이상, `start`가 `end`보다 작고 `end`는 글의 UTF-16 길이 이하다. 글 길이 2000자는 글자 수로 세니 이모지 하나는 구간 위치로 두 단위다. 줄바꿈은 한 단위다
+- 구간은 `start` 순으로 정렬하고 겹치지 않는다. 맞닿는 것은 된다. 글 밖, 겹침, 뒤집힌 순서, 서식 없는 구간, 201개 이상은 추가와 수정 모두 `VALIDATION_FAILED`다. 대리 쌍 가운데를 자르는지는 서버가 보지 않는다
+- `content`는 통째로 바뀐다. `text`를 바꾸는 수정은 `ranges`도 같이 보내고, 빠뜨리면 구간이 사라진다. AI 슬라이드 수정이 글을 바꾼 글상자도 구간이 사라지고 변경 기록의 전 상태에는 구간이 남는다
+- 글상자 `style`에 선택 항목 `italic`, `underline`, `strike`(boolean), `list`(`none`, `bullet`, `number`), `verticalAlign`(`top`, `middle`, `bottom`), `letterSpacing`(-0.2에서 2)을 받는다
+- 예제 `element-text-ranges.json`과 잘못된 예제 `invalid/element-text-range-without-format.json`을 추가했다
 
 ## 2026-12-14 슬라이드 배경
 

@@ -1,0 +1,46 @@
+{
+  "id": "0193a000-0000-7000-8000-00000000e013",
+  "slideId": "0193a000-0000-7000-8000-0000000000a2",
+  "type": "text",
+  "version": 2,
+  "geometry": {
+    "x": 96,
+    "y": 420,
+    "width": 600,
+    "height": 120,
+    "rotation": 0,
+    "z": 7
+  },
+  "content": {
+    "text": "팀 목표 😀\n발표 준비",
+    "ranges": [
+      {
+        "start": 0,
+        "end": 2,
+        "bold": true
+      },
+      {
+        "start": 5,
+        "end": 7
+      },
+      {
+        "start": 8,
+        "end": 10,
+        "underline": true,
+        "italic": true
+      }
+    ]
+  },
+  "style": {
+    "fontFamily": "Pretendard",
+    "fontSize": 28,
+    "fontWeight": 400,
+    "color": "#141820",
+    "align": "left",
+    "lineHeight": 1.4,
+    "list": "bullet",
+    "verticalAlign": "middle",
+    "letterSpacing": -0.02
+  },
+  "sourceRefs": []
+}

@@ -913,6 +913,99 @@ class DocumentCommandHttpTests extends HttpIntegrationSupport {
 		assertThat(rect.get("resource").get("content").get("shape").asString()).isEqualTo("rect");
 	}
 
+	// 서식 구간과 문단 스타일이 저장되고 구간 위치는 UTF-16 코드 단위로 판정한다
+	@Test
+	void textRangesAreStoredAndCheckedInUtf16Units() throws Exception {
+		Browser owner = signup("서식 소유자");
+		Browser member = signup("서식 팀원");
+		String project = createProject(owner, "글상자 서식");
+		join(owner, member, project);
+		JsonNode slide = presentation(owner, project).get("slides").get(1);
+		String path = "/slides/" + slide.get("id").asString() + "/elements";
+		String cursor = owner.get("/projects/" + project + "/sync-snapshot?scope=editor").get("eventCursor").asString();
+		ObjectNode create = json.createObjectNode();
+		create.put("generation", 1);
+		create.put("clientMutationId", UUID.randomUUID().toString());
+		String id = UUID.randomUUID().toString();
+		create.set("element", json.readTree("""
+				{"id":"%s","type":"text","geometry":{"x":80,"y":420,"width":600,"height":120,"rotation":0,"z":9},
+				 "content":{"text":"팀 목표 😀\\n발표 준비","ranges":[{"start":0,"end":2,"bold":true},
+				   {"start":5,"end":7,"color":"#E8611F"},{"start":8,"end":10,"italic":true,"underline":true,"strike":false}]},
+				 "style":{"fontFamily":"Pretendard","fontSize":28,"fontWeight":400,"color":"#141820","align":"left",
+				          "lineHeight":1.4,"italic":false,"underline":true,"strike":false,"list":"bullet",
+				          "verticalAlign":"middle","letterSpacing":-0.2}}
+				""".formatted(id)));
+		JsonNode element = create.get("element");
+		assertValid("ElementCreateRequest", create);
+		JsonNode added = owner.request("POST", path, create, 200, UUID.randomUUID().toString());
+		assertThat(added.get("resource").get("content")).isEqualTo(element.get("content"));
+		assertThat(added.get("resource").get("style")).isEqualTo(element.get("style"));
+
+		// 이모지 두 개는 네 단위라 0에서 4까지가 글 안이다. 맞닿은 구간과 대리 쌍 가운데 위치도 받는다
+		String elementPath = path + "/" + id;
+		ObjectNode patch = shapePatch(added.get("resource"));
+		JsonNode emoji = json.readTree("""
+				{"text":"😀😀","ranges":[{"start":0,"end":1,"bold":true},{"start":1,"end":4,"color":"#285BDD"}]}""");
+		((ObjectNode) patch.get("patch")).set("content", emoji);
+		JsonNode saved = owner.request("PATCH", elementPath, patch, 200, UUID.randomUUID().toString());
+		assertThat(saved.get("resource").get("content")).isEqualTo(emoji);
+		JsonNode stored = find(member.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation")
+			.get("slides").get(1).get("elements"), saved.get("resource"));
+		assertThat(stored.get("content")).isEqualTo(emoji);
+		assertThat(ContractSchemas.validate("document.schema.json#/$defs/Element", stored.toString())).isEmpty();
+		List<Map<String, String>> events = messages(member.lines("/projects/" + project + "/events",
+				Map.of("Last-Event-ID", cursor)), saved.get("eventId").asString());
+		JsonNode event = json.readTree(events.stream().filter(m -> m.get("id").equals(saved.get("eventId").asString()))
+			.findFirst().orElseThrow().get("data"));
+		assertThat(event.get("payload").get("resource").get("content")).isEqualTo(emoji);
+
+		// 글 밖, 겹침, 뒤집힌 순서, 빈 구간, 서식 없음, 틀린 값과 모르는 키는 받지 않는다
+		String many = "가".repeat(402);
+		StringBuilder limit = new StringBuilder();
+		for (int i = 0; i < 201; i++) {
+			limit.append(i == 0 ? "" : ",").append("{\"start\":").append(i * 2).append(",\"end\":").append(i * 2 + 1)
+				.append(",\"bold\":true}");
+		}
+		patch = shapePatch(saved.get("resource"));
+		for (String bad : List.of("[{\"start\":0,\"end\":5,\"bold\":true}]", "[{\"start\":-1,\"end\":2,\"bold\":true}]",
+				"[{\"start\":0,\"end\":3,\"bold\":true},{\"start\":2,\"end\":4,\"bold\":true}]",
+				"[{\"start\":2,\"end\":4,\"bold\":true},{\"start\":0,\"end\":2,\"bold\":true}]",
+				"[{\"start\":1,\"end\":1,\"bold\":true}]", "[{\"start\":0,\"end\":2}]",
+				"[{\"start\":0,\"end\":2,\"bold\":\"true\"}]", "[{\"start\":0,\"end\":2,\"color\":\"red\"}]",
+				"[{\"start\":0,\"end\":2,\"bold\":true,\"size\":20}]", "[{\"start\":0.5,\"end\":2,\"bold\":true}]",
+				"{\"start\":0,\"end\":2,\"bold\":true}")) {
+			patch.put("clientMutationId", UUID.randomUUID().toString());
+			((ObjectNode) patch.get("patch")).set("content", json.readTree("{\"text\":\"😀😀\",\"ranges\":" + bad + "}"));
+			assertThat(owner.request("PATCH", elementPath, patch, 422, UUID.randomUUID().toString()).get("error").get("code")
+				.asString()).isEqualTo("VALIDATION_FAILED");
+		}
+		patch.put("clientMutationId", UUID.randomUUID().toString());
+		((ObjectNode) patch.get("patch")).set("content", json.readTree("{\"text\":\"" + many + "\",\"ranges\":[" + limit + "]}"));
+		owner.request("PATCH", elementPath, patch, 422, UUID.randomUUID().toString());
+		for (String bad : List.of("\"list\":\"dash\"", "\"verticalAlign\":\"center\"", "\"letterSpacing\":-0.3",
+				"\"letterSpacing\":2.1", "\"italic\":\"yes\"", "\"strike\":1")) {
+			ObjectNode style = ((ObjectNode) element.get("style")).deepCopy();
+			style.setAll((ObjectNode) json.readTree("{" + bad + "}"));
+			patch.put("clientMutationId", UUID.randomUUID().toString());
+			patch.set("patch", json.createObjectNode().set("style", style));
+			owner.request("PATCH", elementPath, patch, 422, UUID.randomUUID().toString());
+		}
+		assertThat(find(member.get("/projects/" + project + "/sync-snapshot?scope=editor").get("presentation")
+			.get("slides").get(1).get("elements"), saved.get("resource")).get("content")).isEqualTo(emoji);
+
+		// 200개까지는 받고 ranges 없이 글만 보내면 구간이 사라진다
+		limit.setLength(limit.lastIndexOf(",{"));
+		patch.put("clientMutationId", UUID.randomUUID().toString());
+		patch.set("patch", json.createObjectNode().set("content",
+				json.readTree("{\"text\":\"" + many + "\",\"ranges\":[" + limit + "]}")));
+		JsonNode full = owner.request("PATCH", elementPath, patch, 200, UUID.randomUUID().toString());
+		assertThat(full.get("resource").get("content").get("ranges")).hasSize(200);
+		patch = shapePatch(full.get("resource"));
+		((ObjectNode) patch.get("patch")).set("content", json.readTree("{\"text\":\"글만 바꿈\"}"));
+		JsonNode plain = owner.request("PATCH", elementPath, patch, 200, UUID.randomUUID().toString());
+		assertThat(plain.get("resource").get("content").has("ranges")).isFalse();
+	}
+
 	private ObjectNode shapeElement(String content, String style) throws Exception {
 		ObjectNode body = json.createObjectNode();
 		body.put("generation", 1);
