@@ -173,7 +173,8 @@ class PresentationExportHttpTests extends HttpIntegrationSupport {
 		add(owner, slide, "shape", "{\"shape\":\"rect\"}", "{\"fill\":\"#285BDD\",\"stroke\":\"#141820\",\"strokeWidth\":2,"
 				+ "\"cornerRadius\":12,\"gradient\":{\"startColor\":\"#285BDD\",\"endColor\":\"#E8611F\",\"angle\":90}}");
 		add(owner, slide, "shape", "{\"shape\":\"ellipse\"}", "{\"fill\":\"#285BDD\",\"stroke\":\"#141820\",\"strokeWidth\":2}");
-		add(owner, slide, "image", "{\"fileObjectId\":\"" + png + "\",\"alt\":\"막대 그림\",\"crop\":{\"x\":0.1,\"y\":0.2,\"width\":0.5,\"height\":0.6}}", "{}");
+		// 식별자는 저장할 때 소문자로 바뀌지 않아 대문자로 적힌 문서도 그림을 찾아야 한다
+		add(owner, slide, "image", "{\"fileObjectId\":\"" + png.toUpperCase() + "\",\"alt\":\"막대 그림\",\"crop\":{\"x\":0.1,\"y\":0.2,\"width\":0.5,\"height\":0.6}}", "{}");
 		String webp = image(owner, project, "image/webp", HexFormat.of().parseHex(
 				"524946461a000000574542505650384c0d0000002f00000010071011118888fe0700"));
 		add(owner, slide, "image", "{\"fileObjectId\":\"" + webp + "\",\"alt\":\"점\"}", "{}");
