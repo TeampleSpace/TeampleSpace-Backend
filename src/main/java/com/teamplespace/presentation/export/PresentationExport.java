@@ -1,5 +1,8 @@
 package com.teamplespace.presentation.export;
 
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.awt.image.WritableRaster;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -18,9 +21,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
 
 import org.apache.poi.sl.usermodel.PictureData.PictureType;
 import org.springframework.beans.factory.annotation.Value;
@@ -45,10 +52,13 @@ public class PresentationExport {
 	private static final Map<String, String> TYPES = Map.of("pptx",
 			"application/vnd.openxmlformats-officedocument.presentationml.presentation", "pdf", "application/pdf");
 
+	// 바꾼 JPEG의 화질. 0.9면 눈으로 원본과 구별하기 어렵다
+	static final float JPEG_QUALITY = 0.9f;
+
 	// 풀어야 하는 이미지는 WebP뿐이다. 푸는 도중에는 멈출 수 없어 한 장의 시간을 픽셀 수로 막는다. 4K 화면 크기까지 받는다
 	static final long WEBP_PIXELS_MAX = 4096L * 2048;
 
-	// PowerPoint가 그대로 받는 형식은 풀지 않고 원본을 넣는다. WebP는 풀어서 PNG로 바꾼다
+	// PowerPoint가 그대로 받는 형식은 풀지 않고 원본을 넣는다. WebP는 풀어서 투명한 부분이 없으면 JPEG, 있으면 PNG로 바꾼다
 	private static final Map<String, PictureType> PICTURES = Map.of("image/png", PictureType.PNG, "image/jpeg",
 			PictureType.JPEG, "image/gif", PictureType.GIF);
 
@@ -261,8 +271,8 @@ public class PresentationExport {
 	// 올린 이미지는 믿지 않는다. 크기만 먼저 읽고 깨졌으면 null이다. WebP만 풀고 픽셀이 너무 많으면 풀지 않는다
 	static PptxExport.Image read(UploadService.StoredFile file) {
 		boolean webp = "image/webp".equals(file.mimeType());
-		PictureType type = webp ? PictureType.PNG : PICTURES.get(file.mimeType());
-		if (type == null || !Files.isRegularFile(file.path())) {
+		PictureType type = PICTURES.get(file.mimeType());
+		if ((type == null && !webp) || !Files.isRegularFile(file.path())) {
 			return null;
 		}
 		try {
@@ -283,9 +293,7 @@ public class PresentationExport {
 						return null;
 					}
 					// 움직이는 WebP는 첫 장면만 들어간다
-					ByteArrayOutputStream png = new ByteArrayOutputStream();
-					ImageIO.write(reader.read(0), "png", png);
-					return new PptxExport.Image(png.toByteArray(), type);
+					return converted(reader.read(0));
 				}
 				finally {
 					reader.dispose();
@@ -295,6 +303,53 @@ public class PresentationExport {
 		catch (IOException | RuntimeException unreadable) {
 			return null;
 		}
+	}
+
+	// 사진은 PNG로 바꾸면 원본보다 훨씬 커져 투명한 부분이 없으면 JPEG로 담는다
+	private static PptxExport.Image converted(BufferedImage image) throws IOException {
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		if (transparent(image)) {
+			ImageIO.write(image, "png", out);
+			return new PptxExport.Image(out.toByteArray(), PictureType.PNG);
+		}
+		BufferedImage rgb = image;
+		if (image.getColorModel().hasAlpha()) {
+			// JPEG는 알파 채널을 받지 못해 RGB로 옮긴다
+			rgb = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_RGB);
+			Graphics2D graphics = rgb.createGraphics();
+			graphics.drawImage(image, 0, 0, null);
+			graphics.dispose();
+		}
+		ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+		try (ImageOutputStream stream = ImageIO.createImageOutputStream(out)) {
+			ImageWriteParam param = writer.getDefaultWriteParam();
+			param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+			param.setCompressionQuality(JPEG_QUALITY);
+			writer.setOutput(stream);
+			writer.write(null, new IIOImage(rgb, null, null), param);
+		}
+		finally {
+			writer.dispose();
+		}
+		return new PptxExport.Image(out.toByteArray(), PictureType.JPEG);
+	}
+
+	private static boolean transparent(BufferedImage image) {
+		WritableRaster alpha = image.getAlphaRaster();
+		if (alpha == null) {
+			return false;
+		}
+		int max = (1 << image.getColorModel().getComponentSize(image.getColorModel().getNumComponents() - 1)) - 1;
+		int[] row = new int[alpha.getWidth()];
+		for (int y = 0; y < alpha.getHeight(); y++) {
+			alpha.getPixels(0, y, alpha.getWidth(), 1, row);
+			for (int value : row) {
+				if (value != max) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	// 파일 이름에 쓸 수 없는 글자를 바꾸고 비면 기본 이름을 쓴다
