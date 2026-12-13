@@ -1,0 +1,11 @@
+{
+  "generation": 1,
+  "clientMutationId": "mut_01JD40A4SL",
+  "patch": {
+    "background": {
+      "type": "image",
+      "fileObjectId": "0193a000-0000-7000-8000-0000000000c1",
+      "fit": "contain"
+    }
+  }
+}

@@ -5,6 +5,18 @@
 
 지금의 기준 커밋은 `4e88078`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
 
+## 2026-12-14 슬라이드 배경
+
+기준 커밋은 `BASE`다.
+
+- 슬라이드에 선택 항목 `background`를 더했다. 단색 `{ type: "color", color }`, 그라디언트 `{ type: "gradient", startColor, endColor, angle }`(도형의 `gradient`와 같은 규칙), 이미지 `{ type: "image", fileObjectId, url, fit? }` 가운데 하나다. `fit`은 `cover` 또는 `contain`이고 없으면 `cover`로 본다. 정하지 않은 슬라이드에는 항목이 없어 기존 발표의 응답은 그대로다
+- 슬라이드 수정 `PATCH /v1/slides/{slideId}`를 더했다. `Idempotency-Key`가 필수이고 본문은 `{ generation, clientMutationId, patch: { background } }`다. `background`가 null이면 지운다. `patch`에 `background`가 없거나 다른 키가 있으면 `VALIDATION_FAILED`(422)다
+- 세대만 비교하고 슬라이드 버전은 비교하지 않아 마지막 저장이 이긴다. 세대가 다르거나 지운 슬라이드면 `VERSION_CONFLICT`(409)다. 저장하면 `slideVersion`과 `presentationVersion`이 1씩 오르고 같은 값을 다시 저장해도 오른다
+- 이미지 배경은 요소 이미지와 같이 그 프로젝트의 PNG, JPEG, WebP 파일만 되고 그 밖은 `VALIDATION_FAILED`다. `url`은 서버가 요소 이미지와 같은 주소로 붙이고 요청에 넣으면 `VALIDATION_FAILED`다. 모르는 키와 모르는 `type`도 같다
+- 응답은 `MutationResponse`이고 `background`(지웠으면 null), `slideVersion`, `presentationVersion`, `generation`, `clientMutationId`, `eventId`를 담는다
+- 이벤트 종류 `slide.updated`를 더했다. `resourceId`가 슬라이드, `resourceVersion`이 새 슬라이드 버전이고 `presentationVersion`과 `generation`을 싣는다. `payload`는 응답에서 `clientMutationId`와 `eventId`를 뺀 같은 값이다. 변경 이력에는 남지 않는다
+- 스키마 `SlideBackground`, `ColorBackground`, `GradientBackground`, `ImageBackground`(문서), `SlideUpdateRequest`(API)를 추가하고 `Slide`, `DocumentChange`, `Event`, `EventType`을 고쳤다. 예제 `slide-update-request.json`, `slide-update-request-clear.json`, `invalid/slide-update-request-with-url.json`, `slide-update-response.json`, `event-slide-updated.json`을 추가했다
+
 ## 2026-12-14 자료 댓글의 글 위치와 해결
 
 기준 커밋은 `1bfc0a5`다.
