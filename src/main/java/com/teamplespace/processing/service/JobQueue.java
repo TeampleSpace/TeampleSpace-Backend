@@ -654,6 +654,9 @@ public class JobQueue {
 				research.set("threadId", conversation.get("threadId"));
 				research.set("followUpJobId", conversation.get("previousJobId"));
 			}
+			if (snapshot.path("quote").isObject()) {
+				research.set("quote", snapshot.get("quote"));
+			}
 			if (result instanceof ObjectNode object) {
 				for (String key : List.of("appliedMaterialId", "applicationConflict")) {
 					if (object.has(key)) {

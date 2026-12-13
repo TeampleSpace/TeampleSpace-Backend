@@ -30,6 +30,7 @@ public class MaterialResearch implements JobHandler {
 	static final String THREAD = "research_thread";
 	private static final String PROMPT_VERSION = "material-research-v1";
 	static final int TOPIC_MAX = 200;
+	static final int QUOTE_MAX = 1000;
 	// 사용자 한 명이 한 시간에 요청할 수 있는 조사 수
 	private static final int HOURLY_LIMIT = 20;
 	// 이어 묻는 조사에 맥락으로 보내는 앞선 질문과 답변의 수와 답변 길이
@@ -86,18 +87,28 @@ public class MaterialResearch implements JobHandler {
 			throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE);
 		}
 		String topic = topic(body);
+		ObjectNode quote = quote(projectId, body);
+		// 인용을 뺀 나머지는 인용 없는 요청과 같은 규칙으로 본다
+		JsonNode rest = body;
+		if (quote != null) {
+			rest = body.deepCopy();
+			((ObjectNode) rest).remove("quote");
+		}
 		auth.rateLimit("research:" + actor, HOURLY_LIMIT, 3600);
 		var snapshot = json.createObjectNode();
 		snapshot.set("input", json.valueToTree(new Input(topic, provider.model(), PROMPT_VERSION)));
+		if (quote != null) {
+			snapshot.set("quote", quote);
+		}
 		UUID thread = null;
-		if (body.has("followUpJobId")) {
-			if (body.size() != 2) throw new ApiException(ErrorCode.VALIDATION_FAILED);
-			var conversation = conversation(projectId, actor, body.get("followUpJobId"));
+		if (rest.has("followUpJobId")) {
+			if (rest.size() != 2) throw new ApiException(ErrorCode.VALIDATION_FAILED);
+			var conversation = conversation(projectId, actor, rest.get("followUpJobId"));
 			snapshot.set("conversation", conversation);
 			thread = UUID.fromString(conversation.get("threadId").asString());
 		}
 		else {
-			var target = applications.target(projectId, actor, body);
+			var target = applications.target(projectId, actor, rest);
 			if (target != null) {
 				snapshot.set("target", json.valueToTree(target));
 			}
@@ -119,6 +130,8 @@ public class MaterialResearch implements JobHandler {
 	public Object execute(JobQueue.Job job) {
 		Input input = input(job);
 		requireMember(job);
+		String quote = job.input().path("quote").path("text").asString("");
+		quote = quote.isEmpty() ? null : quote;
 		JsonNode conversation = job.input().path("conversation");
 		if (conversation.isObject()) {
 			JsonNode previous = jdbc.sql("""
@@ -126,14 +139,14 @@ public class MaterialResearch implements JobHandler {
 					WHERE project_id = UUID_TO_BIN(?) AND id = UUID_TO_BIN(?) AND type = ? AND result_ref IS NOT NULL
 					""").params(job.projectId().toString(), conversation.path("previousJobId").asString(""), TYPE)
 				.query(String.class).optional().map(text -> json.readTree(text)).orElse(null);
-			var intent = previous == null ? null : provider.intent(input.model(), input.topic(),
+			var intent = previous == null ? null : provider.intent(input.model(), input.topic(), quote,
 					previous.path("markdown").asString(""), previous.path("sources").size());
 			if (intent != null && !"research".equals(intent.action())) {
 				return new Reply(intent, previous);
 			}
 		}
 		var context = applications.context(job);
-		var result = provider.research(input.model(), input.topic(), context, conversation.get("turns"));
+		var result = provider.research(input.model(), input.topic(), quote, context, conversation.get("turns"));
 		// 기존 자료에 반영하는 조사는 이미지를 담지 않는다
 		return new OpenAiResearchClient.Result(result.markdown(), result.sources(),
 				context == null ? images.verify(job.projectId(), result.images()) : List.of());
@@ -238,7 +251,11 @@ public class MaterialResearch implements JobHandler {
 			answer = answer.substring(0, answer.offsetByCodePoints(0, TURN_TEXT_MAX));
 		}
 		String topic = snapshot.path("input").path("topic").asString("");
-		turns.addObject().put("topic", topic).put("answer", answer);
+		var turn = turns.addObject().put("topic", topic);
+		if (snapshot.path("quote").isObject()) {
+			turn.put("quote", snapshot.path("quote").path("text").asString(""));
+		}
+		turn.put("answer", answer);
 		while (turns.size() > TURNS_MAX) turns.remove(0);
 		// 저장이나 다시 쓰기 결과에 이어 물으면 그 전에 조사한 질문을 제목 후보로 물려받는다
 		String action = result.path("action").asString("research");
@@ -249,6 +266,35 @@ public class MaterialResearch implements JobHandler {
 			.put("subject", subject);
 		conversation.set("turns", turns);
 		return conversation;
+	}
+
+	// 자료에서 고른 글. 이 프로젝트에서 지우지 않은 자료만 인용할 수 있고 글이 자료에 있는지는 보지 않는다
+	private ObjectNode quote(UUID projectId, JsonNode body) {
+		if (!body.has("quote")) {
+			return null;
+		}
+		JsonNode value = body.get("quote");
+		String text = value.path("text").isString() ? value.path("text").asString().strip() : "";
+		UUID material = null;
+		try {
+			material = UUID.fromString(value.path("materialId").asString(""));
+			if (!material.toString().equalsIgnoreCase(value.path("materialId").asString())) material = null;
+		}
+		catch (IllegalArgumentException ex) {
+			// 아래에서 거절한다
+		}
+		if (!value.isObject() || value.size() != 2 || material == null || text.isEmpty()
+				|| text.codePointCount(0, text.length()) > QUOTE_MAX) {
+			throw ApiException.field(ErrorCode.VALIDATION_FAILED, "quote", "INVALID_QUOTE",
+					"인용할 글을 " + QUOTE_MAX + "자 안으로 골라 주세요.");
+		}
+		boolean found = jdbc.sql("""
+				SELECT 1 FROM materials WHERE id = UUID_TO_BIN(?) AND project_id = UUID_TO_BIN(?) AND deleted_at IS NULL
+				""").params(material.toString(), projectId.toString()).query(Integer.class).optional().isPresent();
+		if (!found) {
+			throw new ApiException(ErrorCode.NOT_FOUND);
+		}
+		return json.createObjectNode().put("materialId", material.toString()).put("text", text);
 	}
 
 	private static String topic(JsonNode body) {
