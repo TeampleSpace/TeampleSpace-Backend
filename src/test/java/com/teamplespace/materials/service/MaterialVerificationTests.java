@@ -33,6 +33,27 @@ class MaterialVerificationTests {
 	@Test
 	void appendedResearchPairsEachSectionWithItsOwnSourceList() {
 		String markdown = """
+				- 처음 조사한 사실이다[1]
+
+				## 출처
+
+				1. [처음](<https://example.com/first>)
+
+				- 이어 조사한 사실이다[1]
+
+				## 출처
+
+				1. [이어서](<https://example.com/second>)
+				""";
+		assertThat(MaterialVerification.claims(markdown)).containsExactly(
+				new MaterialVerification.Claim("처음 조사한 사실이다", "https://example.com/first"),
+				new MaterialVerification.Claim("이어 조사한 사실이다", "https://example.com/second"));
+	}
+
+	// 안내 문장을 첫 줄에 넣던 예전 조사 문서도 구간을 출처 목록으로 나눠 그대로 대조한다
+	@Test
+	void olderResearchWithTheAiNoticeLineStillPairsSources() {
+		String markdown = """
 				> AI 자료 조사로 정리한 내용이에요. 출처에서 사실을 확인해 주세요.
 
 				- 처음 조사한 사실이다[1]
