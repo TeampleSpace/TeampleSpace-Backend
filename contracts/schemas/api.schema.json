@@ -123,6 +123,41 @@
         "layoutId": { "type": ["string", "null"], "maxLength": 64 }
       }
     },
+    "SlideUpdateRequest": {
+      "description": "슬라이드 수정 요청 본문. Idempotency-Key 헤더가 필수다. 세대만 확인하고 슬라이드 버전은 확인하지 않아 마지막 저장이 이긴다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "clientMutationId", "patch"],
+      "properties": {
+        "generation": { "$ref": "#/$defs/Version" },
+        "clientMutationId": { "$ref": "#/$defs/ClientMutationId" },
+        "patch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["background"],
+          "properties": {
+            "background": {
+              "description": "null이면 배경을 지운다. 이미지의 url은 서버가 정하므로 보내지 않는다",
+              "anyOf": [
+                { "$ref": "document.schema.json#/$defs/ColorBackground" },
+                { "$ref": "document.schema.json#/$defs/GradientBackground" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["type", "fileObjectId"],
+                  "properties": {
+                    "type": { "const": "image" },
+                    "fileObjectId": { "$ref": "#/$defs/Uuid" },
+                    "fit": { "description": "없으면 cover", "enum": ["cover", "contain"] }
+                  }
+                },
+                { "type": "null" }
+              ]
+            }
+          }
+        }
+      }
+    },
     "SlideDeleteRequest": {
       "description": "슬라이드 삭제 요청 본문. Idempotency-Key 헤더가 필수다",
       "type": "object",
@@ -218,6 +253,10 @@
         "orderVersion": { "$ref": "#/$defs/Version" },
         "generation": { "$ref": "#/$defs/Version" },
         "changeId": { "$ref": "#/$defs/Uuid" },
+        "background": {
+          "description": "슬라이드 수정 뒤의 배경. 지웠으면 null이다",
+          "anyOf": [{ "$ref": "document.schema.json#/$defs/SlideBackground" }, { "type": "null" }]
+        },
         "slideIds": {
           "description": "슬라이드 추가, 삭제, 순서 변경 뒤의 전체 순서",
           "type": "array",
@@ -229,7 +268,8 @@
       "anyOf": [
         { "required": ["resource"] },
         { "required": ["tombstone"] },
-        { "required": ["slideIds"] }
+        { "required": ["slideIds"] },
+        { "required": ["background", "slideVersion"] }
       ]
     },
     "Tombstone": {
@@ -366,6 +406,14 @@
           "then": { "properties": { "payload": { "$ref": "#/$defs/DocumentChange" } } }
         },
         {
+          "description": "슬라이드 수정은 resourceId가 슬라이드, resourceVersion이 새 슬라이드 버전이다",
+          "if": { "properties": { "type": { "const": "slide.updated" } } },
+          "then": {
+            "required": ["resourceId", "resourceVersion"],
+            "properties": { "payload": { "$ref": "#/$defs/DocumentChange", "required": ["background", "slideVersion"] } }
+          }
+        },
+        {
           "description": "문서 버전을 올리는 이벤트는 문서 버전과 세대를 싣는다. 클라이언트가 빠진 변경을 알아채는 기준이다",
           "if": {
             "properties": {
@@ -375,6 +423,7 @@
                   "element.deleted",
                   "slide.created",
                   "slide.deleted",
+                  "slide.updated",
                   "slide.order.updated",
                   "presentation.replaced"
                 ]
@@ -419,6 +468,7 @@
         "presentation.replaced",
         "slide.created",
         "slide.deleted",
+        "slide.updated",
         "slide.order.updated",
         "element.updated",
         "element.deleted",

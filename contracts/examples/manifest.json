@@ -665,6 +665,31 @@
     "valid": true
   },
   {
+    "example": "slide-update-request.json",
+    "schema": "api.schema.json#/$defs/SlideUpdateRequest",
+    "valid": true
+  },
+  {
+    "example": "slide-update-request-clear.json",
+    "schema": "api.schema.json#/$defs/SlideUpdateRequest",
+    "valid": true
+  },
+  {
+    "example": "invalid/slide-update-request-with-url.json",
+    "schema": "api.schema.json#/$defs/SlideUpdateRequest",
+    "valid": false
+  },
+  {
+    "example": "slide-update-response.json",
+    "schema": "api.schema.json#/$defs/MutationResponse",
+    "valid": true
+  },
+  {
+    "example": "event-slide-updated.json",
+    "schema": "api.schema.json#/$defs/Event",
+    "valid": true
+  },
+  {
     "example": "slide-order-request.json",
     "schema": "api.schema.json#/$defs/SlideOrderRequest",
     "valid": true

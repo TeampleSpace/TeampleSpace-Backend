@@ -3,7 +3,19 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `ca19391`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `a31bd44`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-14 슬라이드 배경
+
+기준 커밋은 `f44fbd1`다.
+
+- 슬라이드에 선택 항목 `background`를 더했다. 단색 `{ type: "color", color }`, 그라디언트 `{ type: "gradient", startColor, endColor, angle }`(도형의 `gradient`와 같은 규칙), 이미지 `{ type: "image", fileObjectId, url, fit? }` 가운데 하나다. `fit`은 `cover` 또는 `contain`이고 없으면 `cover`로 본다. 정하지 않은 슬라이드에는 항목이 없어 기존 발표의 응답은 그대로다
+- 슬라이드 수정 `PATCH /v1/slides/{slideId}`를 더했다. `Idempotency-Key`가 필수이고 본문은 `{ generation, clientMutationId, patch: { background } }`다. `background`가 null이면 지운다. `patch`에 `background`가 없거나 다른 키가 있으면 `VALIDATION_FAILED`(422)다
+- 세대만 비교하고 슬라이드 버전은 비교하지 않아 마지막 저장이 이긴다. 세대가 다르거나 지운 슬라이드면 `VERSION_CONFLICT`(409)다. 저장하면 `slideVersion`과 `presentationVersion`이 1씩 오르고 같은 값을 다시 저장해도 오른다
+- 이미지 배경은 요소 이미지와 같이 그 프로젝트의 PNG, JPEG, WebP 파일만 되고 그 밖은 `VALIDATION_FAILED`다. `url`은 서버가 요소 이미지와 같은 주소로 붙이고 요청에 넣으면 `VALIDATION_FAILED`다. 모르는 키와 모르는 `type`도 같다
+- 응답은 `MutationResponse`이고 `background`(지웠으면 null), `slideVersion`, `presentationVersion`, `generation`, `clientMutationId`, `eventId`를 담는다
+- 이벤트 종류 `slide.updated`를 더했다. `resourceId`가 슬라이드, `resourceVersion`이 새 슬라이드 버전이고 `presentationVersion`과 `generation`을 싣는다. `payload`는 응답에서 `clientMutationId`와 `eventId`를 뺀 같은 값이다. 변경 이력에는 남지 않는다
+- 스키마 `SlideBackground`, `ColorBackground`, `GradientBackground`, `ImageBackground`(문서), `SlideUpdateRequest`(API)를 추가하고 `Slide`, `DocumentChange`, `Event`, `EventType`을 고쳤다. 예제 `slide-update-request.json`, `slide-update-request-clear.json`, `invalid/slide-update-request-with-url.json`, `slide-update-response.json`, `event-slide-updated.json`을 추가했다
 
 ## 2026-12-14 도형 종류와 선 모양
 
