@@ -74,6 +74,9 @@ class PdfExportTests {
 			if (id.equals(BROKEN)) {
 				return new byte[] { (byte) 0x89, 'P', 'N', 'G', 1, 2, 3 };
 			}
+			if (id.getMostSignificantBits() == 5) {
+				return many();
+			}
 			return id.equals(HUGE) ? huge() : null;
 		}
 		catch (Exception ex) {
@@ -86,6 +89,18 @@ class PdfExportTests {
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
 		ImageIO.write(new BufferedImage(7000, 6000, BufferedImage.TYPE_BYTE_BINARY), "png", out);
 		return out.toByteArray();
+	}
+
+	static byte[] many;
+
+	// 상한 바로 아래 3968만 픽셀 PNG. 파일은 작아도 풀 때는 픽셀 수만큼 일한다
+	static synchronized byte[] many() throws Exception {
+		if (many == null) {
+			ByteArrayOutputStream out = new ByteArrayOutputStream();
+			ImageIO.write(new BufferedImage(6400, 6200, BufferedImage.TYPE_BYTE_BINARY), "png", out);
+			many = out.toByteArray();
+		}
+		return many;
 	}
 
 	static ObjectNode presentation(ObjectNode... slides) throws Exception {
@@ -281,6 +296,19 @@ class PdfExportTests {
 		try (PDDocument pdf = open(export(presentation))) {
 			assertThat(images(pdf.getPage(0))).isEqualTo(2);
 			assertThat(count(squeezed(text(pdf, 1)), MISSING_IMAGE)).isEqualTo(3);
+		}
+	}
+
+	// 한 번에 풀어 담는 픽셀 합이 상한을 넘으면 뒤의 이미지는 자리 표시가 된다
+	@Test
+	void imagesPastTheDecodedPixelBudgetBecomePlaceholders() throws Exception {
+		List<ObjectNode> pictures = new ArrayList<>();
+		for (int i = 0; i < 11; i++) {
+			pictures.add(at(picture(new UUID(5, i)), i * 100, 0));
+		}
+		try (PDDocument pdf = open(export(presentation(slide(pictures.toArray(ObjectNode[]::new)))))) {
+			assertThat(images(pdf.getPage(0))).isEqualTo(10);
+			assertThat(count(squeezed(text(pdf, 1)), MISSING_IMAGE)).isEqualTo(1);
 		}
 	}
 
