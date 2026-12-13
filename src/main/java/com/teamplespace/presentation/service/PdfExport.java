@@ -65,6 +65,9 @@ public final class PdfExport {
 	// 풀어서 담는 PNG와 WebP의 픽셀 상한. 상한 근처 PNG 열 장이 든 가장 큰 문서가 힙 400MB에서 끝나고 한 장을 줄여 담는 데 0.3초쯤 걸린다
 	static final long IMAGE_PIXELS_MAX = 40_000_000;
 
+	// 한 번의 내보내기에서 풀어 담는 픽셀의 합 상한. 파일 크기 합으로는 푸는 시간이 묶이지 않아 따로 둔다
+	static final long DECODED_PIXELS_MAX = 400_000_000;
+
 	// ponytail: 풀어서 담는 이미지는 긴 변을 슬라이드 폭의 두 배로 줄여 읽는다. 인쇄 품질이 모자라면 올린다
 	private static final int IMAGE_SIDE_MAX = 2560;
 
@@ -85,6 +88,8 @@ public final class PdfExport {
 	private final Font[] fonts = new Font[WEIGHTS.length];
 
 	private final Map<UUID, Optional<PDImageXObject>> pictures = new HashMap<>();
+
+	private long decoded;
 
 	private PDPageContentStream out;
 
@@ -327,7 +332,7 @@ public final class PdfExport {
 	}
 
 	// 가로와 세로를 먼저 읽어 상한을 넘으면 풀지 않는다. 움직이는 이미지는 첫 장면만 읽는다
-	private static BufferedImage read(byte[] bytes) throws IOException {
+	private BufferedImage read(byte[] bytes) throws IOException {
 		try (ImageInputStream stream = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
 			Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
 			if (!readers.hasNext()) {
@@ -338,9 +343,11 @@ public final class PdfExport {
 				reader.setInput(stream);
 				int width = reader.getWidth(0);
 				int height = reader.getHeight(0);
-				if ((long) width * height > IMAGE_PIXELS_MAX) {
+				long pixels = (long) width * height;
+				if (pixels > IMAGE_PIXELS_MAX || decoded + pixels > DECODED_PIXELS_MAX) {
 					return null;
 				}
+				decoded += pixels;
 				int step = Math.max(1, Math.ceilDiv(Math.max(width, height), IMAGE_SIDE_MAX));
 				ImageReadParam parameters = reader.getDefaultReadParam();
 				parameters.setSourceSubsampling(step, step, 0, 0);
