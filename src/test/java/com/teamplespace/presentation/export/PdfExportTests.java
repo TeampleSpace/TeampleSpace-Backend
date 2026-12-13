@@ -159,7 +159,7 @@ class PdfExportTests {
 
 	static byte[] export(ObjectNode presentation) throws Exception {
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
-		PdfExport.write(presentation, PdfExportTests::image, out);
+		PdfExport.write(presentation, id -> image(UUID.fromString(id)), out);
 		return out.toByteArray();
 	}
 

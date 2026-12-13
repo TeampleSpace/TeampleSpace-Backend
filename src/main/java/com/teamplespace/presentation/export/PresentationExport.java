@@ -120,7 +120,7 @@ public class PresentationExport {
 			case "pptx" -> PptxExport.write(presentation, images, out);
 			// PDF도 PPTX에 넣을 바이트를 그대로 받는다. WebP는 이미 바뀌어 있고 상한과 예산도 같이 걸린다
 			case "pdf" -> PdfExport.write(presentation, id -> {
-				PptxExport.Image image = images.get(id.toString());
+				PptxExport.Image image = images.get(id);
 				return image == null ? null : image.bytes();
 			}, out);
 			default -> throw new IllegalArgumentException(format);

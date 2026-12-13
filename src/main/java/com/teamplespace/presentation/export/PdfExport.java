@@ -12,7 +12,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.function.Function;
 
 import javax.imageio.ImageIO;
@@ -79,24 +78,24 @@ final class PdfExport {
 
 	private final PDDocument pdf;
 
-	private final Function<UUID, byte[]> images;
+	private final Function<String, byte[]> images;
 
 	private final Font[] fonts = new Font[WEIGHTS.length];
 
-	private final Map<UUID, Optional<PDImageXObject>> pictures = new HashMap<>();
+	private final Map<String, Optional<PDImageXObject>> pictures = new HashMap<>();
 
 	private long decoded;
 
 	private PDPageContentStream out;
 
-	private PdfExport(PDDocument pdf, Function<UUID, byte[]> images) {
+	private PdfExport(PDDocument pdf, Function<String, byte[]> images) {
 		this.pdf = pdf;
 		this.images = images;
 	}
 
-	// images는 파일 식별자로 원본 바이트를 돌려주고 없으면 null을 돌려준다
+	// images는 문서에 적힌 파일 식별자 문자열로 원본 바이트를 돌려주고 없으면 null을 돌려준다
 	// 모든 쪽을 다 그린 뒤에 output에 쓰기 시작하므로 그리다 실패하면 output은 비어 있다
-	static void write(JsonNode presentation, Function<UUID, byte[]> images, OutputStream output)
+	static void write(JsonNode presentation, Function<String, byte[]> images, OutputStream output)
 			throws IOException {
 		// 큰 이미지가 힙에 쌓이지 않게 PDF 조각을 임시 파일에 둔다
 		try (PDDocument pdf = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
@@ -305,8 +304,7 @@ final class PdfExport {
 	}
 
 	private PDImageXObject picture(JsonNode fileObjectId) {
-		UUID id = UUID.fromString(fileObjectId.asString());
-		return pictures.computeIfAbsent(id, key -> Optional.ofNullable(load(images.apply(key)))).orElse(null);
+		return pictures.computeIfAbsent(fileObjectId.asString(), key -> Optional.ofNullable(load(images.apply(key)))).orElse(null);
 	}
 
 	// 없거나 읽지 못하거나 너무 큰 파일은 null로 돌려 자리 표시로 그린다
