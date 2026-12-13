@@ -152,7 +152,8 @@ class PptxExportTests {
 			XSLFAutoShape bubble = (XSLFAutoShape) shapes.get(5);
 			assertThat(bubble.getShapeType()).isEqualTo(ShapeType.WEDGE_ROUND_RECT_CALLOUT);
 			assertThat(bubble.getFlipHorizontal()).isTrue();
-			assertThat(bubble.getXmlObject().xmlText()).contains("name=\"adj3\"").contains("fmla=\"val 10000\"")
+			assertThat(bubble.getXmlObject().xmlText()).contains("name=\"adj1\"").contains("fmla=\"val -20833\"")
+				.contains("name=\"adj2\"").contains("fmla=\"val 62500\"").contains("name=\"adj3\"").contains("fmla=\"val 10000\"")
 				.contains("<a:alpha val=\"50196\"/>");
 			XSLFPictureShape image = (XSLFPictureShape) shapes.get(6);
 			assertThat(image.getFlipVertical()).isTrue();

@@ -244,7 +244,17 @@ final class PptxExport {
 			JsonNode geometry = element.get("geometry");
 			double shorter = Math.min(geometry.get("width").asDouble(), geometry.get("height").asDouble());
 			CTPresetGeometry2D preset = properties.getPrstGeom();
-			var guide = (preset.isSetAvLst() ? preset.getAvLst() : preset.addNewAvLst()).addNewGd();
+			var guides = preset.isSetAvLst() ? preset.getAvLst() : preset.addNewAvLst();
+			if (kind.equals("bubble")) {
+				// PowerPoint는 말풍선의 조정값이 일부만 있으면 파일을 복구하므로 꼬리 위치는 기본값으로 함께 적는다
+				var tailX = guides.addNewGd();
+				tailX.setName("adj1");
+				tailX.setFmla("val -20833");
+				var tailY = guides.addNewGd();
+				tailY.setName("adj2");
+				tailY.setFmla("val 62500");
+			}
+			var guide = guides.addNewGd();
 			guide.setName(kind.equals("bubble") ? "adj3" : "adj");
 			guide.setFmla("val " + Math.min(50000, Math.round(radius / shorter * 100000)));
 		}
