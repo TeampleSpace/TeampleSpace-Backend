@@ -196,6 +196,14 @@ class PptxExportTests {
 		assertThatThrownBy(() -> PresentationExport.requireParts(document, Set.of("a"), 50))
 			.isInstanceOf(ApiException.class);
 
+		// 표는 1에 칸 4개와 칸 글자 100자마다 1을 더한다
+		JsonNode table = json.readTree("""
+				{"slides":[{"elements":[{"type":"table","content":{"cells":[[{"text":"%s"},{"text":"%s"}],[{"text":"가"},{"text":""}]]}}]}]}
+				""".formatted("가".repeat(150), "나".repeat(99)));
+		PresentationExport.requireParts(table, Set.of(), 17);
+		assertThatThrownBy(() -> PresentationExport.requireParts(table, Set.of(), 16))
+			.isInstanceOf(ApiException.class);
+
 		// 빈 슬라이드도 한 장을 10으로 센다
 		JsonNode empty = json.readTree("{\"slides\":[" + String.join(",", java.util.Collections.nCopies(8, "{\"elements\":[]}")) + "]}");
 		PresentationExport.requireParts(empty, Set.of(), 80);
