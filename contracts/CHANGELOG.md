@@ -3,7 +3,20 @@
 계약이 바뀐 내용을 최근 것부터 적는다. 프론트엔드는 다시 복사할 때 자기가 복사했던 지점 이후의 항목을 본다.
 각 항목의 제목 아래에 그 변경이 머지된 main의 커밋을 적는다. 복사할 때 그 커밋을 프론트엔드의 계약 기록에 적는다.
 
-지금의 기준 커밋은 `4b6ffe8`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+지금의 기준 커밋은 `cebed9b`다. 스키마, 예제, 오류 목록이 마지막으로 바뀐 커밋이다.
+
+## 2026-12-14 슬라이드 차트 요소
+
+기준 커밋은 `cebed9b`다.
+
+- 요소 종류에 `chart`를 더했다. 요소 추가 요청의 종류에도 있다
+- `content`는 `ChartContent`다. 필수 `kind`(`bar`, `line`, `pie`), `categories`(1자에서 50자 글 1개에서 20개), `series`(1개에서 6개의 `ChartSeries`)와 선택 `title`(100자)이고 다른 키는 거절한다
+- `ChartSeries`는 `{ name, values }`다. `name`은 50자까지, `values`는 수 배열이고 길이가 `categories`와 같다. 값은 유한한 수이고 절댓값이 1조 미만이다. 글 길이는 글자 수로 센다
+- `pie`는 첫 계열만 그린다. 다른 계열도 받아 저장하지만 그리지 않는다. 첫 계열 값은 0 이상이고 모두 0이면 받은 뒤 빈 원으로 그린다
+- `style`은 `ChartStyle`이다. 필수 `fontFamily`, `fontSize`, `color`, `palette`(색 1개에서 12개), 선택 `showLegend`(없으면 true), `showValues`(없으면 false)와 공통 항목이다. `palette`는 계열 순서대로, `pie`는 항목 순서대로 쓰고 모자라면 처음부터 다시 쓴다
+- 맞지 않으면 추가와 수정 모두 `VALIDATION_FAILED`다. `kind`만 바꾸는 수정도 `content`를 통째로 보내고 그 안에서 판정한다
+- AI 슬라이드 수정과 발표 대본 생성은 차트의 글을 읽지 않는다. 발표 생성이 그리는 차트는 지금처럼 도형과 글상자다
+- 예제 `element-chart.json`과 잘못된 예제 `invalid/element-chart-palette-too-long.json`을 추가했다
 
 ## 2026-12-14 슬라이드 표 요소
 
