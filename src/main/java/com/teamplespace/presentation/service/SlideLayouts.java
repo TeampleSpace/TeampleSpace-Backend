@@ -3525,15 +3525,34 @@ final class SlideLayouts {
 		}
 	}
 
-	// 줄 수가 maxLines 안에 드는 가장 큰 글자 크기. 끝까지 안 맞으면 가장 작은 크기와 그때의 줄 수
+	// 줄 수가 maxLines 안에 들고 낱말을 자르지 않는 가장 큰 글자 크기. 자르지 않는 크기가 없으면 줄 수만 맞는 가장 큰 크기
+	// 끝까지 안 맞으면 가장 작은 크기와 그때의 줄 수
 	static Fit fit(String text, int width, int maxSize, int minSize, int maxLines, boolean bold, boolean wide) {
-		for (int size = maxSize; size > minSize; size--) {
+		Fit split = null;
+		for (int size = maxSize; size >= minSize; size--) {
 			int lines = lines(text, width, size, bold, wide);
-			if (lines <= maxLines) {
+			if (lines > maxLines) {
+				continue;
+			}
+			if (!splits(text, width, size, bold, wide)) {
 				return new Fit(size, lines);
 			}
+			if (split == null) {
+				split = new Fit(size, lines);
+			}
 		}
-		return new Fit(minSize, lines(text, width, minSize, bold, wide));
+		return split != null ? split : new Fit(minSize, lines(text, width, minSize, bold, wide));
+	}
+
+	// 한 줄보다 긴 낱말이 있어 글자 단위로 잘리는지
+	private static boolean splits(String text, int width, int size, boolean bold, boolean wide) {
+		double scale = size * (bold ? 1.04 : 1.0) * (wide ? 1.12 : 1.0);
+		for (String word : text.split("[ \n]")) {
+			if (word.codePoints().mapToDouble(cp -> em(cp) * scale).sum() > width * 0.96) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	static int lines(String text, int width, int size, boolean bold, boolean wide) {

@@ -378,6 +378,17 @@ class SlideLayoutsTests {
 	}
 
 	@Test
+	void shrinksBeforeSplittingALongKoreanWord() {
+		// 한 낱말이 좁은 칸보다 길면 글자를 자르기 전에 낱말이 들어가는 크기까지 줄인다
+		SlideLayouts.Fit fit = SlideLayouts.fit("자료구조는 데이터", 80, 23, 14, 2, false, false);
+		assertThat(fit.size()).isLessThan(23);
+		assertThat(SlideLayouts.wrap("자료구조는 데이터", 80, fit.size(), false, false)).startsWith("자료구조는");
+		// 가장 작은 크기에서도 안 들어갈 때만 자른다
+		SlideLayouts.Fit tiny = SlideLayouts.fit("자료구조는", 40, 23, 14, 3, false, false);
+		assertThat(tiny.lines()).isGreaterThan(1);
+	}
+
+	@Test
 	void breaksLinesAtWordsWithoutDanglingSyllables() {
 		String text = SlideLayouts.broken("교내 쓰레기의 절반이 한 번 쓰고 버린 컵입니다", 1040, 52, true, false);
 		assertThat(text).contains("\n").doesNotContain(" 한\n").doesNotContain("\n번");
