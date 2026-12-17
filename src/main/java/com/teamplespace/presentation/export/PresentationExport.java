@@ -46,6 +46,7 @@ import com.teamplespace.presentation.service.PresentationSnapshots;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 // 요청 시점의 발표 문서를 한 번 읽어 임시 파일로 만든다. 형식에 따른 갈래는 write 한 곳에 둔다
 @Component
@@ -91,6 +92,12 @@ public class PresentationExport {
 	// 슬라이드 수에 상한이 없어 슬라이드와 요소, 글 줄 수로 변환 메모리를 막는다. 한 개에 5KB쯤 쓴다
 	static final int PARTS_MAX = 50_000;
 
+	// 내보내기 값의 범위. 파일 형식이 담는 좌표와 굵기 안쪽이다
+	private static final double COORDINATE_MAX = 100_000;
+	private static final double SIZE_MIN = 0.01;
+	private static final double FONT_MIN = 2;
+	private static final double WIDTH_MAX = 10_000;
+
 	// POI는 슬라이드를 더할 때마다 앞 슬라이드를 훑어 장 수의 제곱으로 느려진다. 한 장을 10으로 세어 5천 장에서 멈춘다
 	static final int SLIDE_PARTS = 10;
 
@@ -125,7 +132,7 @@ public class PresentationExport {
 			if (document.presentation() == null) {
 				throw new ApiException(ErrorCode.NOT_FOUND);
 			}
-			JsonNode presentation = document.presentation();
+			JsonNode presentation = limited(document.presentation());
 			Map<String, String> notes = notes(presentationId);
 			requireParts(presentation, notes.keySet(), PARTS_MAX);
 			Set<String> ids = imageIds(presentation);
@@ -183,6 +190,40 @@ public class PresentationExport {
 				failed.addSuppressed(ignored);
 			}
 			throw failed instanceof IOException io ? new UncheckedIOException(io) : (RuntimeException) failed;
+		}
+	}
+
+	// 저장은 허용하지만 파일 형식이 담지 못하는 극단값을 담을 수 있는 범위로 줄인다. 요소 하나가 내보내기 전체를 막지 않게 한다
+	static JsonNode limited(JsonNode presentation) {
+		JsonNode copy = presentation.deepCopy();
+		for (JsonNode slide : copy.path("slides")) {
+			for (JsonNode element : slide.path("elements")) {
+				if (element.path("geometry") instanceof ObjectNode geometry) {
+					for (String name : List.of("x", "y")) {
+						clamp(geometry, name, -COORDINATE_MAX, COORDINATE_MAX);
+					}
+					for (String name : List.of("width", "height")) {
+						clamp(geometry, name, SIZE_MIN, COORDINATE_MAX);
+					}
+				}
+				if (element.path("style") instanceof ObjectNode style) {
+					clamp(style, "fontSize", FONT_MIN, Double.MAX_VALUE);
+					for (String name : List.of("lineHeight", "strokeWidth", "borderWidth", "cornerRadius")) {
+						clamp(style, name, 0, WIDTH_MAX);
+					}
+				}
+			}
+		}
+		return copy;
+	}
+
+	private static void clamp(ObjectNode node, String name, double min, double max) {
+		if (node.path(name).isNumber()) {
+			double value = node.get(name).doubleValue();
+			double limited = Math.max(min, Math.min(max, value));
+			if (limited != value) {
+				node.put(name, limited);
+			}
 		}
 	}
 
